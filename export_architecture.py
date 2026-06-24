@@ -17,6 +17,8 @@ graph TD
     EN["Thermodynamic Entropy Monitor: entropy.py"]
     CDP["Chrome DevTools Protocol - CDP"]
     IP["Ingestion Pipeline: validator_pro_v2.py"]
+    PG["Stealth Persona Generator: persona_generator.py"]
+    HJ["Human Jitter Motor Engine: human_jitter.py"]
 
     UI -->|1. Processes imports via| IP
     UI -->|2. Schedules validation tasks| EDF
@@ -28,6 +30,8 @@ graph TD
     TDA -->|8. Tree Edit Distance matching| CDP
     SI -->|9. Encrypts registry & settings| CR
     BF -->|10. Verifies fingerprint distribution| EN
+    SI -->|11. Regenerates per-session persona| PG
+    PG -->|12. Injects behavioral signature to| HJ
 ```
 
 ## 2. Topological Element Selection Sequence (Epics 2, 3 & 8)
@@ -132,6 +136,28 @@ flowchart TD
     UpdateEstimates --> Outcome{"Task Succeeded?"}
     Outcome -->|Yes| RecordSuccess["Record Success (Close breaker)"]
     Outcome -->|No| RecordFailure["Record Failure (Increment failures / Open breaker)"]
+```
+
+## 7. Hybrid Stealth Biometrics Persona Generation Flow
+```mermaid
+graph TD
+    Trigger["Trigger: Per-Session Linguistic Chameleon Jitter"] --> Time["Local Circadian Clock: Get hour of day"]
+    Time --> Scale["Scale Alertness Level (Hour: 0-23)"]
+    Scale --> Setup["Combine combinatorial pools: Names, Device Hardware, Professions"]
+    Setup --> Profile["Determine Profile: Rushed, Meticulous, Fatigue, Distracted"]
+    Profile --> Dist["Apply Bio-inspired Statistical Distributions"]
+
+    subgraph Dist["Bio-inspired Parameter Distributions"]
+        WPM["WPM Typing Speed: Skewed Beta Distribution"]
+        Hesitation["Hesitation Latency: Log-Normal Distribution"]
+        Curve["Mouse Trajectory Offset: Gaussian/Normal Distribution"]
+        Error["Mistake & Error Correction: Log-Normal distribution"]
+        Dwell["Dwell & Flight Times: Keyup/Keydown micro-timing"]
+        Micro["Micro-tremor: Muscle tremor noise (0.5px - 3.0px)"]
+    end
+
+    WPM & Hesitation & Curve & Error & Dwell & Micro --> Struct["Compile Behavioral Persona dict"]
+    Struct --> Target["Inject to HumanJitter for session-level biometric mimicry"]
 ```
 """
 
