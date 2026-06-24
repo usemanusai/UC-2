@@ -224,3 +224,30 @@ def _parse_json_content(content: str) -> Dict[str, Any]:
     elif "```" in stripped:
         stripped = stripped.split("```")[1].split("```")[0].strip()
     return json.loads(stripped)
+
+
+class OpenRouterIntegration:
+    """
+    Orchestrated integration client for OpenRouter and stealth behaviors.
+    """
+    def __init__(self, api_keys: List[str] = None):
+        self.api_keys = api_keys or []
+        self.client = OpenRouterClient(api_keys=self.api_keys)
+
+    def generate_stealth_persona_sync(self) -> Dict[str, Any]:
+        """
+        Dynamically generates a humanized biological stealth persona mathematically.
+        """
+        try:
+            from engine.personas.persona_generator import StealthPersonaGenerator
+            return StealthPersonaGenerator.generate()
+        except Exception as e:
+            logger.error("[OpenRouterIntegration] Fallback to default persona due to: %s", e)
+            return {
+                "type": "systematic_researcher",
+                "wpm": 60,
+                "hesitation": 0.05,
+                "curve_offset": 50,
+                "scroll_aggressiveness": 0.3
+            }
+
