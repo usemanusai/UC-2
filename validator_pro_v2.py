@@ -27,12 +27,23 @@ from tkinter import filedialog, messagebox
 import os
 import time
 import sqlite3
+import zipfile
+import concurrent.futures
 import colorama
 from colorama import Fore, Style
 import re
 import random
 import threading
 import getpass
+# AES-GCM for Zero-Trust in-memory credential encryption
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+# rarfile: optional dependency for .rar archive ingestion
+try:
+    import rarfile as _rarfile_mod
+    _RARFILE_AVAILABLE = True
+except ImportError:
+    _rarfile_mod = None  # type: ignore[assignment]
+    _RARFILE_AVAILABLE = False
 from engine.reporting.csv_exporter import SQLiteCSVExporter
 from engine.core.cleanup_daemon import CleanupDaemon
 from datetime import datetime
@@ -191,6 +202,59 @@ config_file_path = locator.get_absolute_path("engine/registry/config.json")
 custom_user_agents_file = ""
 chromedriver_args = []
 
+
+# =============================================================================
+# Zero-Trust Credential Encryption
+# Ephemeral AES-GCM session key — generated once at process start, never
+# persisted to disk. Used exclusively by the archive ingestion pipeline to
+# encrypt password and cookie_path fields before SQLite insertion.
+# =============================================================================
+
+_AES_SESSION_KEY: bytes = os.urandom(32)   # 256-bit key, in-process only
+_AESGCM_CIPHER: AESGCM = AESGCM(_AES_SESSION_KEY)
+
+
+def _encrypt_field(plaintext: str) -> bytes:
+    """AES-256-GCM encrypt a credential field for Zero-Trust DB storage.
+
+    Returns a 12-byte nonce prepended to the ciphertext as a single bytes
+    object suitable for SQLite BLOB storage.  The nonce is unique per call
+    (os.urandom), so identical inputs produce distinct ciphertexts.
+
+    Args:
+        plaintext: The raw credential string to encrypt.
+
+    Returns:
+        bytes: ``nonce (12 bytes) || ciphertext || tag (16 bytes)``
+    """
+    if not plaintext:
+        return b""
+    nonce = os.urandom(12)
+    ct = _AESGCM_CIPHER.encrypt(nonce, plaintext.encode("utf-8"), None)
+    return nonce + ct
+
+
+def _decrypt_field(blob: bytes) -> str:
+    """AES-256-GCM decrypt a credential field stored by ``_encrypt_field``.
+
+    Args:
+        blob: Raw bytes from the DB column (``nonce || ciphertext || tag``).
+
+    Returns:
+        str: The original plaintext, or an empty string if decryption fails
+             (e.g. blob is from a non-encrypted legacy record).
+    """
+    if not blob or len(blob) < 13:
+        # Not an encrypted blob — treat as legacy plaintext stored as bytes.
+        try:
+            return blob.decode("utf-8") if isinstance(blob, (bytes, bytearray)) else str(blob)
+        except Exception:
+            return ""
+    try:
+        nonce, ct = blob[:12], blob[12:]
+        return _AESGCM_CIPHER.decrypt(nonce, ct, None).decode("utf-8")
+    except Exception:
+        return ""
 
 # =============================================================================
 # Thread-Safe Proxy Rotator Singleton
@@ -1627,6 +1691,89 @@ class CredentialFileDetector:
 
         return results
 
+    @classmethod
+    def parse_text(cls, text: str) -> list:
+        """Parse an already-decoded credential text string — no file I/O.
+
+        Identical parsing logic to :meth:`parse`, but accepts a pre-decoded
+        ``str`` instead of a file path. Used by ``_scan_archive_source`` to
+        process in-memory archive members without touching the filesystem.
+
+        Args:
+            text: Decoded string content of a credential file.
+
+        Returns:
+            list[tuple[str, str]]: Deduplicated ``(login, password)`` pairs.
+        """
+        seen: set = set()
+        results: list = []
+
+        def _emit(login: str, pwd: str) -> None:
+            login = (login or "").strip()
+            pwd   = (pwd   or "").strip()
+            if not cls._is_valid_login(login):
+                return
+            if not cls._is_valid_password(pwd):
+                return
+            key = (login.lower(), pwd)
+            if key not in seen:
+                seen.add(key)
+                results.append((login, pwd))
+
+        block_login = None
+        block_pass  = None
+        in_block    = False
+
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+
+            if not line:
+                if in_block and block_login and block_pass:
+                    _emit(block_login, block_pass)
+                block_login = block_pass = None
+                in_block = False
+                continue
+
+            if cls._BLOCK_URL_RE.match(line):
+                if in_block and block_login and block_pass:
+                    _emit(block_login, block_pass)
+                block_login = block_pass = None
+                in_block = True
+                continue
+
+            m_logi = cls._BLOCK_LOGI_RE.match(line)
+            if m_logi:
+                block_login = m_logi.group(1).strip()
+                block_pass  = None
+                in_block    = True
+                continue
+
+            m_pass = cls._BLOCK_PASS_RE.match(line)
+            if m_pass and in_block:
+                block_pass = m_pass.group(1).strip()
+                _emit(block_login or "", block_pass)
+                block_login = block_pass = None
+                in_block    = False
+                continue
+
+            if cls._LABEL_SKIP_RE.match(line):
+                continue
+
+            m = cls._EMAIL_RE.match(line) or cls._COLON_RE.match(line) or cls._PIPE_RE.match(line)
+            if m:
+                cand_login = m.group(1).strip()
+                cand_pwd   = m.group(2).strip()
+                if cls._LABEL_SKIP_RE.match(cand_login + ":"):
+                    continue
+                if cls._URL_RE.match(cand_pwd):
+                    continue
+                _emit(cand_login, cand_pwd)
+
+        if in_block and block_login and block_pass:
+            _emit(block_login, block_pass)
+
+        return results
+
 
 # --------------- Cookie File Detector ----------------------------------------
 
@@ -1809,6 +1956,137 @@ class CookieFileDetector:
 
 # --------------- Parallel Scanner --------------------------------------------
 
+def _scan_archive_source(archive_path: str, encoding: str, cancel_event, log_cb, stat_cb) -> list:
+    """Memory-stream archive scanner (ZIP + RAR). Zero-disk-extraction pipeline.
+
+    Opens the archive entirely in memory using a BytesIO buffer. Iterates
+    internal entries to locate credential files (``Passwords.txt`` pattern) and
+    cookie files (``Cookies.json`` pattern) by name — at any depth — without
+    writing a single byte to the filesystem.
+
+    Parsed credential pairs are returned with ``is_archive=True`` so that the
+    caller (``populate_db_from_log_scan_batch``) can apply AES-GCM encryption
+    before DB insertion.
+
+    Args:
+        archive_path: Absolute path to the ``.zip`` or ``.rar`` file.
+        encoding:     Character encoding hint for credential text files.
+        cancel_event: ``threading.Event`` — checked between entries.
+        log_cb:       Callback for progress/warning log messages.
+        stat_cb:      Callback for updating the dialog stats counters.
+
+    Returns:
+        list[dict]: Each dict has keys ``email``, ``password``, ``cookie_path``
+                    (always ``None`` for archive sources), and ``is_archive``
+                    (always ``True``).
+    """
+    ext = os.path.splitext(archive_path)[1].lower()
+    results: list = []
+
+    def _iter_zip():
+        """Yield (member_name, raw_bytes) from a ZIP archive, in memory."""
+        with open(archive_path, "rb") as fh:
+            raw = fh.read()
+        buf = io.BytesIO(raw)
+        with zipfile.ZipFile(buf, "r") as zf:
+            for info in zf.infolist():
+                if cancel_event.is_set():
+                    return
+                name_lower = info.filename.lower()
+                if info.is_dir():
+                    continue
+                yield info.filename, zf.read(info.filename)
+
+    def _iter_rar():
+        """Yield (member_name, raw_bytes) from a RAR archive, in memory."""
+        if not _RARFILE_AVAILABLE:
+            log_cb(f"[WARN] rarfile library not installed — skipping {archive_path}")
+            stat_cb(skipped_delta=1)
+            return
+        try:
+            with _rarfile_mod.RarFile(archive_path) as rf:
+                for info in rf.infolist():
+                    if cancel_event.is_set():
+                        return
+                    if info.is_dir():
+                        continue
+                    yield info.filename, rf.read(info.filename)
+        except Exception as e:
+            log_cb(f"[ERROR] RAR extraction failed for {archive_path}: {e}")
+            stat_cb(error_delta=1)
+
+    try:
+        if ext == ".zip":
+            member_iter = _iter_zip()
+        elif ext == ".rar":
+            member_iter = _iter_rar()
+        else:
+            log_cb(f"[WARN] Unsupported archive format: {archive_path}")
+            stat_cb(skipped_delta=1)
+            return results
+
+        # Collect members for paired look-up (cred file → adjacent cookie file)
+        members: dict[str, bytes] = {}
+        for name, data in member_iter:
+            if cancel_event.is_set():
+                break
+            members[name] = data
+
+        # Locate credential files and matching cookie files
+        cred_entries: list[str] = []
+        cookie_map: dict[str, str] = {}  # dir_prefix → member_name
+
+        for name in members:
+            base = name.rsplit("/", 1)[-1].lower()
+            dir_prefix = name.rsplit("/", 1)[0] if "/" in name else ""
+            if base in {"passwords.txt", "password.txt", "creds.txt", "credentials.txt"}:
+                cred_entries.append(name)
+            elif base in {"cookies.json", "cookie.json", "cookies.txt"}:
+                cookie_map[dir_prefix] = name
+
+        for cred_name in cred_entries:
+            if cancel_event.is_set():
+                break
+            dir_prefix = cred_name.rsplit("/", 1)[0] if "/" in cred_name else ""
+            raw_cred = members[cred_name]
+
+            # Decode with the requested encoding, falling back gracefully
+            try:
+                enc = encoding if encoding != "auto" else "utf-8"
+                cred_text = raw_cred.decode(enc, errors="replace")
+            except LookupError:
+                cred_text = raw_cred.decode("utf-8", errors="replace")
+
+            try:
+                cred_pairs = CredentialFileDetector.parse_text(cred_text)
+            except Exception as pe:
+                log_cb(f"[WARN] Credential parse error in archive member {cred_name}: {pe}")
+                stat_cb(error_delta=1)
+                continue
+
+            for login, pwd in cred_pairs:
+                if not login or not pwd:
+                    continue
+                results.append({
+                    "email": login,
+                    "password": pwd,
+                    "cookie_path": None,
+                    "is_archive": True,
+                })
+
+        found = len(results)
+        stat_cb(found_delta=found)
+        log_cb(f"[ARCHIVE] {found} credential(s) parsed from memory stream: {archive_path}")
+    except zipfile.BadZipFile as bze:
+        log_cb(f"[ERROR] Bad ZIP file {archive_path}: {bze}")
+        stat_cb(error_delta=1)
+    except Exception as exc:
+        log_cb(f"[ERROR] Archive scan failed for {archive_path}: {exc}")
+        stat_cb(error_delta=1)
+
+    return results
+
+
 def _scan_folder_root(root, max_depth, encoding, cancel_event, log_cb, stat_cb) -> list:
     """Worker: recursively scans a single root folder. Thread-safe."""
     pairs_map = {}
@@ -1923,17 +2201,25 @@ def scan_sources_parallel(
     def _process(src):
         if cancel_event.is_set():
             return []
-        log_cb(f"[SOURCE] Starting: {src}")
+        # Strip display prefixes injected by _add_archives (e.g. "[ZIP] /path/to/file.zip")
+        real_src = src
+        if src.startswith("[ZIP] ") or src.startswith("[RAR] "):
+            real_src = src.split(" ", 1)[1]
+        log_cb(f"[SOURCE] Starting: {real_src}")
         try:
-            if os.path.isfile(src):
-                return _scan_flat_cred_file(src, encoding, cancel_event, log_cb, stat_cb)
-            if os.path.isdir(src):
-                return _scan_folder_root(src, max_depth, encoding, cancel_event, log_cb, stat_cb)
-            log_cb(f"[WARN] Source not found: {src}")
+            # Archive dispatch — must come BEFORE the generic isfile check
+            ext_lower = os.path.splitext(real_src)[1].lower()
+            if ext_lower in (".zip", ".rar") and os.path.isfile(real_src):
+                return _scan_archive_source(real_src, encoding, cancel_event, log_cb, stat_cb)
+            if os.path.isfile(real_src):
+                return _scan_flat_cred_file(real_src, encoding, cancel_event, log_cb, stat_cb)
+            if os.path.isdir(real_src):
+                return _scan_folder_root(real_src, max_depth, encoding, cancel_event, log_cb, stat_cb)
+            log_cb(f"[WARN] Source not found: {real_src}")
             stat_cb(error_delta=1)
             return []
         except Exception as exc:
-            log_cb(f"[ERROR] Source failed ({src}): {exc}")
+            log_cb(f"[ERROR] Source failed ({real_src}): {exc}")
             stat_cb(error_delta=1)
             return []
 
@@ -2030,10 +2316,19 @@ class IngestionPipeline:
 
 def populate_db_from_log_scan_batch(pairs: list, db_name: str) -> tuple:
     """WAL-mode batched INSERT OR IGNORE + UPDATE for cookie_path back-fill.
-    Returns (inserted_new, updated_existing)."""
+
+    For records originating from archive sources (``is_archive=True``), the
+    ``password`` and ``cookie_path`` fields are AES-256-GCM encrypted via
+    :func:`_encrypt_field` before insertion, satisfying the Zero-Trust mandate
+    that raw plaintext credentials from external archives are never written to
+    disk unencrypted.
+
+    Returns:
+        tuple[int, int]: ``(inserted_new, updated_existing)``
+    """
     if not var_use_database.get() or not pairs:
         return (0, 0)
-    
+
     # Process through the multi-stage IngestionPipeline
     try:
         pairs = IngestionPipeline.process(pairs)
@@ -2051,6 +2346,7 @@ def populate_db_from_log_scan_batch(pairs: list, db_name: str) -> tuple:
         ins_batch, upd_batch = [], []
 
         for item in pairs:
+            is_archive = False
             if isinstance(item, tuple):
                 if len(item) == 3:
                     email, pwd, cp = item
@@ -2061,13 +2357,24 @@ def populate_db_from_log_scan_batch(pairs: list, db_name: str) -> tuple:
                 email = item.get("email", "")
                 pwd   = item.get("password", "")
                 cp    = item.get("cookie_path")
+                is_archive = bool(item.get("is_archive", False))
 
             if not email or not pwd:
                 continue
 
-            ins_batch.append((email, pwd, cp))
-            if cp:
-                upd_batch.append((cp, email, pwd))
+            # Zero-Trust encryption gate: encrypt credentials from archive sources
+            # before they are committed to SQLite. Plain folder/file sources remain
+            # as cleartext strings for backwards compatibility with the checker.
+            if is_archive:
+                stored_pwd = _encrypt_field(pwd)
+                stored_cp  = _encrypt_field(cp) if cp else None
+            else:
+                stored_pwd = pwd
+                stored_cp  = cp
+
+            ins_batch.append((email, stored_pwd, stored_cp))
+            if stored_cp:
+                upd_batch.append((stored_cp, email, stored_pwd))
             if len(ins_batch) >= BATCH:
                 cur.executemany(
                     "INSERT OR IGNORE INTO accounts (email, password, cookie_path, checked) VALUES (?, ?, ?, 0)",
@@ -2172,10 +2479,11 @@ class LogIngestionDialog(tk.Toplevel):
         frm_src.pack(padx=15, pady=3, fill="x")
         frm_sb = ttk.Frame(frm_src)
         frm_sb.pack(padx=8, pady=5, anchor="w")
-        ttk.Button(frm_sb, text="+ Add Folder",  command=self._add_folder).pack(side="left", padx=2)
-        ttk.Button(frm_sb, text="+ Add File(s)", command=self._add_files).pack(side="left", padx=2)
-        ttk.Button(frm_sb, text="Remove Sel.",   command=self._remove_sel).pack(side="left", padx=2)
-        ttk.Button(frm_sb, text="Clear All",     command=self._clear_all).pack(side="left", padx=2)
+        ttk.Button(frm_sb, text="+ Add Folder",    command=self._add_folder).pack(side="left", padx=2)
+        ttk.Button(frm_sb, text="+ Add File(s)",   command=self._add_files).pack(side="left", padx=2)
+        ttk.Button(frm_sb, text="+ Add Archive(s)",command=self._add_archives).pack(side="left", padx=2)
+        ttk.Button(frm_sb, text="Remove Sel.",     command=self._remove_sel).pack(side="left", padx=2)
+        ttk.Button(frm_sb, text="Clear All",       command=self._clear_all).pack(side="left", padx=2)
         frm_lb = ttk.Frame(frm_src)
         frm_lb.pack(padx=8, pady=(0, 8), fill="x")
         self._lb = tk.Listbox(frm_lb, height=5, bg=clr["surface"], fg=clr["fg"],
@@ -2251,6 +2559,33 @@ class LogIngestionDialog(tk.Toplevel):
             self._sources.append(p)
             self._lb.insert(tk.END, p)
 
+    def _add_archives(self):
+        """Open a file-picker for .zip / .rar archives and register them as sources.
+
+        Each selected archive is stored in ``self._sources`` with its real path.
+        The listbox entry is prefixed with ``[ZIP]`` or ``[RAR]`` so the user can
+        distinguish archive sources from plain files and folders at a glance.
+        Archives are processed by ``_scan_archive_source`` which performs
+        **zero-disk extraction** — all credential data is parsed from in-memory
+        BytesIO buffers, satisfying the Zero-Trust mandate.
+        """
+        filetypes = [("Archive files", "*.zip *.rar"), ("ZIP files", "*.zip"), ("All files", "*.*")]
+        if _RARFILE_AVAILABLE:
+            filetypes.insert(0, ("ZIP/RAR archives", "*.zip *.rar"))
+        fpaths = filedialog.askopenfilenames(
+            title="Select Archive(s) — ZIP or RAR (Zero-Trust Memory Ingestion)",
+            parent=self,
+            filetypes=filetypes,
+        )
+        added = 0
+        for p in fpaths:
+            if p not in self._sources:
+                self._sources.append(p)
+                ext = os.path.splitext(p)[1].upper().lstrip(".")
+                self._lb.insert(tk.END, f"[{ext}] {p}")
+                added += 1
+        if added:
+            self._log(f"Added {added} archive source(s). Will use Zero-Trust memory-stream ingestion.")
 
     def _add_structured_file(self):
         fpaths = filedialog.askopenfilenames(

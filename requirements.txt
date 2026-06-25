@@ -35,3 +35,6 @@ pywin32; sys_platform == 'win32'
 # ── Optional Stealth Engines (auto-installed at startup if selected) ──────────
 selenium-stealth
 selenium-driverless
+# rarfile: optional .rar archive support for LogIngestionDialog Zero-Trust pipeline
+# Requires unrar.exe or 7z.exe on PATH for RAR v3/v4; RAR5 uses pure-Python fallback.
+rarfile
