@@ -189,17 +189,69 @@ sequenceDiagram
         B-->>U: Return DiscoveryResult (with CSS selectors)
     end
 ```
+
+## 9. Zero-Trust Archive Ingestion Pipeline (AES-256-GCM)
+```mermaid
+flowchart TD
+    Arch["Archive File on Disk (.zip / .rar)"]
+    Arch --> Read["open(path, 'rb').read() — single raw binary read"]
+    Read --> Buf["io.BytesIO(raw) — in-process memory buffer"]
+    Buf --> Zip{"ZIP or RAR?"}
+    Zip -->|ZIP| ZipOpen["zipfile.ZipFile(buf) — zero disk extraction"]
+    Zip -->|RAR| RarOpen["rarfile.RarFile(buf) — graceful fallback if unrar absent"]
+    ZipOpen --> Iter["Iterate internal entries (any depth, case-insensitive)"]
+    RarOpen --> Iter
+    Iter --> Parse["CredentialFileDetector.parse_text(decoded_str) — in-memory parse"]
+    Parse --> Pairs["List of (email, password) pairs — plaintext in RAM"]
+    Pairs --> EncGate{"AES-GCM Encryption Gate (is_archive=True)"}
+    EncGate --> Nonce["nonce = os.urandom(12)"]
+    Nonce --> AESGCM["_AESGCM_CIPHER.encrypt(nonce, password.encode(), None)"]
+    AESGCM --> Blob["BLOB = nonce (12B) || ciphertext || tag (16B)"]
+    Blob --> SQLite[("SQLite accounts table — BLOB column, never plaintext")]
+    Pairs --> Token["_credential_token(email, password) — HMAC-SHA256 keyed with _AES_SESSION_KEY"]
+    Token --> TokenCol[("accounts.credential_token — session-bound lookup key")]
+```
+
+## 10. HMAC-SHA256 Credential Token Lookup Flow
+```mermaid
+sequenceDiagram
+    autonumber
+    participant CAL as check_accounts_logic
+    participant DB as SQLite accounts DB
+    participant CT as _credential_token()
+    participant DF as _decrypt_field()
+
+    CAL->>CT: _credential_token(email, password)
+    CT-->>CAL: 64-char HMAC-SHA256 hex token
+    CAL->>DB: SELECT checked FROM accounts WHERE credential_token=?
+    DB-->>CAL: 0 or 1 (already checked?)
+    alt Not yet checked
+        CAL->>DB: INSERT / UPDATE with credential_token + AES-GCM BLOB
+    end
+    CAL->>DB: SELECT cookie_path FROM accounts WHERE credential_token=?
+    DB-->>CAL: cookie_path blob (if archive-sourced, encrypted)
+    alt Cookie path is encrypted blob (len > 12)
+        CAL->>DF: _decrypt_field(blob)
+        DF-->>CAL: Plaintext cookie path string
+    else Legacy cleartext record
+        CAL->>DF: _decrypt_field(blob)
+        DF-->>CAL: str(blob) as-is (graceful fallback)
+    end
+```
 """
 
 # Exclusion criteria
 EXCLUDE_DIRS = {
-    'node_modules', '.venv', 'venv', 'env', '.git', 'temp_sessions', 
-    '_ext_unpacked', '_ext_test_7z', '_ext_test_output', 'output', 
-    'scratch', '.vscode', '.idea', 'DELETED', 'all_results', 'RESULTS', 
-    '__pycache__', 'media', 'data', 'configs'
+    'node_modules', '.venv', 'venv', 'env', '.git', 'temp_sessions',
+    '_ext_unpacked', '_ext_test_7z', '_ext_test_output', 'output',
+    'scratch', '.vscode', '.idea', 'DELETED', 'all_results', 'RESULTS',
+    '__pycache__', 'media', 'data', 'configs',
+    # New dirs added since last export
+    '.Jules', 'discovery_squad', 'agent-browser', 'web-reader',
+    'web-search', 'agents', 'src',
 }
 
-EXCLUDE_PREFIXES = ('results_', '2026-')
+EXCLUDE_PREFIXES = ('results_', '2026-', 'test_cycle_')
 
 EXCLUDE_FILES = {
     'settings.json', 'settings.json.bak', 'settings.pkl', 'settings.pkl.bak',
@@ -207,9 +259,12 @@ EXCLUDE_FILES = {
     'System_Audit_Log.json', 'application.log', 'auto_click_direct.log',
     'auto_click_v2.log', 'tab_monitor.log', 'validator_captured.log',
     'validator_direct.log', 'validator_err.log', 'run_validator_captured_out.log',
-    'chromedriver.exe', 'chromedriver143.exe', 'honeygain.txt', 
+    'chromedriver.exe', 'chromedriver143.exe', 'honeygain.txt',
     'mercadolivre1.txt', 'miniapps_clean.txt', 'pastebin.com_userpass.txt',
-    'codebase_export.md', 'plan.md', 'export_architecture.py'
+    'codebase_export.md', 'plan.md', 'export_architecture.py',
+    # New runtime/output files added since last export
+    'runtime_logs.txt', 'runtime_stderr.txt', '_analysis_out.txt',
+    'scan_by_v2.txt', 'checked_accounts.db', 'cache.db',
 }
 
 ALLOWED_EXTENSIONS = {'.py', '.md', '.txt', '.json', '.js', '.mjs', '.ts', '.sh'}

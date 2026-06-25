@@ -11645,10 +11645,16 @@ btn_bulk_import_logs = ttk.Button(
 btn_bulk_import_logs.grid(column=0, row=13, columnspan=2, padx=10, pady=(8, 3), sticky="w")
 CreateToolTip(
     btn_bulk_import_logs,
-    "Recursively scan an unzipped stealer-logs root folder.\n"
-    "Pairs each Passwords.txt with its sibling Cookies.json and bulk-inserts\n"
-    "all credential+cookie mappings into the database.\n\n"
-    "Expected folder structure:\n"
+    "Open the Log Ingestion Engine dialog to bulk-import credentials.\n\n"
+    "── Archive path (Zero-Trust, recommended) ───────────────\n"
+    "Click '+ Add Archive(s)' inside the dialog to select .zip or .rar\n"
+    "files. Archives are read entirely into memory — zero bytes are\n"
+    "extracted to disk. Passwords are AES-256-GCM encrypted before\n"
+    "any SQLite write.\n\n"
+    "── Folder / file path (legacy) ─────────────────────\n"
+    "Add a folder or .txt file directly. The scanner recurses into\n"
+    "subdirectories and pairs Passwords.txt with Cookies.json siblings.\n\n"
+    "Expected folder structure (legacy path):\n"
     "  logs_root/\n"
     "  └── account_001/\n"
     "      ├── Passwords.txt   (one email:password per line)\n"
