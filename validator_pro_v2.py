@@ -256,6 +256,39 @@ def _decrypt_field(blob: bytes) -> str:
     except Exception:
         return ""
 
+
+def _credential_token(email: str, password: str) -> str:
+    """Produce a deterministic, session-bound lookup token for a credential pair.
+
+    Uses HMAC-SHA256 keyed with ``_AES_SESSION_KEY`` over the UTF-8
+    encoding of ``email + ":" + password``.  The token is stored in the
+    ``credential_token`` column of the ``accounts`` table and used as the
+    search key by :func:`account_already_checked` and
+    :func:`get_cookie_path_for_account` so that those queries work
+    regardless of whether the ``password`` column holds a cleartext string or
+    an AES-GCM encrypted BLOB.
+
+    Properties:
+    - **Deterministic within a session**: same inputs → same 64-char hex string.
+    - **Session-bound**: different process runs produce different tokens because
+      ``_AES_SESSION_KEY`` is regenerated each time.  This is intentional —
+      encrypted BLOBs are unreadable across sessions anyway.
+    - **Not a secret**: the token is a search key stored in the DB, not a
+      credential.  Its security comes from the keyed HMAC making it
+      computationally infeasible to reverse to the original password.
+
+    Args:
+        email:    The account email / login string.
+        password: The plaintext password string.
+
+    Returns:
+        str: 64-character lowercase hex HMAC-SHA256 digest.
+    """
+    import hmac as _hmac
+    import hashlib as _hashlib
+    msg = f"{email}:{password}".encode("utf-8")
+    return _hmac.new(_AES_SESSION_KEY, msg, _hashlib.sha256).hexdigest()
+
 # =============================================================================
 # Thread-Safe Proxy Rotator Singleton
 # Provides per-account proxy assignment without race conditions.
@@ -1205,12 +1238,16 @@ def setup_database(db_name, _retries=0, *, use_database: bool = True):
                     password TEXT NOT NULL,
                     checked INTEGER NOT NULL DEFAULT 0,
                     cookie_path TEXT DEFAULT NULL,
+                    credential_token TEXT DEFAULT NULL,
                     PRIMARY KEY (email, password)
                 )"""
             )
             existing = {row[1] for row in cursor.execute("PRAGMA table_info(accounts)").fetchall()}
             if "cookie_path" not in existing:
                 cursor.execute("ALTER TABLE accounts ADD COLUMN cookie_path TEXT DEFAULT NULL")
+            if "credential_token" not in existing:
+                cursor.execute("ALTER TABLE accounts ADD COLUMN credential_token TEXT DEFAULT NULL")
+                cursor.execute("CREATE INDEX IF NOT EXISTS idx_accounts_token ON accounts (credential_token)")
             conn.commit()
             conn.close()
         except Exception as fallback_exc:
@@ -1266,20 +1303,22 @@ def account_already_checked(account, db_name, *, use_database: bool = None):
     if not _use_db:
         return False
     email, password = account
+    token = _credential_token(email, password)
     try:
+        # Pool path (may not be available — falls through to direct connect)
         from engine.core.db_pool import get_pool, is_pool_ready
         if is_pool_ready():
             rows = get_pool().execute_read(
-                "SELECT checked FROM accounts WHERE email=? AND password=?",
-                (email, password),
+                "SELECT checked FROM accounts WHERE credential_token=?",
+                (token,),
             )
             return bool(rows and rows[0]["checked"] == 1)
         # Fallback: direct connection
         conn = sqlite3.connect(db_name)
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT checked FROM accounts WHERE email=? AND password=?",
-            (email, password),
+            "SELECT checked FROM accounts WHERE credential_token=?",
+            (token,),
         )
         result = cursor.fetchone()
         conn.close()
@@ -1314,41 +1353,42 @@ def mark_account_checked(email, password, db_name, cookie_path=None, _retries=0,
     _use_db = use_database if use_database is not None else var_use_database.get()
     if not _use_db:
         return
+    token = _credential_token(email, password)
     try:
         from engine.core.db_pool import get_pool, is_pool_ready
         if is_pool_ready():
             pool = get_pool()
             pool.execute_write(
-                "INSERT OR IGNORE INTO accounts (email, password, cookie_path, checked) VALUES (?,?,?,0)",
-                (email, password, cookie_path),
+                "INSERT OR IGNORE INTO accounts (email, password, cookie_path, credential_token, checked) VALUES (?,?,?,?,0)",
+                (email, password, cookie_path, token),
             )
             if cookie_path is not None:
                 pool.execute_write(
-                    "UPDATE accounts SET checked=1, cookie_path=? WHERE email=? AND password=?",
-                    (cookie_path, email, password),
+                    "UPDATE accounts SET checked=1, cookie_path=?, credential_token=? WHERE credential_token=?",
+                    (cookie_path, token, token),
                 )
             else:
                 pool.execute_write(
-                    "UPDATE accounts SET checked=1 WHERE email=? AND password=?",
-                    (email, password),
+                    "UPDATE accounts SET checked=1, credential_token=? WHERE credential_token=?",
+                    (token, token),
                 )
             return
         # Fallback: direct connection
         conn = sqlite3.connect(db_name)
         cursor = conn.cursor()
         cursor.execute(
-            "INSERT OR IGNORE INTO accounts (email, password, cookie_path, checked) VALUES (?, ?, ?, 0)",
-            (email, password, cookie_path),
+            "INSERT OR IGNORE INTO accounts (email, password, cookie_path, credential_token, checked) VALUES (?, ?, ?, ?, 0)",
+            (email, password, cookie_path, token),
         )
         if cookie_path is not None:
             cursor.execute(
-                "UPDATE accounts SET checked=1, cookie_path=? WHERE email=? AND password=?",
-                (cookie_path, email, password),
+                "UPDATE accounts SET checked=1, cookie_path=?, credential_token=? WHERE credential_token=?",
+                (cookie_path, token, token),
             )
         else:
             cursor.execute(
-                "UPDATE accounts SET checked=1 WHERE email=? AND password=?",
-                (email, password),
+                "UPDATE accounts SET checked=1, credential_token=? WHERE credential_token=?",
+                (token, token),
             )
         conn.commit()
         conn.close()
@@ -1359,16 +1399,21 @@ def mark_account_checked(email, password, db_name, cookie_path=None, _retries=0,
 
 def get_cookie_path_for_account(email: str, password: str, db_name: str):
     """Queries the database for the cookie_path associated with a specific account.
-    Returns the absolute path string, or None if no cookie_path is stored.
-    Used by the Automated Log Ingestion injection block."""
+
+    Uses the session-bound ``credential_token`` as the lookup key so this
+    function works correctly for both cleartext and AES-GCM encrypted password
+    records.  Returns the absolute path string, or None if no cookie_path is
+    stored or the path no longer exists on disk.
+    """
     if not var_use_database.get():
         return None
+    token = _credential_token(email, password)
     try:
         conn = sqlite3.connect(db_name)
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT cookie_path FROM accounts WHERE email=? AND password=?",
-            (email, password),
+            "SELECT cookie_path FROM accounts WHERE credential_token=?",
+            (token,),
         )
         row = cursor.fetchone()
         conn.close()
@@ -2372,18 +2417,21 @@ def populate_db_from_log_scan_batch(pairs: list, db_name: str) -> tuple:
                 stored_pwd = pwd
                 stored_cp  = cp
 
-            ins_batch.append((email, stored_pwd, stored_cp))
+            # Compute session-bound lookup token (always uses plaintext pwd)
+            token = _credential_token(email, pwd)
+
+            ins_batch.append((email, stored_pwd, stored_cp, token))
             if stored_cp:
-                upd_batch.append((stored_cp, email, stored_pwd))
+                upd_batch.append((stored_cp, token, token))
             if len(ins_batch) >= BATCH:
                 cur.executemany(
-                    "INSERT OR IGNORE INTO accounts (email, password, cookie_path, checked) VALUES (?, ?, ?, 0)",
+                    "INSERT OR IGNORE INTO accounts (email, password, cookie_path, credential_token, checked) VALUES (?, ?, ?, ?, 0)",
                     ins_batch,
                 )
                 inserted_new += cur.rowcount
                 if upd_batch:
                     cur.executemany(
-                        "UPDATE accounts SET cookie_path=? WHERE email=? AND password=? "
+                        "UPDATE accounts SET cookie_path=? WHERE credential_token=? "
                         "AND (cookie_path IS NULL OR cookie_path='')",
                         upd_batch,
                     )
@@ -2393,13 +2441,13 @@ def populate_db_from_log_scan_batch(pairs: list, db_name: str) -> tuple:
                 upd_batch.clear()
         if ins_batch:
             cur.executemany(
-                "INSERT OR IGNORE INTO accounts (email, password, cookie_path, checked) VALUES (?, ?, ?, 0)",
+                "INSERT OR IGNORE INTO accounts (email, password, cookie_path, credential_token, checked) VALUES (?, ?, ?, ?, 0)",
                 ins_batch,
             )
             inserted_new += cur.rowcount
             if upd_batch:
                 cur.executemany(
-                    "UPDATE accounts SET cookie_path=? WHERE email=? AND password=? "
+                    "UPDATE accounts SET cookie_path=? WHERE credential_token=? "
                     "AND (cookie_path IS NULL OR cookie_path='')",
                     upd_batch,
                 )
