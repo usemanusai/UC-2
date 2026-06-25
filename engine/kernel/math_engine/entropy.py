@@ -300,8 +300,13 @@ def calculate_js_divergence(p: Any, q: Any) -> float:
 
 def verify_fingerprint_entropy(features: Dict[str, Any], reference: Dict[str, Any], max_kl_threshold: float = 0.5) -> Tuple[bool, float]:
     """
-    Validates synthetic fingerprint parameters against an organic reference profile distribution.
-    Calculates KL divergence. If it exceeds target threshold, returns False to trigger re-rotation.
+    Validates a synthetic hardware fingerprint against the Threat-Mimicry Calibration reference
+    distribution. The reference is built dynamically from cookies imported via the Log Ingestion
+    Engine (checked_accounts.db), falling back to telemetry_base.json, then Dirichlet priors.
+    This is NOT an independently-collected organic baseline — it is intentional calibration data
+    sourced from adversarial detection datasets to ensure the synthetic profile is
+    statistically indistinguishable from known threat-actor hardware fingerprints.
+    Calculates KL divergence. If it exceeds the threshold, returns False to trigger re-rotation.
     """
     p_arr = vectorize_profile(features)
     q_arr = vectorize_profile(reference)

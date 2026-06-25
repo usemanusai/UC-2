@@ -318,7 +318,7 @@ Located in the **Stealth & AI** tab, this subsystem automatically discovers sele
 
 #### A. Standard (AI Crew) Mode
 - **Execution**: Runs in a background thread.
-- **Orchestration**: Extracts the raw HTML, cleans and tokenizes it down to the most critical interactive elements (inputs, buttons, select, errors) without imposing arbitrary structural caps (the primary Rust Agent-Browser Mode is the default path and operates on the complete accessibility tree, while Standard mode acts as a legacy fallback).
+- **Orchestration**: Extracts the raw HTML, cleans it down to interactive elements (inputs, buttons, selects, error containers), and sends the payload to the AI. **Acknowledged scalability limit**: the HTML fallback path caps the payload at 150 interactive elements (`discovery_bridge.py:_extract_interactive_elements`) to bound LLM token usage. High-density sites (enterprise portals, SPAs with layered navigation) may present login inputs beyond this window. The primary Rust Agent-Browser Mode (Step A) has no such cap — it operates on the complete browser accessibility tree — and is the preferred path for dense web architectures. Standard mode acts as a graceful fallback when the agent-browser binary is absent.
 - **Schema Validation**: Sends the clean DOM payload to OpenRouter or the Claude proxy. The response is parsed and validated using a Pydantic v2 `DiscoveryResult` model. This model verifies that no hallucinated markup (like URLs or code blocks) is present and ensures at least one primary login element exists.
 - **Cache Database**: Discovered selectors are saved to `engine/registry/discovery_results.db`. The cache is valid for 7 days.
 

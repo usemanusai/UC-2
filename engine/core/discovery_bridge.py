@@ -409,7 +409,13 @@ def _extract_dom_elements(html: str) -> list:
         }
         elements.append(el)
 
-    return elements[:150]  # Cap at 150 elements to avoid token overflow
+    # DESIGN TRADE-OFF (HTML fallback path only): cap at 150 interactive elements.
+    # This is an acknowledged scalability limit — high-density sites (enterprise portals,
+    # SPAs with deep navigation) may have login inputs beyond this window.
+    # The Rust agent-browser path (Step A) has NO such cap and is the preferred path for
+    # dense web architectures. The 150-element limit applies exclusively to the HTML fallback
+    # (Step B) which is only reached when the agent-browser binary is unavailable.
+    return elements[:150]
 
 
 def _extract_attr(attrs_str: str, attr_name: str) -> str:
