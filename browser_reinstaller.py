@@ -51,7 +51,7 @@ class BrowserReinstaller:
                     logger.error(f'[Reinstaller] Failed to purge Chrome data: {e}')
 
     @staticmethod
-    def rotate_hwid(node_id: Optional[str] = None) -> bool:
+    def rotate_hwid(node_id: Optional[str] = None, disable_entropy: bool = False) -> bool:
         """
         Rotates the Windows MachineGuid to simulate a fresh OS environment.
         Uses Vector Clocks to prevent redundant/concurrent writes across processes.
@@ -123,34 +123,39 @@ class BrowserReinstaller:
             new_guid = None
             new_digital_id = None
 
-            # Find a generated fingerprint that satisfies the thermodynamic two-sided divergence constraints
-            for attempt in range(10):
-                temp_guid = str(uuid.uuid4())
-                temp_digital_id = os.urandom(164)
-
-                synthetic_profile = {
-                    "MachineGuid": temp_guid,
-                    "DigitalProductId": temp_digital_id.hex(),
-                    "OSVersion": f"10.0.{random.randint(22000, 23000)}",
-                    "ProcessorCount": str(random.choice([4, 8, 12, 16]))
-                }
-
-                p_synthetic = vectorize_profile(synthetic_profile)
-                is_valid, kl_d4, kl_r = check_two_sided_divergence(
-                    p_synthetic, d4, r_stratified, theta_rejection=0.8, epsilon=0.5
-                )
-                if is_valid:
-                    new_guid = temp_guid
-                    new_digital_id = temp_digital_id
-                    logger.info(f"[Reinstaller] Synthetic HWID fingerprint validated successfully (KL D4: {kl_d4:.4f}, KL R: {kl_r:.4f}).")
-                    break
-                else:
-                    logger.warning(f"[Reinstaller] Fingerprint validation failed (KL D4: {kl_d4:.4f} <= 0.8 or KL R: {kl_r:.4f} >= 0.5). Retrying generation (attempt {attempt+1}/10)...")
-
-            if not new_guid:
+            if disable_entropy:
                 new_guid = str(uuid.uuid4())
                 new_digital_id = os.urandom(164)
-                logger.warning("[Reinstaller] Exceeded max attempts to minimize KL divergence. Falling back to default generated profile.")
+                logger.info("[Reinstaller] Eco Mode active: Bypassing Thermodynamic Fingerprint divergence validation.")
+            else:
+                # Find a generated fingerprint that satisfies the thermodynamic two-sided divergence constraints
+                for attempt in range(10):
+                    temp_guid = str(uuid.uuid4())
+                    temp_digital_id = os.urandom(164)
+
+                    synthetic_profile = {
+                        "MachineGuid": temp_guid,
+                        "DigitalProductId": temp_digital_id.hex(),
+                        "OSVersion": f"10.0.{random.randint(22000, 23000)}",
+                        "ProcessorCount": str(random.choice([4, 8, 12, 16]))
+                    }
+
+                    p_synthetic = vectorize_profile(synthetic_profile)
+                    is_valid, kl_d4, kl_r = check_two_sided_divergence(
+                        p_synthetic, d4, r_stratified, theta_rejection=0.8, epsilon=0.5
+                    )
+                    if is_valid:
+                        new_guid = temp_guid
+                        new_digital_id = temp_digital_id
+                        logger.info(f"[Reinstaller] Synthetic HWID fingerprint validated successfully (KL D4: {kl_d4:.4f}, KL R: {kl_r:.4f}).")
+                        break
+                    else:
+                        logger.warning(f"[Reinstaller] Fingerprint validation failed (KL D4: {kl_d4:.4f} <= 0.8 or KL R: {kl_r:.4f} >= 0.5). Retrying generation (attempt {attempt+1}/10)...")
+
+                if not new_guid:
+                    new_guid = str(uuid.uuid4())
+                    new_digital_id = os.urandom(164)
+                    logger.warning("[Reinstaller] Exceeded max attempts to minimize KL divergence. Falling back to default generated profile.")
 
             key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Microsoft\Cryptography', 0, winreg.KEY_ALL_ACCESS)
             winreg.SetValueEx(key, 'MachineGuid', 0, winreg.REG_SZ, new_guid)

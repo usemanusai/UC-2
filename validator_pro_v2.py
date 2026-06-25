@@ -7007,12 +7007,17 @@ def check_accounts_logic(
                         except Exception as pe:
                             print_action(f"{Fore.YELLOW}[Stealth] Persona generation failed (non-critical): {pe}{Style.RESET_ALL}")
                     if stealth_settings and stealth_settings.get("reinstall"):
-                        print_action(f"{Fore.CYAN}[STEALTH] Initiating Kernel-Level Browser Purge...{Style.RESET_ALL}")
+                        # If using persistent sessions, disable Thermodynamic Fingerprint Divergence filtering
+                        is_same_session = bool(var_use_same_session.get())
+                        if is_same_session:
+                            print_action(f"{Fore.YELLOW}[STEALTH] Eco Mode active: Bypassing browser purge and fingerprint entropy checks.{Style.RESET_ALL}")
+                        else:
+                            print_action(f"{Fore.CYAN}[STEALTH] Initiating Kernel-Level Browser Purge...{Style.RESET_ALL}")
                         try:
-                            if 'BrowserReinstaller' in globals():
+                            if not is_same_session and 'BrowserReinstaller' in globals():
                                 BrowserReinstaller.full_purge()
                             if stealth_settings.get("hwid_spoof") and 'BrowserReinstaller' in globals():
-                                BrowserReinstaller.rotate_hwid()
+                                BrowserReinstaller.rotate_hwid(disable_entropy=is_same_session)
                         except Exception as he:
                             print_action(f"{Fore.RED}[STEALTH ERROR] Failed HWID/Purge: {he}{Style.RESET_ALL}")
 
@@ -10619,13 +10624,13 @@ CreateToolTip(
 
 chk_use_same_session_ui = ttk.Checkbutton(
     frame_browser,
-    text="Use Same Browser Session for All Accounts",
+    text="Use Same Browser Session for All Accounts (Eco Mode)",
     variable=var_use_same_session,
 )
 chk_use_same_session_ui.grid(column=0, row=1, padx=10, pady=5, sticky="w")
 CreateToolTip(
     chk_use_same_session_ui,
-    "When enabled, the browser remains open across checks. Cookies are cleared between accounts if clean-up is enabled.",
+    "When enabled, the browser remains open across checks. Warning: Enabling Eco Mode bypasses Thermodynamic Fingerprint Filtering and Session Isolation to increase speed. Suitable only for 80% of targets with legacy security.",
 )
 
 chk_incognito_mode = ttk.Checkbutton(
