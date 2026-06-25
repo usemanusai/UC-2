@@ -6200,33 +6200,11 @@ def check_account(
                 
                 if var_enable_mouse_clicks.get() and mouse_clicks:
                     import pyautogui
-                    from engine.kernel.math_engine.tda import verify_l2c2_continuity, zss_tree_edit_distance
-                    
-                    last_click_coords = None
-                    last_click_dom = None
                     
                     for click_action in mouse_clicks:
                         x, y, num_clicks, interval = click_action
                         x, y = int(x), int(y)
                         print_action(f"{Fore.MAGENTA}Performing {num_clicks} mouse clicks at ({x}, {y}) with {interval} seconds interval.{Style.RESET_ALL}")
-                        
-                        # Verify coordinate alignment continuity using L2C2 constraint
-                        try:
-                            body_html = browser.find_element(By.TAG_NAME, "body").get_attribute("outerHTML")
-                            current_dom = html_to_dom_node(body_html)
-                        except Exception:
-                            current_dom = None
-                            
-                        if last_click_coords and last_click_dom and current_dom:
-                            dx = x - last_click_coords[0]
-                            dy = y - last_click_coords[1]
-                            d_dom = zss_tree_edit_distance(current_dom, last_click_dom)
-                            d_dom = max(d_dom, 0.1) # Avoid zero division
-                            if not verify_l2c2_continuity((dx, dy), d_dom, lipschitz_const=50.0):
-                                print_action(f"{Fore.RED}[L2C2] Continuity violation detected! Spatial change ({dx}, {dy}) exceeds bound for DOM diff ({d_dom}). Potential Coordinate Hijacking!{Style.RESET_ALL}")
-                                
-                        last_click_coords = (x, y)
-                        last_click_dom = current_dom
                         
                         if stealth_settings and stealth_settings.get("jitter") and 'HumanJitter' in globals():
                             for _ in range(int(num_clicks)):

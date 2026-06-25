@@ -360,7 +360,7 @@ class TestNew2026Hardening(unittest.TestCase):
         self.assertTrue(js < 1.0)
 
     def test_zss_tree_edit_distance(self):
-        from engine.kernel.math_engine.tda import DOMNode, zss_tree_edit_distance, verify_l2c2_continuity
+        from engine.kernel.math_engine.tda import DOMNode, zss_tree_edit_distance
         
         # Test tree edit distance on identical trees
         t1 = DOMNode("DIV", "", [DOMNode("SPAN", "text1")])
@@ -374,10 +374,6 @@ class TestNew2026Hardening(unittest.TestCase):
         # Test insert/delete
         t4 = DOMNode("DIV", "", [DOMNode("SPAN", "text1"), DOMNode("INPUT", "")])
         self.assertAlmostEqual(zss_tree_edit_distance(t1, t4), 1.0)
-        
-        # Test L2C2 continuity
-        self.assertTrue(verify_l2c2_continuity((5.0, 5.0), dom_diff=1.0, lipschitz_const=10.0))
-        self.assertFalse(verify_l2c2_continuity((50.0, 50.0), dom_diff=1.0, lipschitz_const=10.0))
 
     def test_edf_scheduler_prioritization(self):
         from engine.kernel.math_engine.scheduler import EDFScheduler

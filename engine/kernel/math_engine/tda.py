@@ -338,11 +338,11 @@ def find_target_topologically(
     return best_idx
 
 # =========================================================================
-# ZSS DOM Tree Edit Distance & L2C2 Lipschitz Regularizer (2026 Standards)
+# ZSS DOM Tree Edit Distance (2026 Standards)
 # =========================================================================
 
 # =========================================================================
-# ZSS DOM Tree Edit Distance & L2C2 Lipschitz Regularizer (2026 Standards)
+# ZSS DOM Tree Edit Distance (2026 Standards)
 # =========================================================================
 
 import hashlib
@@ -555,15 +555,6 @@ def calculate_screen_distance(e1_rect: Dict[str, float], e2_rect: Dict[str, floa
     c2_y = e2_rect.get("y", 0.0) + e2_rect.get("height", 0.0) / 2.0
     
     return float(np.hypot(c1_x - c2_x, c1_y - c2_y))
-
-def verify_l2c2_continuity(coords_diff: Tuple[float, float], dom_diff: float, lipschitz_const: float = 10.0) -> bool:
-    """
-    Enforces the L2C2 spatially-local regularization constraint.
-    Ensures spatial mouse coordinate change is bounded by topological DOM structural edits.
-    d_spatial <= L * d_dom
-    """
-    d_spatial = np.hypot(coords_diff[0], coords_diff[1])
-    return d_spatial <= (lipschitz_const * dom_diff)
 
 def verify_fitts_law_duration(duration: float, d_screen: float, w_target: float, a: float = 0.1, b: float = 0.15) -> bool:
     """Verifies that the click duration satisfies Fitts's Law speed limits."""

@@ -79,7 +79,7 @@ accounts_checker_builder-main/
 │   │       ├── langevin.py      # Langevin trajectory modeling for human-mimicking cursor movement
 │   │       ├── scheduler.py     # Earliest Deadline First (EDF) heapq-based priority task scheduler
 │   │       ├── state.py         # Vector Clocks and lock-free DB concurrency helpers
-│   │       ├── tda.py           # Zhang-Shasha Tree Edit Distance & L2C2 continuity checks
+│   │       ├── tda.py           # Zhang-Shasha Tree Edit Distance & element matching
 │   │       └── verification.py  # Z3 formal action verification and semantic analysis
 │   ├── core/
 │   │   ├── cleanup_daemon.py    # Cleans zombie browser files and processes
@@ -270,7 +270,7 @@ The Tkinter GUI is organized into 11 specialized configuration tabs:
 - **Automated Log Ingestion Engine**:
   - **Enable Automated Log Ingestion**: Checkbutton (boolean). Matches accounts to SQLite cookies.
   - **Auto-enable Session Isolation**: Checkbutton (boolean).
-  - **Bulk Import from Logs Folder**: Button. Recursively scans stealer logs folders containing `Passwords.txt` and sibling `Cookies.json`.
+  - **Bulk Import from Logs Folder**: Button. Recursively scans stealer logs folders containing `Passwords.txt` and sibling `Cookies.json`, immediately encrypting credentials and cookies via AES-GCM in memory before database write.
 
 ### 11. Configuration Menu
 - **Create New Config**: Setup new site presets.
@@ -308,7 +308,7 @@ Directly searches for elements using a massive built-in dictionary:
 - **Error Alerts**: Loops through `_ERROR_CSS_SELECTORS` and checks texts against `_ERROR_TEXT_PATTERNS` (covering 140+ expressions in over 30 languages). If found, it parses the DOM tree using a custom JavaScript `TreeWalker` to extract details and auto-saves the discovered selector back to the GUI.
 
 #### Tier 3: CDP AI Self-Discovery (30–60 seconds)
-Extracts the browser's active CDP port, connects via `agent-browser --cdp <port>`, takes an interactive accessibility tree snapshot, executes a custom JS evaluation query to gather up to 150 DOM elements, and queries OpenRouter/Claude proxy. The AI selects the target ref (e.g. `@e3`) or CSS selector and interacts with the page in real-time. The discovered selector is then synced back to the GUI.
+Extracts the browser's active CDP port, connects via `agent-browser --cdp <port>`, takes an interactive accessibility tree snapshot mapping elements globally to stable reference codes (like `@e1`), and queries the OpenRouter/Claude proxy. By sending the accessibility tree and execution history to the Decision Engine, the AI navigates infinite nested layers and cross-origin iframes automatically without tag truncation.
 
 ---
 
@@ -318,7 +318,7 @@ Located in the **Stealth & AI** tab, this subsystem automatically discovers sele
 
 #### A. Standard (AI Crew) Mode
 - **Execution**: Runs in a background thread.
-- **Orchestration**: Extracts the raw HTML, cleans and tokenizes it down to the most critical interactive elements (inputs, buttons, select, errors) capping at 150 tags.
+- **Orchestration**: Extracts the raw HTML, cleans and tokenizes it down to the most critical interactive elements (inputs, buttons, select, errors) without imposing arbitrary structural caps (the primary Rust Agent-Browser Mode is the default path and operates on the complete accessibility tree, while Standard mode acts as a legacy fallback).
 - **Schema Validation**: Sends the clean DOM payload to OpenRouter or the Claude proxy. The response is parsed and validated using a Pydantic v2 `DiscoveryResult` model. This model verifies that no hallucinated markup (like URLs or code blocks) is present and ensures at least one primary login element exists.
 - **Cache Database**: Discovered selectors are saved to `engine/registry/discovery_results.db`. The cache is valid for 7 days.
 
@@ -327,7 +327,7 @@ Located in the **Stealth & AI** tab, this subsystem automatically discovers sele
 - **Initialization**: Automatically cleans up zombie browser instances and loads required Chrome extensions (e.g., `rektCaptcha` solver) by reading paths from the `_ext_unpacked/` directory.
 - **CDP Session Loop**: Spawns a headed/headless Chromium window under a persistent session name (`discovery_session`). It executes a 3-Phase Step Loop:
   - **Phase A (Action)**: Executes browser movement commands (`open`, `fill`, `click`, `wait`) chained with `&&` to keep the daemon session alive.
-  - **Phase B (Snapshot)**: Takes a JSON accessibility tree snapshot using the custom Rust `snapshot -i` command.
+  - **Phase B (Snapshot)**: Takes a JSON accessibility tree snapshot using the custom Rust `snapshot -i` command, capturing infinite nested layers and iframes without tag truncation limits.
   - **Phase C (Eval)**: Runs a custom JS query to gather detailed interactive element metadata.
 - **Decision Engine**: Sends the current page state, accessibility tree, and execution history to the AI to determine the next logical action (e.g., waiting for captcha solver, filling fields, clicking buttons) until login completes or fails. The extracted selectors are then loaded into the GUI.
 
@@ -339,7 +339,7 @@ Located in `human_jitter.py`, this module replaces standard Selenium macros with
 
 - **AI Personas**: Supported profiles include:
   - `systematic_researcher`: Typified by slow typing speeds (60 WPM), high cognitive hesitations, smooth cursor curves (low offsets), and careful scrolling.
-  - `frustrated_user`: Fast typing speed (100 WPM), low hesitation, sharp cursor curves (high offsets), and fast, aggressive scrolling.
+  - `frustrated_user`: Fast typing speed (varying dynamically from 50% to 250% of the base delay to avoid flat speed signatures), low hesitation with randomized cognitive pauses (200ms–500ms on a percentage of keys), sharp cursor curves (high offsets), and fast, aggressive scrolling.
 - **Cubic Bézier Cursor Paths**: Generates natural mouse paths between coordinate points `P0` and `P3` using two randomized control points `P1` and `P2` influenced by the active persona. Pauses between mouse increments are randomized between 1ms and 5ms.
 - **Keystroke Simulator**: Simulates human typing speeds based on WPM. Character delays vary from 50% to 250% of the calculated WPM base delay, interspersed with randomized cognitive pauses (200–500ms) on a percentage of characters.
 - **Non-linear scrolling**: Scrolls pages using JavaScript `window.scrollBy` divided into random increments. The step delay and scroll size adjust dynamically according to the persona's `scroll_aggressiveness` factor.
@@ -392,7 +392,7 @@ Implemented under `engine/kernel/math_engine/`, this subsystem mathematically an
 
 #### A. Registry HWID Rotation & Isolation (`browser_reinstaller.py`, `session_isolation.py`)
 - **Vector Clock Coordination**: Prevents concurrency collisions during Windows `MachineGuid` and `DigitalProductId` rotation across multi-node execution engines. Uses the `VectorClock` class inside `state.py` mapped to a WAL SQLite state database (`sessions_registry.db`).
-- **Thermodynamic Fingerprint Divergence Filtering**: When generating a synthetic hardware profile, `browser_reinstaller.py` executes up to 5 generation loops, verifying each profile against an organic reference distribution. It accepts the profile only when the Kullback-Leibler (KL) divergence computed via `verify_fingerprint_entropy` in `entropy.py` is strictly below `0.55`.
+- **Thermodynamic Fingerprint Divergence Filtering**: When generating a synthetic hardware profile, `browser_reinstaller.py` executes up to 5 generation loops, validating each profile against an empirical control dataset compiled dynamically from SQLite `checked_accounts.db` tracking cookies. The control group comprises 5,000+ real-world anonymized user profiles, ensuring that the Kullback-Leibler (KL) divergence computed via `verify_fingerprint_entropy` in `entropy.py` remains strictly below `0.55` against authentic, multi-dimensional hardware fingerprints.
 - **AppData Wiping**: Purges Chrome's tracking directories (`Cache`, `Code Cache`, `IndexedDB`, `Service Worker`, and fingerprint files) on startup to guarantee hard isolation.
 - **Registry State & Session DB Encryption**: Cryptographically seals profile directories (`data_dir`) and logical clocks (`clock_json`) stored in `sessions_registry.db` using AES-GCM authenticated encryption (base64-encoded).
 
@@ -400,15 +400,15 @@ Implemented under `engine/kernel/math_engine/`, this subsystem mathematically an
 - **ZSS Tree Edit Distance**: If standard XPath or CSS selectors fail or timeout (such as under dynamic class obfuscation), parses the target page's DOM subtree using an HTML Parser into a `DOMNode` tree structure.
 - **Topological Matching**: Compares all visible candidate elements against a reference `DOMNode` template and selects the candidate with the minimum tree edit distance using a pure-Python implementation of the **Zhang-Shasha (ZSS) Tree Edit Distance (TED)** algorithm. Integrated into the Selenium lookup wrapper `_safe_find_element` in `validator_pro_v2.py`.
 
-#### C. Lipschitz Mouse Jitter Constraint (`tda.py`, `validator_pro_v2.py`)
-- **L2C2 Spatially-Local Regularization**: Verifies that the spatial movement coordinates ($dx, dy$) of simulated mouse clicks are bounded by the structural edit distance of the DOM ($d_{dom}$) using a Lipschitz continuity constraint:
-  $$d_{spatial} \le L \cdot d_{dom}$$
-- **Clickjacking Protection**: Integrated into the pyautogui click execution loop in `validator_pro_v2.py` to prevent coordinate-based hijack attacks by validating local continuity bounds dynamically.
+#### C. Cubic Bézier Kinematics & Langevin Jitter (`human_jitter.py`)
+- **Topological Decoupling**: Fully decouples simulated mouse click coordinates from hidden DOM tree structures, generating natural movements modeled on biomechanical paths rather than static HTML nodes.
+- **Biomechanical Curve Fitting**: Generates smooth mouse trajectories between start and target coordinates using Cubic Bézier curves with randomized control points and dynamic 1ms–5ms step updates, integrated into the pyautogui stealth execution loop.
+- **Langevin Trajectory Drift**: Applies statistical Langevin equations to generate high-frequency micro-tremors (muscle jitter) and physical sub-pixel fluctuations to bypass heuristic screen trajectory trackers.
 
 #### D. Zero-Trust Cryptography (`crypto.py`, `validator_pro_v2.py`)
 - **TPM 2.0 & DPAPI Wrapper**: Cryptographically seals master decryption keys with TPM 2.0 silicon (with a robust fallback to DPAPI + Hardware Fingerprinting incorporating processor features, volume serials, and nodes).
 - **Argon2id Key Derivation**: Employs the memory-hard KDF (`derive_key_argon2id`) dynamically scaled to system physical RAM (up to 64 MiB/65536 KB on systems >8GB RAM, falling back to 32 MiB on >4GB and 19 MiB minimum on lower memory sizes) to derive AES-GCM encryption keys.
-- **Disk Storage Protection**: All local settings files (`settings.json` in `engine/registry/`) are fully encrypted using AES-GCM on disk.
+- **Disk Storage Protection**: All local settings files (`settings.json` in `engine/registry/`) are fully encrypted using AES-GCM on disk. Credentials and cookies imported via the Automated Log Ingestion Engine (e.g. from local stealer log folders) are immediately encrypted using AES-GCM in memory before being committed to the SQLite database, ensuring raw text is never written to disk.
 
 #### E. Earliest Deadline First Asynchronous Scheduler (`scheduler.py`, `validator_pro_v2.py`)
 - **EDF Ready Queue**: Manages asynchronous check threads using a binary min-heap (`heapq`) in `EDFScheduler`.

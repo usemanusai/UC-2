@@ -62,7 +62,6 @@ sequenceDiagram
             T->>T: Stage 1: Prune DOM Tree (removes wrappers, scripts, styles)
             T->>T: Stage 2: Compute Subtree SimHash (filter candidates via Hamming <= 25)
             T->>T: Stage 4: Compute ZSS Tree Edit Distance on candidate pairs (Approximate TED if >80 nodes)
-            T->>T: Verify Lipschitz Continuity Constraint (L2C2) on coordinates (d_spatial <= L * d_dom)
             T-->>V: Return closest structural match & coordinates
             V->>V: Verify spatial Euclidean distance & Fitts's Law duration constraints
             V->>V: Verify element render-time (opacity, visibility, size, offscreen checks)
@@ -184,7 +183,7 @@ sequenceDiagram
     else Agent-Browser Fails / Offline / Missing Binary (Graceful Fallback)
         B->>B: Step B: Trigger Standard HTML Mode Fallback
         B->>B: Fetch raw HTML source via requests
-        B->>B: Extract elements (Cap at 150 tag limit)
+        B->>B: Extract elements (Clean interactive elements)
         B->>AI: Send DOM elements JSON using _DISCOVERY_PROMPT_TEMPLATE
         AI-->>B: Return elements mapped to CSS selectors
         B-->>U: Return DiscoveryResult (with CSS selectors)
