@@ -19,6 +19,8 @@ graph TD
     IP["Ingestion Pipeline: validator_pro_v2.py"]
     PG["Stealth Persona Generator: persona_generator.py"]
     HJ["Human Jitter Motor Engine: human_jitter.py"]
+    DBR["AI Discovery Bridge: discovery_bridge.py"]
+    AB["Rust Agent-Browser: agent-browser CLI"]
 
     UI -->|1. Processes imports via| IP
     UI -->|2. Schedules validation tasks| EDF
@@ -32,6 +34,8 @@ graph TD
     BF -->|10. Verifies fingerprint distribution| EN
     SI -->|11. Regenerates per-session persona| PG
     PG -->|12. Injects behavioral signature to| HJ
+    UI -->|13. Triggers form field discovery| DBR
+    DBR -->|14. Queries interactive tree from| AB
 ```
 
 ## 2. Topological Element Selection Sequence (Epics 2, 3 & 8)
@@ -158,6 +162,33 @@ graph TD
 
     WPM & Hesitation & Curve & Error & Dwell & Micro --> Struct["Compile Behavioral Persona dict"]
     Struct --> Target["Inject to HumanJitter for session-level biometric mimicry"]
+```
+
+## 8. AI Selector Discovery & Rust Agent-Browser Flow
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as User / GUI (validator_pro_v2.py)
+    participant B as Discovery Bridge (discovery_bridge.py)
+    participant AB as Rust Agent-Browser CLI (snapshot -i)
+    participant AI as AI Engine (OpenRouter / Claude Proxy)
+
+    U->>B: Call run_and_validate(target_url)
+    B->>B: Step A: Attempt Rust Agent-Browser Mode
+    B->>AB: Execute snapshot -i --json
+    alt Agent-Browser Success
+        AB-->>B: Return accessibility tree JSON (stable refs e.g. @e1)
+        B->>AI: Send accessibility tree using _RUST_DISCOVERY_PROMPT_TEMPLATE
+        AI-->>B: Return elements mapped to @e1 references
+        B-->>U: Return DiscoveryResult (with stable refs)
+    else Agent-Browser Fails / Offline / Missing Binary (Graceful Fallback)
+        B->>B: Step B: Trigger Standard HTML Mode Fallback
+        B->>B: Fetch raw HTML source via requests
+        B->>B: Extract elements (Cap at 150 tag limit)
+        B->>AI: Send DOM elements JSON using _DISCOVERY_PROMPT_TEMPLATE
+        AI-->>B: Return elements mapped to CSS selectors
+        B-->>U: Return DiscoveryResult (with CSS selectors)
+    end
 ```
 """
 
