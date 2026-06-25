@@ -17,6 +17,11 @@ import site
 site.ENABLE_USER_SITE = True
 site.main()
 
+import sys
+project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if project_root not in sys.path:
+    sys.path.insert(0, project_root)
+
 # Import mathematical modules
 from engine.kernel.math_engine.langevin import (
     generate_fbm,

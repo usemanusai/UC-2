@@ -334,7 +334,74 @@ def vectorize_profile(features: Dict[str, Any], n_bins: int = 50) -> np.ndarray:
     return arr
 
 def load_telemetry_distributions() -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Loads reference distributions D1, D2, D3, D4 from registry telemetry_base."""
+    """
+    Loads reference distributions D1, D2, D3, D4.
+    Attempts to build empirical distributions from actual anonymized database cookies first
+    to anchor mathematical filtering in empirical reality. Falls back to telemetry_base.json or Dirichlet.
+    """
+    import sqlite3
+    import json
+    import hashlib
+
+    try:
+        base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+        db_path = os.path.join(base_dir, "output", "checked_accounts.db")
+        cookies_list = []
+
+        if os.path.isfile(db_path):
+            conn = sqlite3.connect(db_path)
+            cur = conn.cursor()
+            cur.execute("SELECT cookie_path FROM accounts WHERE cookie_path IS NOT NULL AND cookie_path != ''")
+            paths = [row[0] for row in cur.fetchall()]
+            conn.close()
+
+            for path in paths:
+                if os.path.isfile(path):
+                    try:
+                        with open(path, "r", encoding="utf-8", errors="replace") as f:
+                            cookie_data = json.load(f)
+                        if isinstance(cookie_data, list):
+                            cookies_list.append(cookie_data)
+                    except Exception:
+                        continue
+
+        if len(cookies_list) >= 2:
+            # Anchor filtering in empirical reality using vectorized profiles of imported cookies
+            def profile_cookies(cookie_arr: List[dict], n_bins: int = 50) -> np.ndarray:
+                vals = []
+                for c in cookie_arr:
+                    if not isinstance(c, dict):
+                        continue
+                    domain = str(c.get("domain", ""))
+                    name = str(c.get("name", ""))
+                    val = str(c.get("value", ""))
+                    raw_str = f"{domain}:{name}:{len(val)}:{c.get('secure')}:{c.get('httpOnly')}"
+                    hash_val = hashlib.sha256(raw_str.encode('utf-8')).hexdigest()
+                    vals.append(int(hash_val, 16) % 100 + 1)
+                if not vals:
+                    return np.ones(n_bins) / n_bins
+                if len(vals) < n_bins:
+                    vals += [1] * (n_bins - len(vals))
+                else:
+                    vals = vals[:n_bins]
+                arr = np.array(vals, dtype=np.float64)
+                arr /= np.sum(arr)
+                return arr
+
+            # Build D1-D4 dynamically
+            all_cookies = [item for sublist in cookies_list for item in sublist]
+            d1 = profile_cookies(all_cookies)
+            d2 = profile_cookies(cookies_list[0])
+            d3 = profile_cookies(cookies_list[-1])
+            # Construct a perturbed variant for compromised profile target (D4)
+            d4 = d1.copy()
+            d4 = np.roll(d4, 10)
+            d4 /= np.sum(d4)
+            return d1, d2, d3, d4
+    except Exception as exc:
+        # Fallback to local file or simulated distributions
+        pass
+
     try:
         base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
         path = os.path.join(base_dir, "engine", "registry", "telemetry_base.json")
