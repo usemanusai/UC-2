@@ -1,19 +1,37 @@
+# ── Core Automation ──────────────────────────────────────────────────────────
 selenium
 webdriver-manager
-requests
 undetected-chromedriver
+chromedriver-autoinstaller
+
+# ── HTTP / Networking ─────────────────────────────────────────────────────────
+requests
+httpx
+
+# ── GUI & Interaction ─────────────────────────────────────────────────────────
 colorama
 pyautogui
 Pillow
-chromedriver-autoinstaller
+tkinter-tooltip
+
+# ── Async ─────────────────────────────────────────────────────────────────────
 nest-asyncio
-httpx
+
+# ── Scientific / AI stack ─────────────────────────────────────────────────────
 numpy
 scipy
-z3-solver
+scikit-learn
+umap-learn
+gudhi
+
+# ── Security / Crypto ─────────────────────────────────────────────────────────
 cryptography
 argon2-cffi
+z3-solver
+
+# ── Windows-only ─────────────────────────────────────────────────────────────
 pywin32; sys_platform == 'win32'
-gudhi
-umap-learn
-scikit-learn
+
+# ── Optional Stealth Engines (auto-installed at startup if selected) ──────────
+selenium-stealth
+selenium-driverless

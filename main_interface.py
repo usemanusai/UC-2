@@ -58,47 +58,152 @@ def check_python_version():
         sys.exit(1)
     logging.info(f"Python version {python_version} is compatible.")
 
-def install_or_upgrade_package(package_name):
-    """Attempts to install or upgrade a package using pip."""
+def install_or_upgrade_package(package_name, upgrade=False):
+    """Installs or upgrades a single pip package. Silent output to avoid console spam."""
+    _kwargs = dict(
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=180,
+    )
+    cmd = [sys.executable, "-m", "pip", "install"]
+    if upgrade:
+        cmd.append("--upgrade")
+    cmd.append(package_name)
     try:
-        subprocess.check_call([sys.executable, "-m", "pip", "install", package_name])
-        logging.info(f"{package_name} package installed successfully.")
-    except subprocess.CalledProcessError:
-        try:
-            subprocess.check_call([sys.executable, "-m", "pip", "install", "--upgrade", package_name])
-            logging.info(f"{package_name} package upgraded successfully.")
-        except subprocess.CalledProcessError:
-            try:
-                subprocess.check_call([
-                    sys.executable, "-m", "pip", "install", package_name, "--user", "--no-warn-script-location"
-                ])
-                logging.info(f"{package_name} package installed for current user.")
-            except subprocess.CalledProcessError:
-                logging.error(f"Failed to install {package_name}.")
+        subprocess.check_call(cmd, **_kwargs)
+        verb = "upgraded" if upgrade else "installed"
+        logging.info(f"[Deps] {package_name} {verb} successfully.")
+        return True
+    except Exception as e:
+        logging.error(f"[Deps] Failed to {'upgrade' if upgrade else 'install'} {package_name}: {e}")
+        return False
+
 
 def check_package_installed_upgraded(package_name):
     """Checks if a package is installed and up-to-date."""
     try:
-        subprocess.check_output([sys.executable, "-m", "pip", "show", package_name])
+        subprocess.check_output(
+            [sys.executable, "-m", "pip", "show", package_name],
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+        )
     except subprocess.CalledProcessError:
-        logging.info(f"{package_name} not found. Attempting to install.")
+        logging.info(f"[Deps] {package_name} not found. Attempting to install.")
         install_or_upgrade_package(package_name)
+
+
+def _get_outdated_packages():
+    """Returns the set of pip package names that have a newer PyPI version available."""
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "pip", "list", "--outdated", "--format=json"],
+            capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            import json
+            data = json.loads(result.stdout)
+            return {entry["name"].lower() for entry in data if isinstance(entry, dict)}
+    except Exception as e:
+        logging.warning(f"[Deps] Could not fetch outdated packages: {e}")
+    return set()
+
+
+def check_requirements():
+    """
+    Startup dependency check — runs in a background daemon thread.
+
+    Phase 1: install any missing packages (importlib fast-path check).
+    Phase 2: run `pip list --outdated` once and upgrade any tracked packages
+             that have a newer version on PyPI.
+    """
+    check_python_version()
+
+    # ── Canonical package list (mirrors requirements.txt) ─────────────────────
+    _IMPORT_NAME_MAP = {
+        "selenium":                   "selenium",
+        "webdriver-manager":          "webdriver_manager",
+        "undetected-chromedriver":    "undetected_chromedriver",
+        "chromedriver-autoinstaller": "chromedriver_autoinstaller",
+        "requests":                   "requests",
+        "httpx":                      "httpx",
+        "colorama":                   "colorama",
+        "pyautogui":                  "pyautogui",
+        "Pillow":                     "PIL",
+        "nest-asyncio":               "nest_asyncio",
+        "numpy":                      "numpy",
+        "scipy":                      "scipy",
+        "scikit-learn":               "sklearn",
+        "umap-learn":                 "umap",
+        "gudhi":                      "gudhi",
+        "cryptography":               "cryptography",
+        "argon2-cffi":                "argon2",
+        "z3-solver":                  "z3",
+        "selenium-stealth":           "selenium_stealth",
+        "selenium-driverless":        "selenium_driverless",
+    }
+    if platform.system() == "Windows":
+        _IMPORT_NAME_MAP["pywin32"] = "win32api"
+
+    packages = list(_IMPORT_NAME_MAP.keys())
+
+    def check_all():
+        import importlib.util
+
+        # Phase 1 — install missing
+        missing = []
+        present = []
+        for pkg in packages:
+            import_name = _IMPORT_NAME_MAP.get(pkg, pkg.lower().replace("-", "_"))
+            try:
+                spec = importlib.util.find_spec(import_name)
+            except (ModuleNotFoundError, ValueError):
+                spec = None
+            if spec is not None:
+                present.append(pkg)
+            else:
+                missing.append(pkg)
+
+        logging.info(f"[Deps] {len(present)} package(s) already installed.")
+        for pkg in missing:
+            logging.info(f"[Deps] {pkg} not found — installing...")
+            install_or_upgrade_package(pkg)
+
+        # Phase 2 — upgrade outdated
+        logging.info("[Deps] Checking PyPI for updates...")
+        outdated = _get_outdated_packages()
+        if outdated:
+            upgradeable = [
+                p for p in packages
+                if p.lower() in outdated or p.lower().replace("-", "_") in outdated
+            ]
+            if upgradeable:
+                logging.info(f"[Deps] Upgrading {len(upgradeable)} outdated package(s): {', '.join(upgradeable)}")
+                for pkg in upgradeable:
+                    install_or_upgrade_package(pkg, upgrade=True)
+            else:
+                logging.info("[Deps] All tracked packages are up to date.")
+        else:
+            logging.info("[Deps] All packages are up to date.")
+
+        logging.info("[Deps] Startup dependency check complete.")
+
+    thread = threading.Thread(target=check_all, daemon=True)
+    thread.start()
 
 def run_script(script_name):
     """Run a script asynchronously."""
     try:
-        # Ensure os is available in this scope
         import os as _os
         script_path = locator.get_absolute_path(script_name)
         if not _os.path.exists(script_path):
             raise FileNotFoundError(f"Selected module script not found at {script_path}")
-        
-        # Use subprocess with absolute path to sys.executable
         subprocess.Popen([sys.executable, script_path, "--no-warn-script-location"])
         logging.info(f"Executed script: {script_path}")
     except Exception as e:
         logging.error(f"Error executing script: {script_name}. Exception: {e}")
         messagebox.showerror("Script Error", f"Error executing script: {script_name}\nException: {e}")
+
 
 def run_system_audit():
     """Crawls directories to build a System_Audit_Log.json to prevent V1 contamination."""
@@ -108,15 +213,12 @@ def run_system_audit():
         audit_log = {}
         for root_dir, dirs, files in os.walk(locator.get_absolute_path(".")):
             for file in files:
-                if file.endswith('.pyc') or "legacy" in file.lower() or "log" in file.lower():
-                    # Identify potentially contaminating files
-                    pass
                 try:
                     fpath = os.path.join(root_dir, file)
                     with open(fpath, "rb") as f:
                         fhash = hashlib.md5(f.read()).hexdigest()
                     audit_log[fpath] = fhash
-                except:
+                except Exception:
                     pass
         with open("System_Audit_Log.json", "w") as f:
             json.dump(audit_log, f, indent=4)
@@ -124,19 +226,19 @@ def run_system_audit():
     except Exception as e:
         logging.error(f"Failed to run System Audit: {e}")
 
+
 def launch_validator_v2(root):
     """Logic to terminate current main menu and hand off process to V2."""
     try:
         script_path = locator.get_absolute_path("validator_pro_v2.py")
-        subprocess.Popen(
-            [sys.executable, script_path, "--no-warn-script-location"]
-        )
+        subprocess.Popen([sys.executable, script_path, "--no-warn-script-location"])
         logging.info(f"Handoff to {script_path} successful. Terminating main menu.")
         root.destroy()
         sys.exit(0)
     except Exception as e:
         logging.error(f"Failed to launch V2: {e}")
         messagebox.showerror("Error", f"Failed to launch Validator Pro V2: {e}")
+
 
 def create_button(root, text, script_name, row, column, custom_command=None):
     """Create a styled button to run a script."""
@@ -153,30 +255,12 @@ def create_button(root, text, script_name, row, column, custom_command=None):
         padx=15,
         pady=10,
         activebackground="#00adb5",
-        activeforeground="#121212"
+        activeforeground="#121212",
     )
     button.grid(row=row, column=column, padx=5, pady=5, sticky="ew")
-    
-    # Apply specific color for V2 button
     if text == "VALIDATOR PRO V2":
         button.configure(bg="#8B5CF6", activebackground="#7C3AED")
 
-def check_requirements():
-    """Check Python version and required packages asynchronously."""
-    check_python_version()
-    packages = [
-        "selenium", "webdriver-manager", "requests", 
-        "undetected-chromedriver", "colorama", "pyautogui", "Pillow",
-        "chromedriver-autoinstaller", "nest-asyncio", "httpx"
-    ]
-
-    def check_all():
-        for package in packages:
-            check_package_installed_upgraded(package)
-        logging.info("All required packages checked.")
-
-    thread = threading.Thread(target=check_all, daemon=True)
-    thread.start()
 
 def main_gui():
     """Main GUI Function."""

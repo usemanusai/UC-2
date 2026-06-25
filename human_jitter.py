@@ -67,21 +67,42 @@ class HumanJitter:
     @staticmethod
     def move_mouse_stealth(target_x: int, target_y: int, element=None, element_width: int = None, element_height: int = None, is_click: bool = True):
         """
-        Moves the mouse to target coordinates by delegating path generation to the
-        Fractional Langevin Equation (fLE) motor control engine.
+        Moves the mouse to target coordinates using Cubic Bézier Cursor Paths with
+        two randomized control points and dynamic 1ms-5ms pauses.
         Includes a 5% chance of misclicking outside the target bounds and correcting back.
         """
         import pyautogui
+        import math
         start_x, start_y = pyautogui.position()
-        
-        # Determine Hurst range from persona
-        offset = HumanJitter.current_persona.get("curve_offset", 100)
-        h_min = max(0.35, 0.6 - (offset / 300.0))
-        h_max = min(0.85, 0.9 - (offset / 500.0))
-        
-        # Instantiate fLE Motor Control
-        motor = FLEMotorControl(H_range=(h_min, h_max))
-        
+
+        # Helper to generate a cubic bezier path between two points
+        def generate_bezier_path(sx, sy, tx, ty) -> List[Tuple[int, int]]:
+            dist = math.hypot(tx - sx, ty - sy)
+            if dist < 5:
+                return [(int(tx), int(ty))]
+            
+            # 2 randomized control points
+            offset_scale = dist * random.uniform(0.15, 0.35)
+            
+            # Control Point 1: ~1/3 of the way along the path + random offset
+            p1_x = sx + (tx - sx) * 0.33 + random.uniform(-offset_scale, offset_scale)
+            p1_y = sy + (ty - sy) * 0.33 + random.uniform(-offset_scale, offset_scale)
+            
+            # Control Point 2: ~2/3 of the way along the path + random offset
+            p2_x = sx + (tx - sx) * 0.66 + random.uniform(-offset_scale, offset_scale)
+            p2_y = sy + (ty - sy) * 0.66 + random.uniform(-offset_scale, offset_scale)
+            
+            steps = int(max(15, min(dist / 8.0, 80)))
+            
+            # Dynamic Easing function (Sine Ease In-Out)
+            def easing_fn(u):
+                return (1 - math.cos(u * math.pi)) / 2
+                
+            return HumanJitter.bezier_curve_with_easing(
+                (sx, sy), (p1_x, p1_y), (p2_x, p2_y), (tx, ty),
+                steps=steps, easing_fn=easing_fn
+            )
+
         # 5% chance of misclick outside active element bounds
         if is_click and random.random() < 0.05:
             # Determine active bounds of the element
@@ -112,28 +133,10 @@ class HumanJitter:
             misclick_y = max(0, min(1080, misclick_y))
             
             # 1. Path to misclick target
-            dist = math.hypot(misclick_x - start_x, misclick_y - start_y)
-            if dist >= 5:
-                steps = int(max(15, min(dist / 6.0, 100)))
-                path1 = motor.generate_path(
-                    start=(start_x, start_y),
-                    target=(misclick_x, misclick_y),
-                    steps=steps,
-                    dt=0.005,
-                    mass=1.1,
-                    eta=0.35,
-                    k_p=2.2,
-                    k_d=0.3
-                )
-                for x, y in path1:
-                    pyautogui.moveTo(int(x), int(y))
-                    curr_dist = math.hypot(misclick_x - x, misclick_y - y)
-                    if curr_dist < 50:
-                        time.sleep(random.uniform(0.015, 0.045))
-                    else:
-                        time.sleep(random.uniform(0.005, 0.015))
-            else:
-                pyautogui.moveTo(misclick_x, misclick_y)
+            path1 = generate_bezier_path(start_x, start_y, misclick_x, misclick_y)
+            for x, y in path1:
+                pyautogui.moveTo(x, y)
+                time.sleep(random.uniform(0.001, 0.005)) # dynamic 1ms-5ms pause
                 
             # 2. Click outside bounds (misclick)
             pyautogui.click()
@@ -143,67 +146,21 @@ class HumanJitter:
             time.sleep(random.uniform(0.15, 0.40))
             
             # 4. Path back to target (correction trajectory)
-            correct_dist = math.hypot(target_x - misclick_x, target_y - misclick_y)
-            if correct_dist >= 5:
-                correct_steps = int(max(15, min(correct_dist / 6.0, 100)))
-                path2 = motor.generate_path(
-                    start=(misclick_x, misclick_y),
-                    target=(target_x, target_y),
-                    steps=correct_steps,
-                    dt=0.005,
-                    mass=1.1,
-                    eta=0.35,
-                    k_p=2.2,
-                    k_d=0.3
-                )
-                for x, y in path2:
-                    pyautogui.moveTo(int(x), int(y))
-                    curr_dist = math.hypot(target_x - x, target_y - y)
-                    if curr_dist < 50:
-                        time.sleep(random.uniform(0.015, 0.045))
-                    else:
-                        time.sleep(random.uniform(0.005, 0.015))
-            else:
-                pyautogui.moveTo(target_x, target_y)
+            path2 = generate_bezier_path(misclick_x, misclick_y, target_x, target_y)
+            for x, y in path2:
+                pyautogui.moveTo(x, y)
+                time.sleep(random.uniform(0.001, 0.005)) # dynamic 1ms-5ms pause
                 
             logger.info(f"[Jitter] Corrected cursor trajectory back to target ({target_x}, {target_y})")
             return
 
         # Normal movement without misclick
-        dx = target_x - start_x
-        dy = target_y - start_y
-        dist = math.sqrt(dx**2 + dy**2)
-        
-        if dist < 5:
-            pyautogui.moveTo(target_x, target_y)
-            return
-
-        # Determine step count based on distance and velocity profile
-        steps = int(max(15, min(dist / 6.0, 100)))
-        
-        # Generate the fLE simulated trajectory
-        path = motor.generate_path(
-            start=(start_x, start_y),
-            target=(target_x, target_y),
-            steps=steps,
-            dt=0.005,
-            mass=1.1,
-            eta=0.35,
-            k_p=2.2,
-            k_d=0.3
-        )
-        
-        # Move the mouse along the generated path
+        path = generate_bezier_path(start_x, start_y, target_x, target_y)
         for x, y in path:
-            pyautogui.moveTo(int(x), int(y))
-            curr_dist = math.hypot(target_x - x, target_y - y)
-            if curr_dist < 50:
-                # Decelerate near target (Fitts's Law)
-                time.sleep(random.uniform(0.015, 0.045))
-            else:
-                time.sleep(random.uniform(0.005, 0.015))
-                
-        logger.info(f"[Jitter] Moved mouse (fLE / H={h_max:.2f} style) to ({target_x}, {target_y}).")
+            pyautogui.moveTo(x, y)
+            time.sleep(random.uniform(0.001, 0.005)) # dynamic 1ms-5ms pause
+            
+        logger.info(f"[Jitter] Moved mouse (Cubic Bezier) to ({target_x}, {target_y}).")
 
     @staticmethod
     def _generate_typing_operations(text: str) -> List[Dict[str, Any]]:
@@ -268,11 +225,12 @@ class HumanJitter:
     def human_typing(text: str, element=None):
         """
         Types text with realistic inter-character delays simulated using
-        Fractional Brownian Motion (fBm) noise to mimic human typing cadence,
-        incorporating probabilistic typos corrected by backspaces.
+        50% to 250% base WPM variance and 200ms-500ms cognitive pauses.
         """
         base_wpm = HumanJitter.current_persona.get("wpm", 50)
-        wpm = random.randint(base_wpm - 8, base_wpm + 8)
+        # Apply mathematical variance (50% to 250% of the base WPM)
+        wpm = int(base_wpm * random.uniform(0.5, 2.5))
+        wpm = max(15, min(150, wpm))
         chars_per_sec = (wpm * 5) / 60
         base_delay = 1.0 / chars_per_sec
         hesitation = HumanJitter.current_persona.get("hesitation", 0.08)
@@ -305,15 +263,17 @@ class HumanJitter:
         if is_headless and element:
             for i, op in enumerate(operations):
                 op_type = op["op"]
-                delay = base_delay * (1.0 + 0.4 * fgn[i])
+                # 50% to 250% base WPM delay scaling + fBm noise
+                delay = base_delay * random.uniform(0.5, 2.5) * (1.0 + 0.15 * fgn[i])
                 delay = max(delay, 0.01)
                 
                 if op_type == "type":
                     char = op["char"]
                     if char.isupper() or char in "!@#$%^&*()_+{}|:\"<>?":
                         delay += random.uniform(0.08, 0.15)
-                    if random.random() < hesitation:
-                        time.sleep(random.uniform(0.15, 0.4))
+                    # Inject 200–500ms cognitive pauses on a randomized percentage of the characters
+                    if random.random() < 0.15: # 15% chance
+                        time.sleep(random.uniform(0.20, 0.50))
                     element.send_keys(char)
                     time.sleep(delay)
                 elif op_type == "backspace":
@@ -342,15 +302,16 @@ class HumanJitter:
             elif char == '\t':
                 mapped_char = 'tab'
                 
-            # Apply fBm noise scale to typing delays
-            char_delay = base_delay * (1.0 + 0.4 * fgn[i])
+            # 50% to 250% base WPM delay scaling + fBm noise
+            char_delay = base_delay * random.uniform(0.5, 2.5) * (1.0 + 0.15 * fgn[i])
             char_delay = max(char_delay, 0.02)
             
             if char.isupper() or char in "!@#$%^&*()_+{}|:\"<>?":
                 char_delay += random.uniform(0.08, 0.15)
                 
-            if random.random() < hesitation:
-                char_delay += random.uniform(0.15, 0.4)
+            # Inject 200–500ms cognitive pauses on a randomized percentage of the characters
+            if random.random() < 0.15: # 15% chance
+                char_delay += random.uniform(0.20, 0.50)
                 
             press_time = current_time + char_delay
             hold_duration = random.uniform(0.04, 0.12)

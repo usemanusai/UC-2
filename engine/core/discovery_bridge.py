@@ -115,6 +115,167 @@ def _ask_ai(
     raise RuntimeError(f"AI query failed. Errors: {'; '.join(errors)}")
 
 
+# ── Rust Agent-Browser Execution ─────────────────────────────────────────────
+
+
+def _run_agent_browser(args: List[str], timeout: int = 30) -> tuple[str, str, int]:
+    """
+    Safely execute npx agent-browser commands inside a subprocess on Windows 11 using pwsh.
+    """
+    import subprocess
+
+    # Clean up and normalise command args (remove redundant prefixes)
+    clean_args = []
+    skip_next = False
+    for i, arg in enumerate(args):
+        if skip_next:
+            skip_next = False
+            continue
+        if arg == "npx":
+            if i + 1 < len(args) and args[i+1] == "-y":
+                skip_next = True
+            continue
+        if arg == "agent-browser":
+            continue
+        clean_args.append(arg)
+
+    if clean_args and clean_args[0] in ["install", "close"]:
+        cmd_str = " ".join("'" + a.replace("'", "''") + "'" for a in clean_args)
+        pwsh_cmd = f"npx -y agent-browser {cmd_str}"
+    else:
+        global_flags = []
+        cmd_args = []
+        i = 0
+        while i < len(clean_args):
+            arg = clean_args[i]
+            if arg in {"--session", "--timeout", "--cdp", "--extension"}:
+                if i + 1 < len(clean_args):
+                    global_flags.append(arg)
+                    global_flags.append(clean_args[i+1])
+                    i += 2
+                else:
+                    global_flags.append(arg)
+                    i += 1
+            elif arg in {"--headed", "--headless", "--json", "--full"}:
+                global_flags.append(arg)
+                i += 1
+            elif arg == "--args":
+                if i + 1 < len(clean_args):
+                    i += 2
+                else:
+                    i += 1
+            elif arg == "batch":
+                i += 1
+            else:
+                cmd_args.append(arg)
+                i += 1
+
+        global_str = " ".join(global_flags)
+        if len(cmd_args) > 1:
+            chained = " && ".join(
+                f"npx --no-install agent-browser {global_str} {c}"
+                for c in cmd_args
+            )
+            pwsh_cmd = chained
+        elif cmd_args:
+            pwsh_cmd = f"npx -y agent-browser {global_str} {cmd_args[0]}"
+        else:
+            pwsh_cmd = f"npx -y agent-browser {global_str}"
+
+    can_use_offline = (clean_args and clean_args[0] != "install")
+
+    for command_string in ([pwsh_cmd.replace("npx -y", "npx --no-install"), pwsh_cmd] if can_use_offline else [pwsh_cmd]):
+        try:
+            p = subprocess.Popen(
+                ["pwsh", "-NoProfile", "-Command", command_string],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+            )
+            stdout, stderr = p.communicate(timeout=timeout)
+            if p.returncode == 0:
+                return stdout, stderr, 0
+            # If offline failed due to package not found, fall back to online install/execution
+            if "not found" in stderr.lower() or "cannot find" in stderr.lower():
+                continue
+            return stdout, stderr, p.returncode
+        except subprocess.TimeoutExpired:
+            try:
+                p.kill()
+            except Exception:
+                pass
+            stdout, stderr = p.communicate()
+            return stdout, stderr, 1
+        except Exception as e:
+            return "", str(e), 1
+
+    return "", "agent-browser command execution failed", 1
+
+
+def _capture_accessibility_tree(target_url: str, log_callback: Callable) -> Optional[str]:
+    """
+    Capture the browser's full interactive accessibility tree using agent-browser.
+    Returns the snapshot text, or None if it fails.
+    """
+    import json
+    import os
+    from engine.core.app_config import get_config
+
+    cfg = get_config()
+
+    log_callback("[Bridge] Cleaning up background browser daemons...")
+    _run_agent_browser(["--session", "discovery_session", "close"])
+    _run_agent_browser(["close", "--all"])
+
+    log_callback("[Bridge] Pre-warming local browser binaries...")
+    stdout, stderr, code = _run_agent_browser(["install"])
+    if code != 0:
+        log_callback(f"[Bridge] Warning: binary pre-warm failed: {stderr or stdout}")
+
+    global_opts = ["--session", "discovery_session"]
+    if cfg.headless:
+        global_opts.append("--headless")
+    else:
+        global_opts.append("--headed")
+
+    base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    unpacked_root = os.path.join(base_dir, "_ext_unpacked")
+    if os.path.isdir(unpacked_root):
+        try:
+            for item in os.listdir(unpacked_root):
+                item_path = os.path.join(unpacked_root, item)
+                if os.path.isdir(item_path) and os.path.isfile(os.path.join(item_path, "manifest.json")):
+                    global_opts.extend(["--extension", item_path])
+                    log_callback(f"[Bridge] Loading extension: {item}")
+        except Exception as e:
+            log_callback(f"[Bridge] Warning listing extensions: {e}")
+
+    log_callback(f"[Bridge] Opening target URL via agent-browser: {target_url}")
+    open_args = global_opts + [f"open {target_url}", "wait 3000"]
+    stdout, stderr, code = _run_agent_browser(open_args, timeout=60)
+    if code != 0:
+        log_callback(f"[Bridge] Warning: failed to open page: {stderr or stdout}")
+
+    log_callback("[Bridge] Taking accessibility tree snapshot...")
+    snap_args = global_opts + ["--json", "snapshot -i"]
+    stdout_snap, stderr_snap, code_snap = _run_agent_browser(snap_args, timeout=30)
+    if code_snap == 0 and stdout_snap.strip():
+        try:
+            snap_data = json.loads(stdout_snap.strip())
+            if isinstance(snap_data, dict):
+                snapshot_text = snap_data.get("snapshot", snap_data.get("text", ""))
+                if snapshot_text:
+                    return snapshot_text
+            elif isinstance(snap_data, str):
+                return snap_data
+        except json.JSONDecodeError:
+            return stdout_snap.strip()
+
+    log_callback(f"[Bridge] Warning: Accessibility tree snapshot failed (code {code_snap}): {stderr_snap or stdout_snap}")
+    return None
+
+
 # ── HTML Fetcher ─────────────────────────────────────────────────────────────
 
 
@@ -313,6 +474,55 @@ Return ONLY the JSON object, no markdown, no explanation.
 """
 
 
+_RUST_DISCOVERY_PROMPT_TEMPLATE = """You are an AI browser agent. You are analyzing the interactive accessibility tree of a login page to identify the exact elements for each interactive form field.
+
+Target URL: {target_url}
+
+Here is the interactive accessibility tree snapshot of the page:
+```
+{accessibility_tree}
+```
+
+Your goal is to identify the exact stable reference codes (e.g. "@e1", "@e2") or CSS selectors for the login form fields.
+
+CRITICAL INSTRUCTIONS:
+- Provide the stable reference codes (like "@e1", "@e2") as the primary identifiers for elements that exist in the accessibility tree snapshot.
+- Alternatively, you can provide real CSS selectors (e.g. "#email", "input[name='email']").
+- Do NOT hallucinate reference codes or selectors. Only provide references/selectors for elements that are present in the accessibility tree above.
+- If you cannot find a field, set it to null.
+- For error containers, look for text labels or elements with role/description containing "error", "alert", "invalid", "captcha", etc.
+
+Response MUST be a JSON object matching this exact format:
+{{
+  "email_field": "Reference code like @e1 or CSS selector for email/username input field (or null)",
+  "password_field": "Reference code like @e2 or CSS selector for password input field (or null)",
+  "submit_button": "Reference code like @e3 or CSS selector for submit/login button (or null)",
+  "next_button": "Reference code like @e4 or CSS selector for intermediate 'Next' step button if multi-step login (or null)",
+  "invalid_error_selector": "Reference code or CSS selector for incorrect credentials error message container (or null)",
+  "invalid_inner_html": "The expected inner text of the invalid credentials error (or null)",
+  "invalid_outer_html": "A snippet of the outer HTML of the invalid credentials error container (or null)",
+  "captcha_error_selector": "Reference code or CSS selector for CAPTCHA error message container (or null)",
+  "captcha_inner_html": "The expected inner text of the CAPTCHA error (or null)",
+  "captcha_outer_html": "A snippet of the outer HTML of the CAPTCHA error container (or null)",
+  "redirect_url": "The URL the page redirects to after successful login (or null)",
+  "login_url": "{target_url}",
+  "auth_pattern": 1
+}}
+
+auth_pattern values:
+1 = Single page (email + password on same page)
+2 = Multi-step (email first, then password on next page)
+3 = Email + password + CAPTCHA
+4 = Multi-step with CAPTCHA
+5 = SSO/OAuth only
+6 = Magic link / passwordless
+7 = OTP/MFA required
+8 = Other/custom
+
+Return ONLY the JSON object, no markdown, no explanation.
+"""
+
+
 # ── Main Discovery Functions ─────────────────────────────────────────────────
 
 
@@ -328,6 +538,7 @@ def run_and_validate(
 ) -> DiscoveryResult:
     """
     Run the full auto-discovery pipeline and validate the output.
+    Attempts Rust Agent-Browser Mode first, falling back to Standard HTML Mode if needed.
 
     Parameters
     ----------
@@ -370,6 +581,40 @@ def run_and_validate(
         logger.info(msg)
 
     _safe_log(f"[Bridge] Starting discovery for: {target_url}")
+
+    # ── RUST AGENT-BROWSER MODE (PRIMARY) ────────────────────────────────────
+    accessibility_tree = None
+    try:
+        _safe_log("[Bridge] Attempting Rust Agent-Browser Mode...")
+        accessibility_tree = _capture_accessibility_tree(target_url, _safe_log)
+    except Exception as e:
+        _safe_log(f"[Bridge] Rust Agent-Browser Mode failed: {e}")
+
+    if accessibility_tree:
+        _safe_log("[Bridge] Accessibility tree captured. Querying AI...")
+        prompt = _RUST_DISCOVERY_PROMPT_TEMPLATE.format(
+            target_url=target_url,
+            accessibility_tree=accessibility_tree,
+        )
+        try:
+            raw = _ask_ai(
+                prompt=prompt,
+                api_keys=api_keys,
+                preferred_model=preferred_model,
+                claude_proxy_url=claude_proxy_url,
+                claude_proxy_model=claude_proxy_model,
+                claude_proxy_enabled=claude_proxy_enabled,
+            )
+            result = parse_result(raw)
+            _safe_log("[Bridge] Rust Agent-Browser Discovery validated successfully.")
+            return result
+        except Exception as e:
+            _safe_log(f"[Bridge] AI query or validation failed in Rust mode: {e}. Falling back to standard mode...")
+    else:
+        _safe_log("[Bridge] Rust Agent-Browser Mode unavailable/failed. Falling back to standard mode...")
+
+    # ── STANDARD HTML MODE (FALLBACK) ────────────────────────────────────────
+    _safe_log("[Bridge] Initiating Standard HTML Mode fallback...")
 
     # Step 1: Fetch page HTML
     html = _fetch_page_html(target_url, _safe_log)

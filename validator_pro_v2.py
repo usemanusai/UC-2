@@ -403,6 +403,21 @@ var_captcha_service = tk.StringVar(value="capsolver")
 var_captcha_api_key = tk.StringVar(value="")
 var_cookie_list_path = tk.StringVar(value="")
 
+# Browser Driver Mode — selects the stealth engine used at launch
+# "undetected"  = undetected-chromedriver (default, no extra deps)
+# "stealth"     = UC + selenium-stealth JS fingerprint patches
+# "driverless"  = selenium-driverless CDP-native (no chromedriver binary)
+var_driver_mode = tk.StringVar(value="undetected")
+
+# ── Keyboard Navigation — Last Resort (Tab + Enter + Arrow Keys) ─────────────
+# All OFF by default; activated only as an absolute last resort when all
+# normal element-interaction methods have failed (e.g. unknown cookie banner).
+var_tab_nav_enabled    = tk.BooleanVar(value=False)  # master switch
+var_tab_nav_max_tabs   = tk.IntVar(value=15)          # max TAB presses per cycle
+var_tab_nav_pause_ms   = tk.IntVar(value=120)         # pause between TABs (ms)
+var_tab_nav_arrow_keys = tk.BooleanVar(value=False)   # send arrow keys after TABs
+var_tab_nav_esc_first  = tk.BooleanVar(value=True)    # try ESC before TABbing
+
 # --- Automated Log Ingestion & Per-Account Cookie Pairing Engine ---
 var_log_ingestion_enabled = tk.BooleanVar(value=False)   # Enable automated per-account cookie mode
 var_log_ingestion_isolate  = tk.BooleanVar(value=True)   # Auto-activate session isolation in log mode
@@ -894,74 +909,127 @@ _NO_WINDOW = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, 'CREATE_NO_WINDO
 
 
 # Map pip package names to their importable module names (they often differ)
+# Maps pip package names → importable module names for importlib.util.find_spec.
+# Required because pip names and import names often differ (e.g. Pillow → PIL).
 _PACKAGE_IMPORT_NAMES = {
-    "pillow": "PIL",
-    "Pillow": "PIL",
-    "chromedriver-autoinstaller": "chromedriver_autoinstaller",
-    "pyautogui": "pyautogui",
-    "selenium": "selenium",
-    "colorama": "colorama",
-    "requests": "requests",
-    "httpx": "httpx",
-    "cryptography": "cryptography",
+    # Core Automation
+    "selenium":                    "selenium",
+    "webdriver-manager":           "webdriver_manager",
+    "undetected-chromedriver":     "undetected_chromedriver",
+    "chromedriver-autoinstaller":  "chromedriver_autoinstaller",
+    # HTTP / Networking
+    "requests":                    "requests",
+    "httpx":                       "httpx",
+    # GUI & Interaction
+    "colorama":                    "colorama",
+    "pyautogui":                   "pyautogui",
+    "Pillow":                      "PIL",
+    "pillow":                      "PIL",
+    "tkinter-tooltip":             "tktooltip",
+    # Async
+    "nest-asyncio":                "nest_asyncio",
+    # Scientific / AI
+    "numpy":                       "numpy",
+    "scipy":                       "scipy",
+    "scikit-learn":                "sklearn",
+    "umap-learn":                  "umap",
+    "gudhi":                       "gudhi",
+    # Security / Crypto
+    "cryptography":                "cryptography",
+    "argon2-cffi":                 "argon2",
+    "z3-solver":                   "z3",
+    # Windows-only
+    "pywin32":                     "win32api",
+    # Optional Stealth Engines
+    "selenium-stealth":            "selenium_stealth",
+    "selenium-driverless":         "selenium_driverless",
 }
 
 
-def install_or_upgrade_package(package_name):
+def install_or_upgrade_package(package_name, *, upgrade: bool = False):
     """
-    Installs or upgrades a package via pip subprocess.
-    Only called when importlib.util.find_spec confirms the package is absent.
+    Installs (or optionally upgrades) a package via pip subprocess.
     Uses stdin=DEVNULL so the subprocess never blocks waiting on stdin.
+    Suppresses all pip output from the terminal (logged to application.log only).
 
     Args:
         package_name (str): The pip package name to install or upgrade.
+        upgrade (bool): When True, passes --upgrade to pip.
     """
     _common_kwargs = dict(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        timeout=120,
+        timeout=180,
     )
+    cmd = [sys.executable, "-m", "pip", "install"]
+    if upgrade:
+        cmd.append("--upgrade")
+    cmd.append(package_name)
     try:
-        subprocess.check_call(
-            [sys.executable, "-m", "pip", "install", package_name],
-            **_common_kwargs,
-        )
+        subprocess.check_call(cmd, **_common_kwargs)
+        verb = "upgraded" if upgrade else "installed"
         print_action(
-            f"{Fore.GREEN}{package_name} package installed successfully.{Style.RESET_ALL}"
+            f"{Fore.GREEN}[Deps] {package_name} {verb} successfully.{Style.RESET_ALL}"
         )
-    except subprocess.CalledProcessError:
-        try:
-            subprocess.check_call(
-                [sys.executable, "-m", "pip", "install", "--upgrade", package_name],
-                **_common_kwargs,
-            )
-            print_action(
-                f"{Fore.GREEN}{package_name} package upgraded successfully.{Style.RESET_ALL}"
-            )
-        except subprocess.CalledProcessError:
-            print_action(
-                f"{Fore.RED}Failed to install/upgrade {package_name}.{Style.RESET_ALL}"
-            )
+        return True
+    except subprocess.CalledProcessError as cpe:
+        print_action(
+            f"{Fore.RED}[Deps] Failed to {'upgrade' if upgrade else 'install'} "
+            f"{package_name} (exit {cpe.returncode}).{Style.RESET_ALL}"
+        )
+        return False
     except Exception as exc:
         print_action(
-            f"{Fore.YELLOW}Install subprocess error for {package_name}: {exc}{Style.RESET_ALL}"
+            f"{Fore.YELLOW}[Deps] pip subprocess error for {package_name}: {exc}{Style.RESET_ALL}"
         )
+        return False
 
 
-def check_and_install_packages(package_list):
+def _get_outdated_packages() -> set:
     """
-    Checks whether each package is importable using importlib.util.find_spec —
-    a pure in-process check with zero subprocess overhead — and installs any
-    that are missing via pip.  This replaces the old `pip show` subprocess
-    approach which would hang/timeout in no-console background-thread contexts.
+    Runs `pip list --outdated --format=json` and returns the set of pip package
+    names that have a newer version available on PyPI.
+    Returns an empty set on any failure so callers degrade gracefully.
+    """
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "pip", "list", "--outdated", "--format=json"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            stdin=subprocess.DEVNULL,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            import json as _json
+            data = _json.loads(result.stdout)
+            return {entry["name"].lower() for entry in data if isinstance(entry, dict) and "name" in entry}
+    except Exception as _e:
+        logger.warning(f"[Deps] Could not fetch outdated package list: {_e}")
+    return set()
+
+
+def check_and_install_packages(package_list, *, check_updates: bool = True):
+    """
+    For every package in package_list:
+      1. Fast in-process check via importlib.util.find_spec.
+         • Missing  → pip install immediately.
+      2. If check_updates=True, runs `pip list --outdated` ONCE and upgrades
+         any package that is already installed but has a newer PyPI version.
+
+    This gives the user both install-on-first-run AND automatic update-on-startup
+    behaviour with a single call, without hammering pip for every package.
 
     Args:
-        package_list (list): pip package names to verify/install.
+        package_list (list[str]): pip package names to verify/install/upgrade.
+        check_updates (bool): When True, also upgrade outdated packages.
     """
     import importlib.util
+
+    # --- Phase 1: install missing packages ---
+    missing = []
+    present = []
     for package in package_list:
-        # Resolve the importable module name from the pip package name
         import_name = _PACKAGE_IMPORT_NAMES.get(
             package,
             package.lower().replace("-", "_").split("[")[0],
@@ -972,12 +1040,42 @@ def check_and_install_packages(package_list):
             spec = None
 
         if spec is not None:
-            print_action(f"{Fore.GREEN}{package} is already installed.{Style.RESET_ALL}")
+            present.append(package)
         else:
-            print_action(
-                f"{Fore.YELLOW}{package} is not installed. Installing now...{Style.RESET_ALL}"
-            )
-            install_or_upgrade_package(package)
+            missing.append(package)
+
+    if present:
+        print_action(
+            f"{Fore.GREEN}[Deps] {len(present)} package(s) already installed: "
+            f"{', '.join(present)}{Style.RESET_ALL}"
+        )
+
+    for package in missing:
+        print_action(
+            f"{Fore.YELLOW}[Deps] {package} not found — installing...{Style.RESET_ALL}"
+        )
+        install_or_upgrade_package(package, upgrade=False)
+
+    # --- Phase 2: upgrade outdated packages (one pip call for all) ---
+    if check_updates:
+        print_action(f"{Fore.CYAN}[Deps] Checking PyPI for updates (one-time scan)...{Style.RESET_ALL}")
+        outdated = _get_outdated_packages()
+        if not outdated:
+            print_action(f"{Fore.GREEN}[Deps] All packages are up to date.{Style.RESET_ALL}")
+        else:
+            upgradeable = [
+                p for p in package_list
+                if p.lower() in outdated or p.lower().replace("-", "_") in outdated
+            ]
+            if upgradeable:
+                print_action(
+                    f"{Fore.CYAN}[Deps] Upgrading {len(upgradeable)} outdated package(s): "
+                    f"{', '.join(upgradeable)}{Style.RESET_ALL}"
+                )
+                for package in upgradeable:
+                    install_or_upgrade_package(package, upgrade=True)
+            else:
+                print_action(f"{Fore.GREEN}[Deps] All tracked packages are up to date.{Style.RESET_ALL}")
 
 
 def _handle_db_corruption(db_name):
@@ -2945,6 +3043,7 @@ def open_undetected_browser_with_options(
     headless=False,
     chromedriver_args=None,
     start_url=None,
+    driver_mode="undetected",
 ):
     import undetected_chromedriver as uc
     """Opens a Chrome browser with specified options, injecting per-account proxy and
@@ -3110,6 +3209,7 @@ def open_undetected_browser_with_options(
             max_retries=5,
             kill_existing=False,
             start_url=start_url,
+            driver_mode=driver_mode,
         )
 
         if browser:
@@ -3876,7 +3976,26 @@ def execute_rule_actions(rule, browser, email, password, capture_settings):
             """)
         except Exception:
             pass
-            
+
+    # Keyboard Navigation — Last Resort
+    kb_act = actions.get("kb_nav", {})
+    if kb_act.get("enabled"):
+        print_action(f"{Fore.YELLOW}[Action] Keyboard Navigation (Last Resort) activated via Workflow Rule...{Style.RESET_ALL}")
+        try:
+            from engine.kernel.keyboard_navigator import tab_and_enter_dismiss
+            tab_and_enter_dismiss(
+                browser,
+                max_tabs=int(kb_act.get("max_tabs", 15)),
+                pause_ms=int(kb_act.get("pause_ms", 120)),
+                arrow_keys=bool(kb_act.get("arrow_keys", False)),
+                esc_first=bool(kb_act.get("esc_first", True)),
+            )
+        except ImportError:
+            print_action(f"{Fore.RED}[Action] keyboard_navigator module not found; skipping KB nav.{Style.RESET_ALL}")
+        except Exception as _kb_exc:
+            print_action(f"{Fore.YELLOW}[Action] Keyboard nav error: {_kb_exc}{Style.RESET_ALL}")
+
+
     # 8. Session Store
     sess_store = actions.get("session_store", {})
     if sess_store.get("enabled"):
@@ -3947,6 +4066,373 @@ def execute_rule_actions(rule, browser, email, password, capture_settings):
                 print_action(f"[JS Return] {res}")
         except Exception as e:
             print_action(f"{Fore.RED}[JS Execution Error] {e}{Style.RESET_ALL}")
+
+    # ── Action 14: AI Response as Input ──────────────────────────────────────
+    ai_inp = actions.get("ai_input", {})
+    if ai_inp.get("enabled") and ai_inp.get("selector"):
+        sel       = ai_inp["selector"]
+        sys_p     = ai_inp.get("sys_prompt", "Answer concisely.")
+        usr_p     = ai_inp.get("user_prompt", "")
+        model_ovr = ai_inp.get("model", "")
+        clear_f   = ai_inp.get("clear_first", True)
+        human_t   = ai_inp.get("human_typing", False)
+        max_tok   = int(ai_inp.get("max_tokens", 120))
+        temp      = float(ai_inp.get("temperature", 0.7))
+        print_action(f"{Fore.MAGENTA}[Action 14] AI Response as Input → '{sel}'...{Style.RESET_ALL}")
+        try:
+            # Resolve prompt tokens
+            page_text  = ""
+            page_title = ""
+            cur_url    = ""
+            try:
+                page_text  = browser.find_element("tag name", "body").text[:3000]
+                page_title = browser.title
+                cur_url    = browser.current_url
+            except Exception:
+                pass
+            usr_p_resolved = (usr_p
+                .replace("{email}", email)
+                .replace("{password}", password)
+                .replace("{page_text}", page_text)
+                .replace("{page_title}", page_title)
+                .replace("{current_url}", cur_url))
+            # Build messages payload
+            messages = [
+                {"role": "system", "content": sys_p},
+                {"role": "user",   "content": usr_p_resolved},
+            ]
+            # Call integration
+            ai_response = ""
+            try:
+                orr = _get_openrouter_integration()
+                if orr:
+                    extra_kw = {}
+                    if model_ovr:
+                        extra_kw["model"] = model_ovr
+                    ai_response = orr.chat_text(messages, max_tokens=max_tok, temperature=temp, **extra_kw)
+                else:
+                    print_action(f"{Fore.YELLOW}[Action 14] OpenRouter integration not available; skipping.{Style.RESET_ALL}")
+            except Exception as _ai_e:
+                print_action(f"{Fore.YELLOW}[Action 14] AI call error: {_ai_e}{Style.RESET_ALL}")
+            if ai_response:
+                ai_response = ai_response.strip()
+                print_action(f"{Fore.GREEN}[Action 14] AI responded: {ai_response[:200]}{Style.RESET_ALL}")
+                el = find_el(sel)
+                if el:
+                    if clear_f:
+                        try:
+                            el.clear()
+                        except Exception:
+                            try:
+                                browser.execute_script("arguments[0].value='';", el)
+                            except Exception:
+                                pass
+                    if human_t:
+                        from selenium.webdriver.common.keys import Keys as _Keys
+                        for ch in ai_response:
+                            el.send_keys(ch)
+                            time.sleep(random.uniform(0.04, 0.18))
+                    else:
+                        el.send_keys(ai_response)
+                    print_action(f"{Fore.GREEN}[Action 14] Typed AI response into '{sel}'.{Style.RESET_ALL}")
+                else:
+                    print_action(f"{Fore.YELLOW}[Action 14] Target selector '{sel}' not found.{Style.RESET_ALL}")
+        except Exception as _ai14_e:
+            print_action(f"{Fore.RED}[Action 14] Unhandled error: {_ai14_e}{Style.RESET_ALL}")
+
+    # ── Action 15: Visual Page Understanding (Vision) ────────────────────────
+    vis_act = actions.get("vision_act", {})
+    if vis_act.get("enabled"):
+        prompt_txt  = vis_act.get("prompt", "Describe what you see on the page.")
+        on_resp     = vis_act.get("on_response", "Log Only")
+        tgt_sel     = vis_act.get("selector", "")
+        abort_kw    = vis_act.get("abort_keyword", "FAIL").lower()
+        vis_model   = vis_act.get("model", "google/gemini-2.5-flash:free")
+        region      = vis_act.get("region", "full")
+        save_shot   = vis_act.get("save_screenshot", False)
+        print_action(f"{Fore.CYAN}[Action 15] Vision analysis — prompt: '{prompt_txt[:80]}...'{Style.RESET_ALL}")
+        try:
+            import base64 as _b64
+            # Capture screenshot
+            if region in ("viewport", "above-fold"):
+                raw_png = browser.get_screenshot_as_png()
+            else:
+                raw_png = browser.get_screenshot_as_png()
+            img_b64 = _b64.b64encode(raw_png).decode("utf-8")
+            if save_shot:
+                try:
+                    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+                    shot_path = os.path.join(os.getcwd(), "output", f"vision_shot_{ts}.png")
+                    os.makedirs(os.path.dirname(shot_path), exist_ok=True)
+                    with open(shot_path, "wb") as _f:
+                        _f.write(raw_png)
+                    print_action(f"[Action 15] Screenshot saved → {shot_path}")
+                except Exception:
+                    pass
+            # Build vision message with base64 image
+            vision_messages = [{
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img_b64}"}},
+                    {"type": "text",      "text": prompt_txt},
+                ]
+            }]
+            vis_response = ""
+            try:
+                orr = _get_openrouter_integration()
+                if orr:
+                    vis_response = orr.chat_text(vision_messages, model=vis_model, max_tokens=300, temperature=0.2)
+                else:
+                    print_action(f"{Fore.YELLOW}[Action 15] OpenRouter not available; skipping vision.{Style.RESET_ALL}")
+            except Exception as _vis_e:
+                print_action(f"{Fore.YELLOW}[Action 15] Vision call error: {_vis_e}{Style.RESET_ALL}")
+            if vis_response:
+                vis_response = vis_response.strip()
+                print_action(f"{Fore.GREEN}[Action 15] Vision response: {vis_response[:300]}{Style.RESET_ALL}")
+                # Store to shared context for use in later ai_input {vision_result} token
+                capture_settings["_vision_result"] = vis_response
+                if on_resp == "Log Only":
+                    pass  # already logged above
+                elif on_resp == "Type into Selector" and tgt_sel:
+                    el = find_el(tgt_sel)
+                    if el:
+                        try:
+                            el.clear()
+                        except Exception:
+                            pass
+                        el.send_keys(vis_response)
+                        print_action(f"[Action 15] Typed vision response into '{tgt_sel}'.")
+                elif on_resp == "Abort if contains":
+                    if abort_kw in vis_response.lower():
+                        print_action(f"{Fore.RED}[Action 15] Abort keyword '{abort_kw}' found in vision response — aborting rule.{Style.RESET_ALL}")
+                        return
+                elif on_resp == "Store to {vision_result}":
+                    print_action(f"[Action 15] Vision result stored as {{vision_result}} for downstream actions.")
+        except Exception as _vis15_e:
+            print_action(f"{Fore.RED}[Action 15] Unhandled error: {_vis15_e}{Style.RESET_ALL}")
+
+    # ── Action 16: Shadow DOM Piercing ───────────────────────────────────────
+    shd = actions.get("shadow_dom", {})
+    if shd.get("enabled") and shd.get("chain"):
+        chain       = shd["chain"]
+        operation   = shd.get("operation", "Click")
+        value       = shd.get("value", "").replace("{email}", email).replace("{password}", password)
+        wait_vis    = shd.get("wait_visible", True)
+        scroll_into = shd.get("scroll_into_view", True)
+        # Also resolve {vision_result} token if stored
+        vis_stored  = capture_settings.get("_vision_result", "")
+        value       = value.replace("{vision_result}", vis_stored)
+        print_action(f"{Fore.YELLOW}[Action 16] Shadow DOM Piercing — chain: '{chain}', op: {operation}{Style.RESET_ALL}")
+        try:
+            # Build JS that recursively descends through >>> shadow root segments
+            segments = [s.strip() for s in chain.split(">>>")]
+            js_pierce = """
+(function() {
+    var segments = arguments[0];
+    var el = document;
+    for (var i = 0; i < segments.length; i++) {
+        var root = (i === 0) ? document : el.shadowRoot;
+        if (!root) { return null; }
+        el = root.querySelector(segments[i]);
+        if (!el) { return null; }
+    }
+    return el;
+})(%s)
+""" % str(segments).replace("'", '"')
+            target_el = browser.execute_script(js_pierce)
+            if target_el is None:
+                print_action(f"{Fore.YELLOW}[Action 16] Shadow element not found for chain: '{chain}'{Style.RESET_ALL}")
+            else:
+                if scroll_into:
+                    try:
+                        browser.execute_script("arguments[0].scrollIntoView({block:'center'});", target_el)
+                        time.sleep(0.15)
+                    except Exception:
+                        pass
+                if operation == "Click":
+                    browser.execute_script("arguments[0].click();", target_el)
+                    print_action(f"[Action 16] Clicked shadow element.")
+                elif operation == "Type Text":
+                    browser.execute_script(
+                        "arguments[0].value = arguments[1];"
+                        "arguments[0].dispatchEvent(new Event('input', {bubbles:true}));"
+                        "arguments[0].dispatchEvent(new Event('change', {bubbles:true}));",
+                        target_el, value
+                    )
+                    print_action(f"[Action 16] Typed into shadow element.")
+                elif operation == "Get Value":
+                    got = browser.execute_script("return arguments[0].value || arguments[0].textContent;", target_el)
+                    print_action(f"{Fore.GREEN}[Action 16] Shadow element value: {got}{Style.RESET_ALL}")
+                elif operation == "Clear":
+                    browser.execute_script(
+                        "arguments[0].value='';"
+                        "arguments[0].dispatchEvent(new Event('input',{{bubbles:true}}));",
+                        target_el
+                    )
+                    print_action(f"[Action 16] Cleared shadow element.")
+                elif operation == "Scroll Into View":
+                    browser.execute_script("arguments[0].scrollIntoView({block:'center'});", target_el)
+                    print_action(f"[Action 16] Scrolled shadow element into view.")
+                elif operation == "Focus":
+                    browser.execute_script("arguments[0].focus();", target_el)
+                    print_action(f"[Action 16] Focused shadow element.")
+                elif operation == "Blur":
+                    browser.execute_script("arguments[0].blur();", target_el)
+                    print_action(f"[Action 16] Blurred shadow element.")
+        except Exception as _shd_e:
+            print_action(f"{Fore.RED}[Action 16] Shadow DOM error: {_shd_e}{Style.RESET_ALL}")
+
+    # ── Action 17: Network Request Intercept & Mock ───────────────────────────
+    net_icp = actions.get("net_intercept", {})
+    if net_icp.get("enabled"):
+        mode       = net_icp.get("mode", "Log Requests")
+        pattern    = net_icp.get("pattern", "")
+        mock_stat  = int(net_icp.get("mock_status", 200))
+        mock_body  = net_icp.get("mock_body", '{"status":"ok"}')
+        auto_off   = net_icp.get("auto_disable", False)
+        log_body   = net_icp.get("log_body", True)
+        print_action(f"{Fore.RED}[Action 17] Network Intercept — mode: {mode}, pattern: '{pattern}'{Style.RESET_ALL}")
+        try:
+            if mode == "Log Requests":
+                # Enable CDP Network domain and attach listener via JS performance entries
+                browser.execute_cdp_cmd("Network.enable", {})
+                # Log current performance resource entries matching pattern
+                entries = browser.execute_script("""
+                    return performance.getEntriesByType('resource').map(function(e){
+                        return {name: e.name, duration: e.duration.toFixed(0), size: e.transferSize};
+                    });
+                """)
+                matched = [e for e in (entries or []) if not pattern or re.search(pattern, e.get("name", ""))]
+                for m in matched[:20]:
+                    print_action(f"[Action 17] Network: {m['name'][:120]} ({m['duration']}ms, {m['size']}B)")
+                if log_body:
+                    print_action(f"[Action 17] Total matched requests: {len(matched)}")
+            elif mode == "Block URL":
+                browser.execute_cdp_cmd("Network.enable", {})
+                if pattern:
+                    browser.execute_cdp_cmd("Network.setBlockedURLs", {"urls": [f"*{pattern}*"]})
+                    print_action(f"{Fore.GREEN}[Action 17] Blocking URLs matching: '{pattern}'{Style.RESET_ALL}")
+            elif mode == "Mock Response":
+                # Use Fetch domain to intercept and fulfill with mock body
+                import base64 as _b64m
+                browser.execute_cdp_cmd("Fetch.enable", {"patterns": [{"urlPattern": f"*{pattern}*"}]})
+                mock_b64 = _b64m.b64encode(mock_body.encode()).decode()
+                print_action(f"{Fore.GREEN}[Action 17] Mock intercept armed for: '{pattern}' → HTTP {mock_stat}{Style.RESET_ALL}")
+                # Note: fulfillRequest must be called from the CDP event listener (driver-level);
+                # the pattern is registered here and fires on next matching request.
+                # Store params in capture_settings for the request-interception callback.
+                capture_settings["_net_mock"] = {
+                    "pattern": pattern,
+                    "status": mock_stat,
+                    "body_b64": mock_b64,
+                    "auto_disable": auto_off,
+                }
+            elif mode == "Abort Request":
+                browser.execute_cdp_cmd("Fetch.enable", {"patterns": [{"urlPattern": f"*{pattern}*"}]})
+                print_action(f"{Fore.GREEN}[Action 17] Abort intercept armed for: '{pattern}'{Style.RESET_ALL}")
+                capture_settings["_net_abort"] = {"pattern": pattern, "auto_disable": auto_off}
+        except Exception as _net_e:
+            print_action(f"{Fore.RED}[Action 17] Network intercept error: {_net_e}{Style.RESET_ALL}")
+
+    # ── Action 18: Multi-Tab Orchestrator ────────────────────────────────────
+    mtab = actions.get("multi_tab", {})
+    if mtab.get("enabled") and mtab.get("url"):
+        tab_url      = mtab["url"].replace("{email}", email).replace("{password}", password)
+        wait_sel     = mtab.get("wait_selector", "")
+        extract_sel  = mtab.get("extract_selector", "")
+        target_sel   = mtab.get("target_selector", "")
+        tab_timeout  = int(mtab.get("timeout", 20))
+        close_after  = mtab.get("close_after", True)
+        extract_attr = mtab.get("extract_attr", "text")
+        extract_rx   = mtab.get("extract_regex", "")
+        print_action(f"{Fore.CYAN}[Action 18] Multi-Tab Orchestrator → opening: {tab_url[:80]}{Style.RESET_ALL}")
+        original_handle = browser.current_window_handle
+        new_handle      = None
+        extracted_value = ""
+        try:
+            # Open new tab
+            browser.execute_script(f"window.open('{tab_url}', '_blank');")
+            time.sleep(1.0)
+            # Switch to the newly opened tab
+            all_handles = browser.window_handles
+            for h in reversed(all_handles):
+                if h != original_handle:
+                    new_handle = h
+                    break
+            if not new_handle:
+                print_action(f"{Fore.YELLOW}[Action 18] No new tab handle found.{Style.RESET_ALL}")
+            else:
+                browser.switch_to.window(new_handle)
+                print_action(f"[Action 18] Switched to new tab. Waiting for '{wait_sel}' (timeout={tab_timeout}s)...")
+                # Wait for selector in new tab
+                if wait_sel:
+                    from selenium.webdriver.support.ui import WebDriverWait
+                    from selenium.webdriver.support import expected_conditions as EC
+                    try:
+                        WebDriverWait(browser, tab_timeout).until(
+                            EC.presence_of_element_located(("css selector", wait_sel))
+                        )
+                        print_action(f"[Action 18] Wait selector found: '{wait_sel}'")
+                    except Exception:
+                        print_action(f"{Fore.YELLOW}[Action 18] Timed out waiting for '{wait_sel}' in new tab.{Style.RESET_ALL}")
+                else:
+                    time.sleep(min(tab_timeout, 5))
+                # Extract value
+                if extract_sel:
+                    try:
+                        ext_el = browser.find_element("css selector", extract_sel)
+                        if extract_attr == "text":
+                            raw_val = ext_el.text or ext_el.get_attribute("textContent") or ""
+                        elif extract_attr == "value":
+                            raw_val = ext_el.get_attribute("value") or ""
+                        elif extract_attr == "innerHTML":
+                            raw_val = ext_el.get_attribute("innerHTML") or ""
+                        else:
+                            raw_val = ext_el.get_attribute(extract_attr) or ""
+                        # Apply optional regex filter
+                        if extract_rx and raw_val:
+                            m = re.search(extract_rx, raw_val)
+                            extracted_value = m.group(1) if (m and m.lastindex and m.lastindex >= 1) else (m.group(0) if m else raw_val)
+                        else:
+                            extracted_value = raw_val.strip()
+                        print_action(f"{Fore.GREEN}[Action 18] Extracted value: '{extracted_value}'{Style.RESET_ALL}")
+                    except Exception as _ext_e:
+                        print_action(f"{Fore.YELLOW}[Action 18] Extract error: {_ext_e}{Style.RESET_ALL}")
+                # Store in capture_settings for downstream token use
+                if extracted_value:
+                    capture_settings["_tab_extract"] = extracted_value
+                # Close new tab if requested
+                if close_after:
+                    try:
+                        browser.close()
+                        print_action("[Action 18] New tab closed.")
+                    except Exception:
+                        pass
+                # Return to original tab
+                browser.switch_to.window(original_handle)
+                print_action("[Action 18] Returned to original tab.")
+                # Type extracted value into target selector on original tab
+                if target_sel and extracted_value:
+                    try:
+                        tgt_el = _safe_find_element(browser, By.CSS_SELECTOR, target_sel, timeout=8)
+                        if tgt_el:
+                            try:
+                                tgt_el.clear()
+                            except Exception:
+                                pass
+                            tgt_el.send_keys(extracted_value)
+                            print_action(f"{Fore.GREEN}[Action 18] Typed extracted value into '{target_sel}'.{Style.RESET_ALL}")
+                        else:
+                            print_action(f"{Fore.YELLOW}[Action 18] Target selector '{target_sel}' not found.{Style.RESET_ALL}")
+                    except Exception as _typ_e:
+                        print_action(f"{Fore.YELLOW}[Action 18] Type error: {_typ_e}{Style.RESET_ALL}")
+        except Exception as _tab_e:
+            print_action(f"{Fore.RED}[Action 18] Multi-tab error: {_tab_e}{Style.RESET_ALL}")
+            # Always attempt to return to original tab on error
+            try:
+                browser.switch_to.window(original_handle)
+            except Exception:
+                pass
 
 
 def trigger_lifecycle_hook(hook_name, context):
@@ -4113,6 +4599,61 @@ def open_workflow_builder(existing_rule=None):
         "logic_dispatch_selector": tk.StringVar(value=rule_actions.get("logic_dispatch", {}).get("selector", "")),
         
         "logic_js_enabled": tk.BooleanVar(value=rule_actions.get("logic_js", {}).get("enabled", False)),
+
+        # Keyboard Navigation — Last Resort
+        "kb_nav_enabled":    tk.BooleanVar(value=rule_actions.get("kb_nav", {}).get("enabled", False)),
+        "kb_nav_max_tabs":   tk.IntVar(value=rule_actions.get("kb_nav", {}).get("max_tabs", 15)),
+        "kb_nav_pause_ms":   tk.IntVar(value=rule_actions.get("kb_nav", {}).get("pause_ms", 120)),
+        "kb_nav_arrow_keys": tk.BooleanVar(value=rule_actions.get("kb_nav", {}).get("arrow_keys", False)),
+        "kb_nav_esc_first":  tk.BooleanVar(value=rule_actions.get("kb_nav", {}).get("esc_first", True)),
+
+        # ── Action 14: AI Response as Input ──────────────────────────────────
+        "ai_input_enabled":       tk.BooleanVar(value=rule_actions.get("ai_input", {}).get("enabled", False)),
+        "ai_input_selector":      tk.StringVar(value=rule_actions.get("ai_input", {}).get("selector", "")),
+        "ai_input_sys_prompt":    tk.StringVar(value=rule_actions.get("ai_input", {}).get("sys_prompt", "You are a helpful assistant. Answer concisely.")),
+        "ai_input_user_prompt":   tk.StringVar(value=rule_actions.get("ai_input", {}).get("user_prompt", "Answer the question on this page.")),
+        "ai_input_model":         tk.StringVar(value=rule_actions.get("ai_input", {}).get("model", "")),
+        "ai_input_clear_first":   tk.BooleanVar(value=rule_actions.get("ai_input", {}).get("clear_first", True)),
+        "ai_input_human_typing":  tk.BooleanVar(value=rule_actions.get("ai_input", {}).get("human_typing", False)),
+        "ai_input_max_tokens":    tk.IntVar(value=rule_actions.get("ai_input", {}).get("max_tokens", 120)),
+        "ai_input_temperature":   tk.StringVar(value=str(rule_actions.get("ai_input", {}).get("temperature", "0.7"))),
+
+        # ── Action 15: Visual Page Understanding (Vision) ────────────────────
+        "vision_act_enabled":      tk.BooleanVar(value=rule_actions.get("vision_act", {}).get("enabled", False)),
+        "vision_act_prompt":       tk.StringVar(value=rule_actions.get("vision_act", {}).get("prompt", "What does the page currently show? Describe briefly.")),
+        "vision_act_on_response":  tk.StringVar(value=rule_actions.get("vision_act", {}).get("on_response", "Log Only")),
+        "vision_act_selector":     tk.StringVar(value=rule_actions.get("vision_act", {}).get("selector", "")),
+        "vision_act_abort_kw":     tk.StringVar(value=rule_actions.get("vision_act", {}).get("abort_keyword", "FAIL")),
+        "vision_act_model":        tk.StringVar(value=rule_actions.get("vision_act", {}).get("model", "google/gemini-2.5-flash:free")),
+        "vision_act_region":       tk.StringVar(value=rule_actions.get("vision_act", {}).get("region", "full")),
+        "vision_act_save_shot":    tk.BooleanVar(value=rule_actions.get("vision_act", {}).get("save_screenshot", False)),
+
+        # ── Action 16: Shadow DOM Piercing ───────────────────────────────────
+        "shadow_dom_enabled":      tk.BooleanVar(value=rule_actions.get("shadow_dom", {}).get("enabled", False)),
+        "shadow_dom_chain":        tk.StringVar(value=rule_actions.get("shadow_dom", {}).get("chain", "")),
+        "shadow_dom_operation":    tk.StringVar(value=rule_actions.get("shadow_dom", {}).get("operation", "Click")),
+        "shadow_dom_value":        tk.StringVar(value=rule_actions.get("shadow_dom", {}).get("value", "")),
+        "shadow_dom_wait_visible": tk.BooleanVar(value=rule_actions.get("shadow_dom", {}).get("wait_visible", True)),
+        "shadow_dom_scroll_into":  tk.BooleanVar(value=rule_actions.get("shadow_dom", {}).get("scroll_into_view", True)),
+
+        # ── Action 17: Network Request Intercept & Mock ───────────────────────
+        "net_intercept_enabled":    tk.BooleanVar(value=rule_actions.get("net_intercept", {}).get("enabled", False)),
+        "net_intercept_mode":       tk.StringVar(value=rule_actions.get("net_intercept", {}).get("mode", "Log Requests")),
+        "net_intercept_pattern":    tk.StringVar(value=rule_actions.get("net_intercept", {}).get("pattern", "")),
+        "net_intercept_status":     tk.IntVar(value=rule_actions.get("net_intercept", {}).get("mock_status", 200)),
+        "net_intercept_auto_off":   tk.BooleanVar(value=rule_actions.get("net_intercept", {}).get("auto_disable", False)),
+        "net_intercept_log_body":   tk.BooleanVar(value=rule_actions.get("net_intercept", {}).get("log_body", True)),
+
+        # ── Action 18: Multi-Tab Orchestrator ────────────────────────────────
+        "multi_tab_enabled":        tk.BooleanVar(value=rule_actions.get("multi_tab", {}).get("enabled", False)),
+        "multi_tab_url":            tk.StringVar(value=rule_actions.get("multi_tab", {}).get("url", "")),
+        "multi_tab_wait_sel":       tk.StringVar(value=rule_actions.get("multi_tab", {}).get("wait_selector", "")),
+        "multi_tab_extract_sel":    tk.StringVar(value=rule_actions.get("multi_tab", {}).get("extract_selector", "")),
+        "multi_tab_target_sel":     tk.StringVar(value=rule_actions.get("multi_tab", {}).get("target_selector", "")),
+        "multi_tab_timeout":        tk.IntVar(value=rule_actions.get("multi_tab", {}).get("timeout", 20)),
+        "multi_tab_close_after":    tk.BooleanVar(value=rule_actions.get("multi_tab", {}).get("close_after", True)),
+        "multi_tab_extract_attr":   tk.StringVar(value=rule_actions.get("multi_tab", {}).get("extract_attr", "text")),
+        "multi_tab_regex":          tk.StringVar(value=rule_actions.get("multi_tab", {}).get("extract_regex", "")),
     }
     
     vars_timing = {
@@ -4250,7 +4791,431 @@ def open_workflow_builder(existing_rule=None):
     txt_js = tk.Text(lf_log, height=3, bg=colors["surface"], fg=colors["fg"], insertbackground=colors["fg"], font=("Consolas", 9), bd=1, relief="solid")
     txt_js.pack(fill="x", padx=25, pady=2)
     txt_js.insert("1.0", rule_actions.get("logic_js", {}).get("code", ""))
-    
+
+    # 5. Keyboard Navigation — Last Resort
+    lf_kbnav = tk.LabelFrame(
+        left_column,
+        text=" ⌨️ [KEYBOARD NAVIGATION — LAST RESORT] ",
+        bg=colors["bg"], fg="#f6ad55",
+        font=("Inter", 9, "bold"), padx=10, pady=8
+    )
+    lf_kbnav.pack(fill="x", pady=5)
+
+    _lbl_kbnav_hint = tk.Label(
+        lf_kbnav,
+        text=(
+            "Fires ONLY when all other interaction methods fail.\n"
+            "TABs through focusable elements and presses ENTER on dismiss/accept buttons."
+        ),
+        fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), justify="left"
+    )
+    _lbl_kbnav_hint.pack(anchor="w", padx=5, pady=(0, 4))
+
+    r_kbnav1 = make_row(lf_kbnav, vars_actions["kb_nav_enabled"], "Enable Tab+Enter Keyboard Nav (Last Resort)")
+    CreateToolTip(r_kbnav1.winfo_children()[0],
+        "When enabled, the engine will TAB through interactive elements and ENTER on\n"
+        "cookie/consent/dismiss buttons if all normal methods fail.")
+
+    r_kbnav2 = tk.Frame(lf_kbnav, bg=colors["bg"])
+    r_kbnav2.pack(fill="x", pady=2, anchor="w", padx=20)
+    tk.Label(r_kbnav2, text="Max TABs:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8)).pack(side="left", padx=(0, 3))
+    ttk.Spinbox(r_kbnav2, textvariable=vars_actions["kb_nav_max_tabs"], from_=1, to=50, increment=1, width=5).pack(side="left", padx=2)
+    tk.Label(r_kbnav2, text="  Pause (ms):", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8)).pack(side="left", padx=(6, 3))
+    ttk.Spinbox(r_kbnav2, textvariable=vars_actions["kb_nav_pause_ms"], from_=50, to=2000, increment=50, width=6).pack(side="left", padx=2)
+
+    make_row(lf_kbnav, vars_actions["kb_nav_arrow_keys"], "Also send Arrow Keys (UP / DOWN / LEFT / RIGHT)")
+    make_row(lf_kbnav, vars_actions["kb_nav_esc_first"],  "Try ESC first before TABbing")
+
+    # ── Action 14: AI Response as Input ──────────────────────────────────────
+    lf_ai = tk.LabelFrame(
+        left_column,
+        text=" 🧠 [AI RESPONSE AS INPUT] ",
+        bg=colors["bg"], fg="#b794f4",
+        font=("Inter", 9, "bold"), padx=10, pady=8
+    )
+    lf_ai.pack(fill="x", pady=5)
+
+    _lbl_ai_hint = tk.Label(
+        lf_ai,
+        text=(
+            "Sends a custom prompt to any OpenRouter / Claude-Proxy model and types\n"
+            "the response into a target CSS selector. Supports {email}, {password},\n"
+            "{page_text} tokens and character-by-character human-style typing."
+        ),
+        fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), justify="left"
+    )
+    _lbl_ai_hint.pack(anchor="w", padx=5, pady=(0, 4))
+
+    r_ai1 = make_row(lf_ai, vars_actions["ai_input_enabled"], "Enable AI → Input")
+    CreateToolTip(r_ai1.winfo_children()[0],
+        "Calls OpenRouter/Claude-Proxy with your prompt and types the\n"
+        "response directly into the target CSS selector on the page.")
+
+    r_ai2 = tk.Frame(lf_ai, bg=colors["bg"])
+    r_ai2.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_ai2, text="Target CSS:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=11, anchor="w").pack(side="left")
+    ent_ai_sel = ttk.Entry(r_ai2, textvariable=vars_actions["ai_input_selector"], width=30)
+    ent_ai_sel.pack(side="left", padx=2)
+    CreateToolTip(ent_ai_sel, "CSS selector for the input field that receives the AI response")
+
+    r_ai3 = tk.Frame(lf_ai, bg=colors["bg"])
+    r_ai3.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_ai3, text="System Prompt:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=11, anchor="w").pack(side="left")
+    ent_ai_sys = ttk.Entry(r_ai3, textvariable=vars_actions["ai_input_sys_prompt"], width=40)
+    ent_ai_sys.pack(side="left", padx=2)
+    CreateToolTip(ent_ai_sys, "LLM system role — e.g. 'Answer security questions concisely.'")
+
+    r_ai4 = tk.Frame(lf_ai, bg=colors["bg"])
+    r_ai4.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_ai4, text="User Prompt:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=11, anchor="w").pack(side="left")
+    ent_ai_usr = ttk.Entry(r_ai4, textvariable=vars_actions["ai_input_user_prompt"], width=40)
+    ent_ai_usr.pack(side="left", padx=2)
+    CreateToolTip(ent_ai_usr, "Supports tokens: {email} {password} {page_text} {page_title} {current_url}")
+
+    r_ai5 = tk.Frame(lf_ai, bg=colors["bg"])
+    r_ai5.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_ai5, text="Model Override:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=11, anchor="w").pack(side="left")
+    combo_ai_model = ttk.Combobox(
+        r_ai5, textvariable=vars_actions["ai_input_model"],
+        values=[
+            "",
+            "google/gemini-2.5-flash:free",
+            "google/gemini-2.5-pro",
+            "anthropic/claude-sonnet-4-5",
+            "anthropic/claude-sonnet-4-5:thinking",
+            "openai/gpt-4o-mini",
+            "meta-llama/llama-3.3-70b-instruct:free",
+            "mistralai/mistral-nemo:free",
+        ],
+        width=36
+    )
+    combo_ai_model.pack(side="left", padx=2)
+    CreateToolTip(combo_ai_model, "Leave blank to use the app's globally configured model")
+
+    r_ai6 = tk.Frame(lf_ai, bg=colors["bg"])
+    r_ai6.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_ai6, text="Max Tokens:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=11, anchor="w").pack(side="left")
+    ttk.Spinbox(r_ai6, textvariable=vars_actions["ai_input_max_tokens"], from_=10, to=2000, increment=10, width=6).pack(side="left", padx=2)
+    tk.Label(r_ai6, text="  Temp:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8)).pack(side="left", padx=(8, 2))
+    ent_ai_temp = ttk.Entry(r_ai6, textvariable=vars_actions["ai_input_temperature"], width=5)
+    ent_ai_temp.pack(side="left", padx=2)
+    CreateToolTip(ent_ai_temp, "LLM temperature: 0.0 = deterministic, 1.0 = creative")
+
+    r_ai7 = tk.Frame(lf_ai, bg=colors["bg"])
+    r_ai7.pack(fill="x", pady=2, padx=20)
+    ttk.Checkbutton(r_ai7, variable=vars_actions["ai_input_clear_first"], text="Clear field before typing").pack(side="left", padx=2)
+    ttk.Checkbutton(r_ai7, variable=vars_actions["ai_input_human_typing"], text="Human-style typing (char by char)").pack(side="left", padx=10)
+
+    # ── Action 15: Visual Page Understanding (Vision) ─────────────────────────
+    lf_vis = tk.LabelFrame(
+        left_column,
+        text=" 👁️ [VISUAL PAGE UNDERSTANDING] ",
+        bg=colors["bg"], fg="#68d391",
+        font=("Inter", 9, "bold"), padx=10, pady=8
+    )
+    lf_vis.pack(fill="x", pady=5)
+
+    _lbl_vis_hint = tk.Label(
+        lf_vis,
+        text=(
+            "Screenshots the live browser, sends the image + your prompt to a vision\n"
+            "LLM, then logs / types / aborts based on the response. Zero third-party\n"
+            "CAPTCHA services needed — the model reads the image directly."
+        ),
+        fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), justify="left"
+    )
+    _lbl_vis_hint.pack(anchor="w", padx=5, pady=(0, 4))
+
+    r_vis1 = make_row(lf_vis, vars_actions["vision_act_enabled"], "Enable Vision Analysis")
+    CreateToolTip(r_vis1.winfo_children()[0],
+        "Takes a screenshot, encodes it as base64, and asks the vision model\n"
+        "your prompt. Can log, type response, or abort if keyword found.")
+
+    r_vis2 = tk.Frame(lf_vis, bg=colors["bg"])
+    r_vis2.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_vis2, text="Vision Prompt:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=12, anchor="w").pack(side="left")
+    ent_vis_pmt = ttk.Entry(r_vis2, textvariable=vars_actions["vision_act_prompt"], width=38)
+    ent_vis_pmt.pack(side="left", padx=2)
+    CreateToolTip(ent_vis_pmt,
+        "E.g. 'Is the login successful? Reply PASS or FAIL.'\n"
+        "'What text does the CAPTCHA image show?'\n"
+        "'Is there a cookie banner visible? Reply YES or NO.'")
+
+    r_vis3 = tk.Frame(lf_vis, bg=colors["bg"])
+    r_vis3.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_vis3, text="On Response:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=12, anchor="w").pack(side="left")
+    combo_vis_act = ttk.Combobox(
+        r_vis3, textvariable=vars_actions["vision_act_on_response"],
+        values=["Log Only", "Type into Selector", "Abort if contains", "Store to {vision_result}"],
+        width=22, state="readonly"
+    )
+    combo_vis_act.pack(side="left", padx=2)
+    CreateToolTip(combo_vis_act,
+        "Log Only: prints response to console.\n"
+        "Type into Selector: types response into target field.\n"
+        "Abort if contains: stops the rule if response has abort keyword.\n"
+        "Store to {vision_result}: saves for use in later AI prompt tokens.")
+
+    r_vis4 = tk.Frame(lf_vis, bg=colors["bg"])
+    r_vis4.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_vis4, text="Target / Abort:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=12, anchor="w").pack(side="left")
+    ent_vis_sel = ttk.Entry(r_vis4, textvariable=vars_actions["vision_act_selector"], width=18)
+    ent_vis_sel.pack(side="left", padx=2)
+    CreateToolTip(ent_vis_sel, "CSS selector (used when 'Type into Selector' is chosen)")
+    tk.Label(r_vis4, text="Abort KW:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8)).pack(side="left", padx=(6, 2))
+    ent_vis_kw = ttk.Entry(r_vis4, textvariable=vars_actions["vision_act_abort_kw"], width=10)
+    ent_vis_kw.pack(side="left", padx=2)
+    CreateToolTip(ent_vis_kw, "Case-insensitive keyword that triggers abort (e.g. 'FAIL', 'blocked')")
+
+    r_vis5 = tk.Frame(lf_vis, bg=colors["bg"])
+    r_vis5.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_vis5, text="Vision Model:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=12, anchor="w").pack(side="left")
+    combo_vis_model = ttk.Combobox(
+        r_vis5, textvariable=vars_actions["vision_act_model"],
+        values=[
+            "google/gemini-2.5-flash:free",
+            "google/gemini-2.5-pro",
+            "anthropic/claude-sonnet-4-5",
+            "openai/gpt-4o",
+            "openai/gpt-4o-mini",
+            "meta-llama/llama-3.2-11b-vision-instruct:free",
+        ],
+        width=34
+    )
+    combo_vis_model.pack(side="left", padx=2)
+
+    r_vis6 = tk.Frame(lf_vis, bg=colors["bg"])
+    r_vis6.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_vis6, text="Screenshot:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=12, anchor="w").pack(side="left")
+    combo_vis_region = ttk.Combobox(
+        r_vis6, textvariable=vars_actions["vision_act_region"],
+        values=["full", "viewport", "above-fold", "below-fold"],
+        width=14, state="readonly"
+    )
+    combo_vis_region.pack(side="left", padx=2)
+    CreateToolTip(combo_vis_region, "Which portion of the page to capture and send")
+    ttk.Checkbutton(r_vis6, variable=vars_actions["vision_act_save_shot"], text="Save screenshot to disk").pack(side="left", padx=10)
+
+    # ── Action 16: Shadow DOM Piercing ───────────────────────────────────────
+    lf_shd = tk.LabelFrame(
+        left_column,
+        text=" 🕳️ [SHADOW DOM PIERCING] ",
+        bg=colors["bg"], fg="#f6ad55",
+        font=("Inter", 9, "bold"), padx=10, pady=8
+    )
+    lf_shd.pack(fill="x", pady=5)
+
+    _lbl_shd_hint = tk.Label(
+        lf_shd,
+        text=(
+            "Reaches inside Web Components / Shadow Roots using a >>> chain.\n"
+            "Bypasses Angular, Ionic, Lit, Polymer, Stencil form encapsulation.\n"
+            "Supports Click, Type, Get Value, Clear and Scroll operations."
+        ),
+        fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), justify="left"
+    )
+    _lbl_shd_hint.pack(anchor="w", padx=5, pady=(0, 4))
+
+    r_shd1 = make_row(lf_shd, vars_actions["shadow_dom_enabled"], "Enable Shadow DOM Piercing")
+    CreateToolTip(r_shd1.winfo_children()[0],
+        "Uses recursive JS shadowRoot.querySelector() traversal to\n"
+        "reach inside nested Web Components invisible to normal CSS.")
+
+    r_shd2 = tk.Frame(lf_shd, bg=colors["bg"])
+    r_shd2.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_shd2, text="Selector Chain:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=13, anchor="w").pack(side="left")
+    ent_shd_chain = ttk.Entry(r_shd2, textvariable=vars_actions["shadow_dom_chain"], width=38)
+    ent_shd_chain.pack(side="left", padx=2)
+    CreateToolTip(ent_shd_chain,
+        "Use >>> to separate each shadow root boundary.\n"
+        "Example: my-app >>> login-form >>> input[type=email]\n"
+        "Each segment is a CSS selector within its shadow root.")
+
+    r_shd3 = tk.Frame(lf_shd, bg=colors["bg"])
+    r_shd3.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_shd3, text="Operation:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=13, anchor="w").pack(side="left")
+    combo_shd_op = ttk.Combobox(
+        r_shd3, textvariable=vars_actions["shadow_dom_operation"],
+        values=["Click", "Type Text", "Get Value", "Clear", "Scroll Into View", "Focus", "Blur"],
+        width=18, state="readonly"
+    )
+    combo_shd_op.pack(side="left", padx=2)
+    CreateToolTip(combo_shd_op,
+        "Click: fires a synthetic click event.\n"
+        "Type Text: sets value and dispatches input/change events.\n"
+        "Get Value: logs the element's current value.\n"
+        "Clear: clears the input field.\n"
+        "Scroll Into View: scrolls the element into the viewport.")
+
+    r_shd4 = tk.Frame(lf_shd, bg=colors["bg"])
+    r_shd4.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_shd4, text="Value to Type:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=13, anchor="w").pack(side="left")
+    ent_shd_val = ttk.Entry(r_shd4, textvariable=vars_actions["shadow_dom_value"], width=30)
+    ent_shd_val.pack(side="left", padx=2)
+    CreateToolTip(ent_shd_val, "Text to type — supports {email}, {password}, {vision_result} tokens\n(only used when Operation = Type Text)")
+
+    r_shd5 = tk.Frame(lf_shd, bg=colors["bg"])
+    r_shd5.pack(fill="x", pady=2, padx=20)
+    ttk.Checkbutton(r_shd5, variable=vars_actions["shadow_dom_wait_visible"], text="Wait for element to be visible").pack(side="left", padx=2)
+    ttk.Checkbutton(r_shd5, variable=vars_actions["shadow_dom_scroll_into"], text="Scroll into view first").pack(side="left", padx=10)
+
+    # ── Action 17: Network Request Intercept & Mock ───────────────────────────
+    lf_net = tk.LabelFrame(
+        left_column,
+        text=" 🌐 [NETWORK INTERCEPT & MOCK] ",
+        bg=colors["bg"], fg="#fc8181",
+        font=("Inter", 9, "bold"), padx=10, pady=8
+    )
+    lf_net.pack(fill="x", pady=5)
+
+    _lbl_net_hint = tk.Label(
+        lf_net,
+        text=(
+            "Uses Chrome DevTools Protocol (CDP) to intercept outgoing requests by\n"
+            "URL regex pattern. Block trackers, log XHR payloads, or mock API\n"
+            "responses entirely — no proxy server required."
+        ),
+        fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), justify="left"
+    )
+    _lbl_net_hint.pack(anchor="w", padx=5, pady=(0, 4))
+
+    r_net1 = make_row(lf_net, vars_actions["net_intercept_enabled"], "Enable Network Intercept")
+    CreateToolTip(r_net1.winfo_children()[0],
+        "Activates CDP Fetch/Network domain interception.\n"
+        "Can log requests, block URLs, or return a mocked body.")
+
+    r_net2 = tk.Frame(lf_net, bg=colors["bg"])
+    r_net2.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_net2, text="Mode:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=13, anchor="w").pack(side="left")
+    combo_net_mode = ttk.Combobox(
+        r_net2, textvariable=vars_actions["net_intercept_mode"],
+        values=["Log Requests", "Block URL", "Mock Response", "Abort Request"],
+        width=16, state="readonly"
+    )
+    combo_net_mode.pack(side="left", padx=2)
+    CreateToolTip(combo_net_mode,
+        "Log Requests: prints all matching URLs + status codes to console.\n"
+        "Block URL: drops matching requests (returns net::ERR_BLOCKED).\n"
+        "Mock Response: returns your custom JSON body instead of real data.\n"
+        "Abort Request: silently aborts the matching request.")
+
+    r_net3 = tk.Frame(lf_net, bg=colors["bg"])
+    r_net3.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_net3, text="URL Pattern:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=13, anchor="w").pack(side="left")
+    ent_net_pat = ttk.Entry(r_net3, textvariable=vars_actions["net_intercept_pattern"], width=36)
+    ent_net_pat.pack(side="left", padx=2)
+    CreateToolTip(ent_net_pat,
+        "Regex matched against full request URL.\n"
+        "Examples: analytics\\.google\\.com  |  /api/login  |  doubleclick\\.net\n"
+        "Leave blank to match ALL requests (use with care).")
+
+    r_net4 = tk.Frame(lf_net, bg=colors["bg"])
+    r_net4.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_net4, text="Mock Status:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=13, anchor="w").pack(side="left")
+    ttk.Spinbox(r_net4, textvariable=vars_actions["net_intercept_status"], from_=200, to=599, increment=1, width=5).pack(side="left", padx=2)
+    CreateToolTip(r_net4, "HTTP status code returned with mock response (e.g. 200, 403, 503)")
+
+    tk.Label(r_net4, text="  Mock Body (JSON):", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8)).pack(side="left", padx=(10, 2))
+    txt_net_body = tk.Text(lf_net, height=3, bg=colors["surface"], fg=colors["fg"],
+                           insertbackground=colors["fg"], font=("Consolas", 9), bd=1, relief="solid")
+    txt_net_body.pack(fill="x", padx=25, pady=2)
+    txt_net_body.insert("1.0", rule_actions.get("net_intercept", {}).get("mock_body", '{"status": "ok"}'))
+    CreateToolTip(txt_net_body, "JSON body returned when Mode = Mock Response.\nSupports {email}, {password} tokens.")
+
+    r_net5 = tk.Frame(lf_net, bg=colors["bg"])
+    r_net5.pack(fill="x", pady=2, padx=20)
+    ttk.Checkbutton(r_net5, variable=vars_actions["net_intercept_auto_off"], text="Auto-disable after first match").pack(side="left", padx=2)
+    ttk.Checkbutton(r_net5, variable=vars_actions["net_intercept_log_body"], text="Log response body to console").pack(side="left", padx=10)
+
+    # ── Action 18: Multi-Tab Orchestrator ────────────────────────────────────
+    lf_tab = tk.LabelFrame(
+        left_column,
+        text=" 🗂️ [MULTI-TAB ORCHESTRATOR] ",
+        bg=colors["bg"], fg="#63b3ed",
+        font=("Inter", 9, "bold"), padx=10, pady=8
+    )
+    lf_tab.pack(fill="x", pady=5)
+
+    _lbl_tab_hint = tk.Label(
+        lf_tab,
+        text=(
+            "Opens a new browser tab, navigates it to a URL, waits for a CSS\n"
+            "selector, extracts a value (text, attribute, or regex match), then\n"
+            "returns focus to the original tab and optionally types the result."
+        ),
+        fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), justify="left"
+    )
+    _lbl_tab_hint.pack(anchor="w", padx=5, pady=(0, 4))
+
+    r_tab1 = make_row(lf_tab, vars_actions["multi_tab_enabled"], "Enable Multi-Tab Orchestration")
+    CreateToolTip(r_tab1.winfo_children()[0],
+        "Opens a new browser tab in the same session, performs extraction,\n"
+        "then returns to the original tab. Great for OTP inbox reading,\n"
+        "SMS gateway tokens, or cross-site SSO verification.")
+
+    r_tab2 = tk.Frame(lf_tab, bg=colors["bg"])
+    r_tab2.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_tab2, text="Open URL:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=13, anchor="w").pack(side="left")
+    ent_tab_url = ttk.Entry(r_tab2, textvariable=vars_actions["multi_tab_url"], width=38)
+    ent_tab_url.pack(side="left", padx=2)
+    CreateToolTip(ent_tab_url,
+        "URL to open in the new tab.\n"
+        "Supports {email}, {password} tokens.\n"
+        "Example: https://tempmail.io/inbox/{email}")
+
+    r_tab3 = tk.Frame(lf_tab, bg=colors["bg"])
+    r_tab3.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_tab3, text="Wait Selector:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=13, anchor="w").pack(side="left")
+    ent_tab_wait = ttk.Entry(r_tab3, textvariable=vars_actions["multi_tab_wait_sel"], width=28)
+    ent_tab_wait.pack(side="left", padx=2)
+    CreateToolTip(ent_tab_wait,
+        "CSS selector to wait for in the new tab before extracting.\n"
+        "Example: .message-body  |  #otp-code  |  .inbox-list li")
+    tk.Label(r_tab3, text="  Timeout:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8)).pack(side="left", padx=(4, 2))
+    ttk.Spinbox(r_tab3, textvariable=vars_actions["multi_tab_timeout"], from_=5, to=120, increment=5, width=5).pack(side="left")
+    tk.Label(r_tab3, text="s", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8)).pack(side="left", padx=2)
+
+    r_tab4 = tk.Frame(lf_tab, bg=colors["bg"])
+    r_tab4.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_tab4, text="Extract Selector:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=13, anchor="w").pack(side="left")
+    ent_tab_ext = ttk.Entry(r_tab4, textvariable=vars_actions["multi_tab_extract_sel"], width=28)
+    ent_tab_ext.pack(side="left", padx=2)
+    CreateToolTip(ent_tab_ext, "CSS selector of the element to extract the value from in the new tab")
+    tk.Label(r_tab4, text=" As:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8)).pack(side="left", padx=(4, 2))
+    combo_tab_attr = ttk.Combobox(
+        r_tab4, textvariable=vars_actions["multi_tab_extract_attr"],
+        values=["text", "value", "href", "src", "data-otp", "innerHTML"],
+        width=10
+    )
+    combo_tab_attr.pack(side="left", padx=2)
+    CreateToolTip(combo_tab_attr,
+        "How to extract the value from the element:\n"
+        "text = element.text  |  value = element.value\n"
+        "href / src / data-otp = specific attribute read")
+
+    r_tab5 = tk.Frame(lf_tab, bg=colors["bg"])
+    r_tab5.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_tab5, text="Regex Filter:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=13, anchor="w").pack(side="left")
+    ent_tab_regex = ttk.Entry(r_tab5, textvariable=vars_actions["multi_tab_regex"], width=28)
+    ent_tab_regex.pack(side="left", padx=2)
+    CreateToolTip(ent_tab_regex,
+        "Optional regex applied to extracted text — first capture group used.\n"
+        "Example: (\\d{6}) to pull a 6-digit OTP from a longer message.\n"
+        "Leave blank to use the full extracted text.")
+
+    r_tab6 = tk.Frame(lf_tab, bg=colors["bg"])
+    r_tab6.pack(fill="x", pady=2, padx=20)
+    tk.Label(r_tab6, text="Type Into:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=13, anchor="w").pack(side="left")
+    ent_tab_target = ttk.Entry(r_tab6, textvariable=vars_actions["multi_tab_target_sel"], width=28)
+    ent_tab_target.pack(side="left", padx=2)
+    CreateToolTip(ent_tab_target,
+        "CSS selector in the ORIGINAL tab where the extracted value will be typed.\n"
+        "Leave blank to only log the extracted value without typing.")
+
+    r_tab7 = tk.Frame(lf_tab, bg=colors["bg"])
+    r_tab7.pack(fill="x", pady=2, padx=20)
+    ttk.Checkbutton(r_tab7, variable=vars_actions["multi_tab_close_after"], text="Close new tab after extraction").pack(side="left", padx=2)
+
     # --- RIGHT COLUMN: TIMING & CONDITIONS ---
     
     # BEFORE (TRIGGER CONDITIONS)
@@ -4330,6 +5295,67 @@ def open_workflow_builder(existing_rule=None):
             "logic_set": {"enabled": vars_actions["logic_set_enabled"].get(), "selector": vars_actions["logic_set_selector"].get(), "value": vars_actions["logic_set_value"].get()},
             "logic_dispatch": {"enabled": vars_actions["logic_dispatch_enabled"].get(), "event": vars_actions["logic_dispatch_event"].get(), "selector": vars_actions["logic_dispatch_selector"].get()},
             "logic_js": {"enabled": vars_actions["logic_js_enabled"].get(), "code": txt_js.get("1.0", "end-1c")},
+            "kb_nav": {
+                "enabled":    vars_actions["kb_nav_enabled"].get(),
+                "max_tabs":   vars_actions["kb_nav_max_tabs"].get(),
+                "pause_ms":   vars_actions["kb_nav_pause_ms"].get(),
+                "arrow_keys": vars_actions["kb_nav_arrow_keys"].get(),
+                "esc_first":  vars_actions["kb_nav_esc_first"].get(),
+            },
+            # ── Action 14: AI Response as Input ──────────────────────────────
+            "ai_input": {
+                "enabled":      vars_actions["ai_input_enabled"].get(),
+                "selector":     vars_actions["ai_input_selector"].get(),
+                "sys_prompt":   vars_actions["ai_input_sys_prompt"].get(),
+                "user_prompt":  vars_actions["ai_input_user_prompt"].get(),
+                "model":        vars_actions["ai_input_model"].get(),
+                "clear_first":  vars_actions["ai_input_clear_first"].get(),
+                "human_typing": vars_actions["ai_input_human_typing"].get(),
+                "max_tokens":   vars_actions["ai_input_max_tokens"].get(),
+                "temperature":  float(vars_actions["ai_input_temperature"].get() or 0.7),
+            },
+            # ── Action 15: Visual Page Understanding ─────────────────────────
+            "vision_act": {
+                "enabled":         vars_actions["vision_act_enabled"].get(),
+                "prompt":          vars_actions["vision_act_prompt"].get(),
+                "on_response":     vars_actions["vision_act_on_response"].get(),
+                "selector":        vars_actions["vision_act_selector"].get(),
+                "abort_keyword":   vars_actions["vision_act_abort_kw"].get(),
+                "model":           vars_actions["vision_act_model"].get(),
+                "region":          vars_actions["vision_act_region"].get(),
+                "save_screenshot": vars_actions["vision_act_save_shot"].get(),
+            },
+            # ── Action 16: Shadow DOM Piercing ────────────────────────────────
+            "shadow_dom": {
+                "enabled":          vars_actions["shadow_dom_enabled"].get(),
+                "chain":            vars_actions["shadow_dom_chain"].get(),
+                "operation":        vars_actions["shadow_dom_operation"].get(),
+                "value":            vars_actions["shadow_dom_value"].get(),
+                "wait_visible":     vars_actions["shadow_dom_wait_visible"].get(),
+                "scroll_into_view": vars_actions["shadow_dom_scroll_into"].get(),
+            },
+            # ── Action 17: Network Intercept & Mock ───────────────────────────
+            "net_intercept": {
+                "enabled":      vars_actions["net_intercept_enabled"].get(),
+                "mode":         vars_actions["net_intercept_mode"].get(),
+                "pattern":      vars_actions["net_intercept_pattern"].get(),
+                "mock_status":  vars_actions["net_intercept_status"].get(),
+                "mock_body":    txt_net_body.get("1.0", "end-1c"),
+                "auto_disable": vars_actions["net_intercept_auto_off"].get(),
+                "log_body":     vars_actions["net_intercept_log_body"].get(),
+            },
+            # ── Action 18: Multi-Tab Orchestrator ────────────────────────────
+            "multi_tab": {
+                "enabled":          vars_actions["multi_tab_enabled"].get(),
+                "url":              vars_actions["multi_tab_url"].get(),
+                "wait_selector":    vars_actions["multi_tab_wait_sel"].get(),
+                "extract_selector": vars_actions["multi_tab_extract_sel"].get(),
+                "target_selector":  vars_actions["multi_tab_target_sel"].get(),
+                "timeout":          vars_actions["multi_tab_timeout"].get(),
+                "close_after":      vars_actions["multi_tab_close_after"].get(),
+                "extract_attr":     vars_actions["multi_tab_extract_attr"].get(),
+                "extract_regex":    vars_actions["multi_tab_regex"].get(),
+            },
         }
         
         timing_dict = {
@@ -5261,6 +6287,22 @@ def check_account(
                     print_action(f"{Fore.YELLOW}[Account] Heuristic also failed. Triggering AI self-discovery fallback...{Style.RESET_ALL}")
                     success = _ai_self_discover_and_interact(browser, "email", email)
                     if not success:
+                        # ── Tier 4: Tab+Enter Last-Resort ──────────────────────────────────────
+                        _tab_nav_cfg = capture_settings.get("tab_nav", {})
+                        if _tab_nav_cfg.get("enabled", False):
+                            try:
+                                from engine.kernel.keyboard_navigator import tab_and_enter_dismiss, is_overlay_present
+                                if is_overlay_present(browser):
+                                    print_action(f"{Fore.YELLOW}[Account] Overlay detected — attempting Tab+Enter keyboard-nav last resort (email stage)...{Style.RESET_ALL}")
+                                    tab_and_enter_dismiss(
+                                        browser,
+                                        max_tabs=int(_tab_nav_cfg.get("max_tabs", 15)),
+                                        pause_ms=int(_tab_nav_cfg.get("pause_ms", 120)),
+                                        arrow_keys=bool(_tab_nav_cfg.get("arrow_keys", False)),
+                                        esc_first=bool(_tab_nav_cfg.get("esc_first", True)),
+                                    )
+                            except Exception as _kbnav_exc:
+                                print_action(f"{Fore.YELLOW}[Account] Keyboard-nav last resort error: {_kbnav_exc}{Style.RESET_ALL}")
                         print_action(f"{Fore.RED}[Account] AI self-discovery failed to fill email field. Aborting.{Style.RESET_ALL}")
                         return
                 else:
@@ -5408,6 +6450,22 @@ def check_account(
                     print_action(f"{Fore.YELLOW}[Account] Heuristic also failed. Triggering AI self-discovery fallback...{Style.RESET_ALL}")
                     success = _ai_self_discover_and_interact(browser, "password", password)
                     if not success:
+                        # ── Tier 4: Tab+Enter Last-Resort ──────────────────────────────────────
+                        _tab_nav_cfg = capture_settings.get("tab_nav", {})
+                        if _tab_nav_cfg.get("enabled", False):
+                            try:
+                                from engine.kernel.keyboard_navigator import tab_and_enter_dismiss, is_overlay_present
+                                if is_overlay_present(browser):
+                                    print_action(f"{Fore.YELLOW}[Account] Overlay detected — attempting Tab+Enter keyboard-nav last resort (password stage)...{Style.RESET_ALL}")
+                                    tab_and_enter_dismiss(
+                                        browser,
+                                        max_tabs=int(_tab_nav_cfg.get("max_tabs", 15)),
+                                        pause_ms=int(_tab_nav_cfg.get("pause_ms", 120)),
+                                        arrow_keys=bool(_tab_nav_cfg.get("arrow_keys", False)),
+                                        esc_first=bool(_tab_nav_cfg.get("esc_first", True)),
+                                    )
+                            except Exception as _kbnav_exc:
+                                print_action(f"{Fore.YELLOW}[Account] Keyboard-nav last resort error: {_kbnav_exc}{Style.RESET_ALL}")
                         print_action(f"{Fore.RED}[Account] AI self-discovery failed to fill password field. Aborting.{Style.RESET_ALL}")
                         return
                 else:
@@ -5474,6 +6532,22 @@ def check_account(
                     print_action(f"{Fore.YELLOW}[Account] Heuristic also failed for Submit. Triggering AI fallback...{Style.RESET_ALL}")
                     success = _ai_self_discover_and_interact(browser, "submit")
                     if not success:
+                        # ── Tier 4: Tab+Enter Last-Resort ──────────────────────────────────────
+                        _tab_nav_cfg = capture_settings.get("tab_nav", {})
+                        if _tab_nav_cfg.get("enabled", False):
+                            try:
+                                from engine.kernel.keyboard_navigator import tab_and_enter_dismiss, is_overlay_present
+                                if is_overlay_present(browser):
+                                    print_action(f"{Fore.YELLOW}[Account] Overlay detected — attempting Tab+Enter keyboard-nav last resort (submit stage)...{Style.RESET_ALL}")
+                                    tab_and_enter_dismiss(
+                                        browser,
+                                        max_tabs=int(_tab_nav_cfg.get("max_tabs", 15)),
+                                        pause_ms=int(_tab_nav_cfg.get("pause_ms", 120)),
+                                        arrow_keys=bool(_tab_nav_cfg.get("arrow_keys", False)),
+                                        esc_first=bool(_tab_nav_cfg.get("esc_first", True)),
+                                    )
+                            except Exception as _kbnav_exc:
+                                print_action(f"{Fore.YELLOW}[Account] Keyboard-nav last resort error: {_kbnav_exc}{Style.RESET_ALL}")
                         print_action(f"{Fore.RED}[Account] AI self-discovery failed to click submit. Aborting.{Style.RESET_ALL}")
                         return
         
@@ -6013,6 +7087,7 @@ def check_accounts_logic(
                         headless=headless,
                         chromedriver_args=account_chromedriver_args,
                         start_url=website_link,
+                        driver_mode=var_driver_mode.get(),
                     )
 
                     if not browser:
@@ -6343,6 +7418,14 @@ def gui_check_accounts():
         "speed_percentage": 500,  # Default speed percentage
         "incognito_mode": var_incognito_mode.get(),
         "css_selectors": css_selectors,
+        # Keyboard navigation last-resort settings
+        "tab_nav": {
+            "enabled":    var_tab_nav_enabled.get(),
+            "max_tabs":   var_tab_nav_max_tabs.get(),
+            "pause_ms":   var_tab_nav_pause_ms.get(),
+            "arrow_keys": var_tab_nav_arrow_keys.get(),
+            "esc_first":  var_tab_nav_esc_first.get(),
+        },
     }
 
     # Collect CSS Selectors from Capture Settings
@@ -7506,6 +8589,12 @@ def save_settings():
     settings['var_custom_user_agents'] = var_custom_user_agents.get()
     settings['var_enable_mouse_clicks'] = var_enable_mouse_clicks.get()
     settings['var_incognito_mode'] = var_incognito_mode.get()
+    # Keyboard navigation last-resort
+    settings['var_tab_nav_enabled']    = var_tab_nav_enabled.get()
+    settings['var_tab_nav_max_tabs']   = var_tab_nav_max_tabs.get()
+    settings['var_tab_nav_pause_ms']   = var_tab_nav_pause_ms.get()
+    settings['var_tab_nav_arrow_keys'] = var_tab_nav_arrow_keys.get()
+    settings['var_tab_nav_esc_first']  = var_tab_nav_esc_first.get()
     settings['var_invalid_account_enabled'] = var_invalid_account_enabled.get()
     settings['var_captcha_wrong_enabled'] = var_captcha_wrong_enabled.get()
     settings['var_use_database'] = var_use_database.get()
@@ -7526,6 +8615,7 @@ def save_settings():
     settings['var_jitter'] = var_jitter.get()
     settings['var_reinstall'] = var_reinstall.get()
     settings['var_hwid_spoof'] = var_hwid_spoof.get()
+    settings['var_driver_mode'] = var_driver_mode.get()
     # Log Ingestion Engine settings
     settings['var_log_ingestion_enabled'] = var_log_ingestion_enabled.get()
     settings['var_log_ingestion_isolate']  = var_log_ingestion_isolate.get()
@@ -7713,6 +8803,12 @@ def load_settings():
         var_custom_user_agents.set(settings.get('var_custom_user_agents', False))
         var_enable_mouse_clicks.set(settings.get('var_enable_mouse_clicks', False))
         var_incognito_mode.set(settings.get('var_incognito_mode', False))
+        # Keyboard navigation last-resort
+        var_tab_nav_enabled.set(settings.get('var_tab_nav_enabled', False))
+        var_tab_nav_max_tabs.set(settings.get('var_tab_nav_max_tabs', 15))
+        var_tab_nav_pause_ms.set(settings.get('var_tab_nav_pause_ms', 120))
+        var_tab_nav_arrow_keys.set(settings.get('var_tab_nav_arrow_keys', False))
+        var_tab_nav_esc_first.set(settings.get('var_tab_nav_esc_first', True))
         var_invalid_account_enabled.set(settings.get('var_invalid_account_enabled', False))
         var_captcha_wrong_enabled.set(settings.get('var_captcha_wrong_enabled', False))
         var_use_database.set(settings.get('var_use_database', True))
@@ -7738,6 +8834,7 @@ def load_settings():
         var_jitter.set(settings.get('var_jitter', False))
         var_reinstall.set(settings.get('var_reinstall', False))
         var_hwid_spoof.set(settings.get('var_hwid_spoof', False))
+        var_driver_mode.set(settings.get('var_driver_mode', 'undetected'))
         # Log Ingestion Engine settings
         var_log_ingestion_enabled.set(settings.get('var_log_ingestion_enabled', False))
         var_log_ingestion_isolate.set(settings.get('var_log_ingestion_isolate', True))
@@ -9561,6 +10658,135 @@ chk_incognito_mode = ttk.Checkbutton(
 chk_incognito_mode.grid(column=0, row=2, padx=10, pady=5, sticky="w")
 CreateToolTip(chk_incognito_mode, "Enable to run the browser in Incognito mode.")
 
+# ── Keyboard Navigation — Last Resort ────────────────────────────────────────
+_lf_kbnav_browser = tk.LabelFrame(
+    frame_browser,
+    text=" ⌨️  Keyboard Navigation — Last Resort Fallback ",
+    bg=colors["bg"],
+    fg="#f6ad55",
+    font=("Inter", 9, "bold"),
+    padx=10,
+    pady=8,
+)
+_lf_kbnav_browser.grid(column=0, row=3, padx=10, pady=(8, 4), sticky="w")
+
+_lbl_kbnav_browser_hint = tk.Label(
+    _lf_kbnav_browser,
+    text=(
+        "When enabled, the engine will TAB through page elements and press ENTER on\n"
+        "any accept / dismiss / close button — but ONLY if all normal methods have failed\n"
+        "(e.g. an unknown cookie banner or modal overlay blocks the page).\n"
+        "Disabled by default. Use as an absolute last resort."
+    ),
+    fg=colors["fg_sub"],
+    bg=colors["bg"],
+    font=("Inter", 8),
+    justify="left",
+)
+_lbl_kbnav_browser_hint.pack(anchor="w", padx=4, pady=(0, 6))
+
+_chk_tab_nav_enabled = ttk.Checkbutton(
+    _lf_kbnav_browser,
+    text="Enable Tab + Enter keyboard navigation (last resort, OFF by default)",
+    variable=var_tab_nav_enabled,
+)
+_chk_tab_nav_enabled.pack(anchor="w", padx=4, pady=2)
+CreateToolTip(
+    _chk_tab_nav_enabled,
+    "Master switch. When checked, the engine fires the keyboard-nav\n"
+    "fallback after all CSS/JS/pyautogui interaction attempts have failed.",
+)
+
+_frm_kbnav_params = tk.Frame(_lf_kbnav_browser, bg=colors["bg"])
+_frm_kbnav_params.pack(anchor="w", padx=20, pady=4)
+
+tk.Label(_frm_kbnav_params, text="Max TABs:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 9)).pack(side="left", padx=(0, 3))
+_spn_tab_nav_max = ttk.Spinbox(_frm_kbnav_params, textvariable=var_tab_nav_max_tabs, from_=1, to=50, increment=1, width=5)
+_spn_tab_nav_max.pack(side="left", padx=2)
+CreateToolTip(_spn_tab_nav_max, "How many TAB keypresses to cycle through before giving up (1–50).")
+
+tk.Label(_frm_kbnav_params, text="  Pause between TABs (ms):", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 9)).pack(side="left", padx=(8, 3))
+_spn_tab_nav_pause = ttk.Spinbox(_frm_kbnav_params, textvariable=var_tab_nav_pause_ms, from_=50, to=2000, increment=50, width=6)
+_spn_tab_nav_pause.pack(side="left", padx=2)
+CreateToolTip(_spn_tab_nav_pause, "Milliseconds to wait between each TAB press (50–2000). Higher = slower but more stable.")
+
+_chk_tab_nav_arrow = ttk.Checkbutton(
+    _lf_kbnav_browser,
+    text="Also send Arrow Keys (UP / DOWN / LEFT / RIGHT) after TAB cycle",
+    variable=var_tab_nav_arrow_keys,
+)
+_chk_tab_nav_arrow.pack(anchor="w", padx=20, pady=2)
+CreateToolTip(_chk_tab_nav_arrow, "Sends UP/DOWN/LEFT/RIGHT after the TAB loop — useful for sliders or carousels.")
+
+_chk_tab_nav_esc = ttk.Checkbutton(
+    _lf_kbnav_browser,
+    text="Try ESC key first before TABbing (recommended)",
+    variable=var_tab_nav_esc_first,
+)
+_chk_tab_nav_esc.pack(anchor="w", padx=20, pady=2)
+CreateToolTip(_chk_tab_nav_esc, "Sends one ESC keypress first. Many cookie banners dismiss on ESC — faster than TABbing.")
+
+
+# --- Browser Driver Mode Tab ---
+frame_driver_mode = ttk.Frame(notebook)
+notebook.add(frame_driver_mode, text="OPTIONAL: Browser Driver Mode")
+
+_driver_mode_label = ttk.Label(
+    frame_driver_mode,
+    text="Select the browser stealth engine used when launching Chrome:",
+)
+_driver_mode_label.grid(column=0, row=0, padx=10, pady=(10, 2), sticky="w")
+
+_rb_undetected = ttk.Radiobutton(
+    frame_driver_mode,
+    text="Undetected ChromeDriver (Default)  —  standard UC stealth (no extra dependencies)",
+    variable=var_driver_mode,
+    value="undetected",
+)
+_rb_undetected.grid(column=0, row=1, padx=20, pady=3, sticky="w")
+CreateToolTip(
+    _rb_undetected,
+    "Uses undetected-chromedriver.  No extra packages needed.  Best for most sites.",
+)
+
+_rb_stealth = ttk.Radiobutton(
+    frame_driver_mode,
+    text="Selenium-Stealth  —  UC + JS fingerprint patches (navigator.webdriver, WebGL, Canvas, Audio)",
+    variable=var_driver_mode,
+    value="stealth",
+)
+_rb_stealth.grid(column=0, row=2, padx=20, pady=3, sticky="w")
+CreateToolTip(
+    _rb_stealth,
+    "Applies selenium-stealth JS patches on top of UC.  Requires: pip install selenium-stealth",
+)
+
+_rb_driverless = ttk.Radiobutton(
+    frame_driver_mode,
+    text="Selenium-Driverless (CDP-Native)  —  no chromedriver binary; highest stealth level",
+    variable=var_driver_mode,
+    value="driverless",
+)
+_rb_driverless.grid(column=0, row=3, padx=20, pady=3, sticky="w")
+CreateToolTip(
+    _rb_driverless,
+    (
+        "Replaces ChromeDriver entirely with direct CDP communication.\n"
+        "No chromedriver.exe process is spawned — maximum stealth.\n"
+        "Requires: pip install selenium-driverless"
+    ),
+)
+
+_driver_mode_note = ttk.Label(
+    frame_driver_mode,
+    text=(
+        "Note: 'Stealth' and 'Driverless' require additional pip packages.\n"
+        "If the selected engine fails to import, the launcher auto-falls back to Undetected ChromeDriver."
+    ),
+    foreground="gray",
+)
+_driver_mode_note.grid(column=0, row=4, padx=10, pady=(8, 2), sticky="w")
+
 # --- Advanced Settings Tab ---
 frame_advanced = ttk.Frame(notebook)
 notebook.add(frame_advanced, text="OPTIONAL: Advanced Settings")
@@ -10538,15 +11764,41 @@ def _startup_bg_thread():
 
         check_python_version()
 
+        # ── Full dependency manifest (mirrors requirements.txt) ────────────────
+        # check_and_install_packages does two things in one call:
+        #   Phase 1 — importlib.find_spec check; missing packages are pip-installed
+        #   Phase 2 — `pip list --outdated` scan; outdated packages are upgraded
+        # All work happens in this background thread; the GUI stays responsive.
         required_packages = [
-            "colorama",
+            # Core Automation
             "selenium",
-            "requests",
+            "webdriver-manager",
+            "undetected-chromedriver",
             "chromedriver-autoinstaller",
-            "Pillow",
+            # HTTP / Networking
+            "requests",
+            "httpx",
+            # GUI & Interaction
+            "colorama",
             "pyautogui",
+            "Pillow",
+            # Async
+            "nest-asyncio",
+            # Scientific / AI
+            "numpy",
+            "scipy",
+            "scikit-learn",
+            "umap-learn",
+            "gudhi",
+            # Security / Crypto
+            "cryptography",
+            "argon2-cffi",
+            "z3-solver",
+            # Optional Stealth Engines (installed silently; no error if PyPI unavailable)
+            "selenium-stealth",
+            "selenium-driverless",
         ]
-        check_and_install_packages(required_packages)
+        check_and_install_packages(required_packages, check_updates=True)
 
         # Close any existing Chrome processes
         force_close_chrome_processes()

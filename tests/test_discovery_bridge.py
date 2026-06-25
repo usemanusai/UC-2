@@ -11,7 +11,8 @@ from engine.core.discovery_bridge import (
     _ensure_cache_table,
     _save_to_cache,
     _load_from_cache,
-    _fetch_page_html
+    _fetch_page_html,
+    _capture_accessibility_tree
 )
 from engine.core.discovery_schema import DiscoveryResult
 
@@ -178,6 +179,62 @@ class TestDiscoveryBridge(unittest.TestCase):
 
         self.assertEqual(result, "")
         mock_log_callback.assert_called_with("[Bridge] HTML fetch failed: Mocked connection error. AI will work from URL context only.")
+
+    @patch('engine.core.discovery_bridge._run_agent_browser')
+    def test_capture_accessibility_tree_success(self, mock_run):
+        def side_effect(args, timeout=30):
+            if "snapshot -i" in " ".join(args):
+                return json.dumps({"snapshot": "Root\n  [Button] @e1\n  [Input] @e2"}), "", 0
+            return "", "", 0
+        mock_run.side_effect = side_effect
+
+        mock_log_callback = MagicMock()
+        result = _capture_accessibility_tree("http://example.com", mock_log_callback)
+
+        self.assertEqual(result, "Root\n  [Button] @e1\n  [Input] @e2")
+
+    @patch('engine.core.discovery_bridge._capture_accessibility_tree')
+    @patch('engine.core.discovery_bridge._ask_ai')
+    def test_run_and_validate_rust_success(self, mock_ask_ai, mock_capture):
+        from engine.core.discovery_bridge import run_and_validate
+        
+        mock_capture.return_value = "Root\n  [Button] @e1\n  [Input] @e2"
+        mock_ask_ai.return_value = {
+            "email_field": "@e2",
+            "submit_button": "@e1",
+            "auth_pattern": 1,
+            "login_url": "https://example.com/login"
+        }
+
+        mock_log_callback = MagicMock()
+        result = run_and_validate("https://example.com/login", api_keys=["key"], log_callback=mock_log_callback)
+
+        self.assertEqual(result.email_field, "@e2")
+        self.assertEqual(result.submit_button, "@e1")
+        mock_capture.assert_called_once_with("https://example.com/login", unittest.mock.ANY)
+
+    @patch('engine.core.discovery_bridge._capture_accessibility_tree')
+    @patch('engine.core.discovery_bridge._fetch_page_html')
+    @patch('engine.core.discovery_bridge._ask_ai')
+    def test_run_and_validate_fallback_to_standard(self, mock_ask_ai, mock_fetch, mock_capture):
+        from engine.core.discovery_bridge import run_and_validate
+
+        mock_capture.return_value = None
+        mock_fetch.return_value = "<html><body><input name='email' id='email'/><button id='submit'/></body></html>"
+        mock_ask_ai.return_value = {
+            "email_field": "#email",
+            "submit_button": "#submit",
+            "auth_pattern": 1,
+            "login_url": "https://example.com/login"
+        }
+
+        mock_log_callback = MagicMock()
+        result = run_and_validate("https://example.com/login", api_keys=["key"], log_callback=mock_log_callback)
+
+        self.assertEqual(result.email_field, "#email")
+        self.assertEqual(result.submit_button, "#submit")
+        mock_capture.assert_called_once_with("https://example.com/login", unittest.mock.ANY)
+        mock_fetch.assert_called_once()
 
 if __name__ == "__main__":
     unittest.main()

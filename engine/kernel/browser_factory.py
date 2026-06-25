@@ -1220,6 +1220,7 @@ def create_chrome(
     extra_arguments: Optional[list] = None,
     start_url: Optional[str] = None,
     kill_existing: bool = False,
+    driver_mode: str = "undetected",
 ) -> Optional[uc.Chrome]:
     """
     THE SINGLE ENTRY POINT for creating a Chrome browser instance.
@@ -1232,7 +1233,44 @@ def create_chrome(
         launching.  Default is False — for concurrent per-account isolation you
         MUST leave this False, otherwise each new account would kill all the
         Chrome windows of previously-started accounts.
+    driver_mode : str
+        Selects the browser stealth engine:
+          "undetected"  — default undetected-chromedriver (no change to existing
+                          behaviour).
+          "stealth"     — UC launch followed by selenium-stealth JS-patch layer
+                          (fingerprint masking for navigator.webdriver, WebGL,
+                          Canvas, Audio).  Requires: pip install selenium-stealth
+          "driverless"  — selenium-driverless CDP-native session.  No chromedriver
+                          binary is spawned; Chrome is controlled via raw WebSocket
+                          CDP.  Requires: pip install selenium-driverless
     """
+    # ── ENGINE BRANCH: selenium-driverless (CDP-native, no chromedriver) ──────
+    if driver_mode == "driverless":
+        _print_log("[DriverMode] driverless selected — launching via selenium-driverless CDP engine.")
+        try:
+            from engine.kernel.stealth_adapter import create_driverless_chrome
+        except ImportError:
+            _print_log("stealth_adapter module not found. Falling back to undetected mode.", "WARNING")
+            driver_mode = "undetected"
+        else:
+            opts_args = []
+            if options:
+                if hasattr(options, '_arguments'):
+                    opts_args = list(options._arguments)
+                elif hasattr(options, 'arguments'):
+                    opts_args = list(options.arguments)
+            if extra_arguments:
+                opts_args.extend(extra_arguments)
+            dl_driver = create_driverless_chrome(
+                options_args=opts_args,
+                headless=headless,
+                start_url=start_url,
+            )
+            if dl_driver:
+                _print_log("[DriverMode] selenium-driverless session ready.")
+                return dl_driver
+            _print_log("[DriverMode] driverless launch failed — falling back to undetected mode.", "WARNING")
+            driver_mode = "undetected"
     global _factory_initialized
 
     # Step 1: Detect Chrome version from the actual binary PE header
@@ -1349,6 +1387,21 @@ def create_chrome(
                 _prune_tabs_to_one(driver, start_url=start_url)
             except Exception as _final_prune_e:
                 logger.warning(f"[BrowserFactory] Final safety prune failed: {_final_prune_e}")
+
+            # ── ENGINE BRANCH: selenium-stealth patch layer ────────────────────
+            if driver_mode == "stealth":
+                _print_log("[DriverMode] stealth selected — applying selenium-stealth JS patches.")
+                try:
+                    from engine.kernel.stealth_adapter import apply_selenium_stealth
+                    patched = apply_selenium_stealth(driver)
+                    if patched:
+                        _print_log("[DriverMode] selenium-stealth patches applied successfully.")
+                    else:
+                        _print_log("[DriverMode] selenium-stealth patch returned False; continuing without patches.", "WARNING")
+                except ImportError:
+                    _print_log("stealth_adapter module not found; skipping stealth patches.", "WARNING")
+                except Exception as _stealth_exc:
+                    _print_log(f"[DriverMode] selenium-stealth patch error: {_stealth_exc}", "WARNING")
             # ── STAMP CDP DEBUG PORT (covers all launch paths) ────────────────
             # The attachment-mode branch already stamps this inside
             # _launch_chrome_with_timeout, but the UC-fallback path (uc.Chrome)
