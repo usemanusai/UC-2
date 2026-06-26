@@ -338,14 +338,25 @@ def find_target_topologically(
     return best_idx
 
 # =========================================================================
-# ZSS DOM Tree Edit Distance (2026 Standards)
+# ZSS DOM Tree Edit Distance — PyO3 Rust Accelerator + Pure-Python Fallback
 # =========================================================================
-
-# =========================================================================
-# ZSS DOM Tree Edit Distance (2026 Standards)
-# =========================================================================
+#
+# At import time we attempt to load the compiled Rust extension `rust_dom`.
+# If it is not available (e.g. not yet compiled), the pure-Python
+# `zss_tree_edit_distance` below is used transparently — zero breaking changes.
+#
+# To compile the Rust extension:
+#   python build_rust_dom.py
+#
+try:
+    from rust_dom import zss_ted_rust as _zss_ted_rust_fn
+    _RUST_DOM_AVAILABLE = True
+except ImportError:
+    _zss_ted_rust_fn = None
+    _RUST_DOM_AVAILABLE = False
 
 import hashlib
+
 
 class DOMNode:
     """Represents a simplified node in the Document Object Model (DOM) tree."""
@@ -439,10 +450,50 @@ def approximate_tree_edit_distance(t1: DOMNode, t2: DOMNode) -> float:
 def zss_tree_edit_distance(t1: DOMNode, t2: DOMNode) -> float:
     """
     Zhang-Shasha (ZSS) Tree Edit Distance algorithm.
-    Falls back to approximate_tree_edit_distance if either tree exceeds 80 nodes.
+
+    Execution strategy (in order of preference):
+    1. **Rust accelerator** (``rust_dom.zss_ted_rust``) — GIL-releasing PyO3 extension
+       compiled from ``engine/kernel/rust_dom/``.  Active when the ``.pyd``/``.so`` is
+       present on ``sys.path``.
+    2. **Pure-Python fallback** — used automatically when the Rust extension is absent.
+       Falls back to ``approximate_tree_edit_distance`` for trees larger than 80 nodes.
     """
     n1 = count_tree_nodes(t1)
     n2 = count_tree_nodes(t2)
+
+    # ── Rust accelerated path ──────────────────────────────────────────────────
+    if _RUST_DOM_AVAILABLE and _zss_ted_rust_fn is not None:
+        # Serialise both trees into postorder (tag, text) lists + leftmost-leaf maps.
+        def serialise(node: DOMNode):
+            nodes_out = []
+            ll_out = {}
+
+            def postorder(n: DOMNode):
+                child_indices = []
+                for child in n.children:
+                    postorder(child)
+                    child_indices.append(len(nodes_out) - 1)
+
+                idx = len(nodes_out)
+                nodes_out.append((n.tag, n.text))
+
+                if not child_indices:
+                    ll_out[idx] = idx
+                else:
+                    ll_out[idx] = ll_out[child_indices[0]]
+
+            postorder(node)
+            return nodes_out, [ll_out[i] for i in range(len(nodes_out))]
+
+        try:
+            s1, ll1 = serialise(t1)
+            s2, ll2 = serialise(t2)
+            return _zss_ted_rust_fn(s1, ll1, s2, ll2)
+        except Exception:
+            # Any Rust-side error gracefully degrades to pure Python
+            pass
+
+    # ── Pure-Python fallback ───────────────────────────────────────────────────
     if n1 > 80 or n2 > 80:
         return approximate_tree_edit_distance(t1, t2)
 
@@ -451,10 +502,10 @@ def zss_tree_edit_distance(t1: DOMNode, t2: DOMNode) -> float:
         for child in node.children:
             postorder(child, nodes, leftmost_leaf)
             children_indices.append(len(nodes) - 1)
-        
+
         idx = len(nodes)
         nodes.append(node)
-        
+
         if not children_indices:
             leftmost_leaf[idx] = idx
         else:
@@ -463,14 +514,14 @@ def zss_tree_edit_distance(t1: DOMNode, t2: DOMNode) -> float:
     nodes1 = []
     leftmost_leaf1 = {}
     postorder(t1, nodes1, leftmost_leaf1)
-    
+
     nodes2 = []
     leftmost_leaf2 = {}
     postorder(t2, nodes2, leftmost_leaf2)
-    
+
     len1 = len(nodes1)
     len2 = len(nodes2)
-    
+
     if len1 == 0 and len2 == 0:
         return 0.0
     if len1 == 0:
@@ -480,10 +531,10 @@ def zss_tree_edit_distance(t1: DOMNode, t2: DOMNode) -> float:
 
     def get_delete_cost(n):
         return 1.0
-        
+
     def get_insert_cost(n):
         return 1.0
-        
+
     def get_rename_cost(n1, n2):
         if n1.tag == n2.tag:
             return 0.0 if n1.text == n2.text else 0.5
@@ -505,25 +556,25 @@ def zss_tree_edit_distance(t1: DOMNode, t2: DOMNode) -> float:
 
     keyroots1 = get_keyroots(nodes1, leftmost_leaf1)
     keyroots2 = get_keyroots(nodes2, leftmost_leaf2)
-    
+
     tree_dist = {}
-    
+
     def treedist(i, j):
         l_i = leftmost_leaf1[i]
         l_j = leftmost_leaf2[j]
-        
+
         fd = np.zeros((i - l_i + 2, j - l_j + 2))
-        
+
         for x in range(1, i - l_i + 2):
             fd[x, 0] = fd[x - 1, 0] + get_delete_cost(nodes1[l_i + x - 1])
         for y in range(1, j - l_j + 2):
             fd[0, y] = fd[0, y - 1] + get_insert_cost(nodes2[l_j + y - 1])
-            
+
         for x in range(1, i - l_i + 2):
             for y in range(1, j - l_j + 2):
                 n1_idx = l_i + x - 1
                 n2_idx = l_j + y - 1
-                
+
                 if leftmost_leaf1[n1_idx] == l_i and leftmost_leaf2[n2_idx] == l_j:
                     cost_del = fd[x - 1, y] + get_delete_cost(nodes1[n1_idx])
                     cost_ins = fd[x, y - 1] + get_insert_cost(nodes2[n2_idx])
@@ -537,14 +588,16 @@ def zss_tree_edit_distance(t1: DOMNode, t2: DOMNode) -> float:
                     p_j = leftmost_leaf2[n2_idx]
                     cost_ren = fd[p_i - l_i, p_j - l_j] + tree_dist[(n1_idx, n2_idx)]
                     fd[x, y] = min(cost_del, cost_ins, cost_ren)
-                    
+
         return fd[i - l_i + 1, j - l_j + 1]
 
     for i in keyroots1:
         for j in keyroots2:
             treedist(i, j)
-            
+
     return tree_dist.get((len1 - 1, len2 - 1), 0.0)
+
+
 
 def calculate_screen_distance(e1_rect: Dict[str, float], e2_rect: Dict[str, float]) -> float:
     """Computes screen Euclidean distance between bounding box centers."""

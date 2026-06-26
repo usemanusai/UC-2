@@ -156,3 +156,64 @@ class DatabasePool:
         async with self.acquire() as conn:
             await conn.executemany(sql, parameters_seq)
             await conn.commit()
+
+
+# ── Module-level singleton API (synchronous, sqlite3-backed) ─────────────────
+# validator_pro_v2 imports these three names for its synchronous DB bootstrap.
+# They provide a thin wrapper around a plain sqlite3 connection so the rest of
+# the application can work without requiring aiosqlite at runtime.
+
+import sqlite3 as _sqlite3
+
+_pool_instance: 'DatabasePool | None' = None
+_pool_db_path: str = ""
+
+
+class _SyncPoolShim:
+    """Minimal shim that mirrors DatabasePool's interface for synchronous use."""
+
+    _DEFAULT_PRAGMAS = {
+        "journal_mode": "WAL",
+        "foreign_keys": "ON",
+        "synchronous": "NORMAL",
+        "busy_timeout": "5000",
+    }
+
+    def __init__(self, db_path: str):
+        self.db_path = db_path
+        os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+        self._conn = _sqlite3.connect(db_path)
+        self._conn.row_factory = _sqlite3.Row
+        for pragma, value in self._DEFAULT_PRAGMAS.items():
+            self._conn.execute(f"PRAGMA {pragma} = {value}")
+        self._conn.commit()
+        logger.info("[DBPool] Sync shim initialised for %s", db_path)
+
+    def connect(self) -> _sqlite3.Connection:
+        return self._conn
+
+    def close(self) -> None:
+        try:
+            self._conn.close()
+        except Exception:
+            pass
+
+
+def init_pool(db_path: str) -> None:
+    """Initialise the module-level synchronous database pool singleton."""
+    global _pool_instance, _pool_db_path
+    _pool_instance = _SyncPoolShim(db_path)
+    _pool_db_path = db_path
+
+
+def is_pool_ready() -> bool:
+    """Return True if the pool singleton has been initialised."""
+    return _pool_instance is not None
+
+
+def get_pool() -> '_SyncPoolShim':
+    """Return the active pool singleton (or raise if not initialised)."""
+    if _pool_instance is None:
+        raise RuntimeError("Database pool has not been initialised. Call init_pool() first.")
+    return _pool_instance
+

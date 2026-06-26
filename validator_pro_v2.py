@@ -166,15 +166,34 @@ def _get_openrouter_integration(api_keys=None) -> 'OpenRouterIntegration | None'
 
 # Stealth & AI Imports
 try:
-    from openrouter_client import OpenRouterClient
-    from engine.integrations.openrouter_integration import OpenRouterIntegration
+    from engine.integrations.openrouter_integration import OpenRouterClient, OpenRouterIntegration
     import browser_reinstaller
     from browser_reinstaller import BrowserReinstaller
     from session_isolation import SessionIsolationManager
     from human_jitter import HumanJitter
     from network_stealth import apply_network_stealth
-except ImportError:
-    pass
+except ImportError as _imp_err:
+    print(f"[WARN] Stealth & AI import partially failed: {_imp_err}")
+    # Defensive stubs — prevent NameError crashes downstream
+    if 'OpenRouterClient' not in dir():
+        class OpenRouterClient:
+            def __init__(self, *a, **kw): raise RuntimeError("OpenRouterClient unavailable — import failed")
+            def janus_preflight_validate_sync(self): raise RuntimeError("OpenRouterClient unavailable")
+    if 'OpenRouterIntegration' not in dir():
+        class OpenRouterIntegration:
+            def __init__(self, *a, **kw): raise RuntimeError("OpenRouterIntegration unavailable — import failed")
+    if 'BrowserReinstaller' not in dir():
+        class BrowserReinstaller:
+            def __init__(self, *a, **kw): raise RuntimeError("BrowserReinstaller unavailable — import failed")
+    if 'SessionIsolationManager' not in dir():
+        class SessionIsolationManager:
+            def __init__(self, *a, **kw): raise RuntimeError("SessionIsolationManager unavailable — import failed")
+    if 'HumanJitter' not in dir():
+        class HumanJitter:
+            def __init__(self, *a, **kw): raise RuntimeError("HumanJitter unavailable — import failed")
+    if 'apply_network_stealth' not in dir():
+        def apply_network_stealth(*a, **kw): pass
+
 
 import undetected_chromedriver as uc
 from selenium.webdriver.common.by import By
@@ -463,6 +482,9 @@ var_telegram_enabled = tk.BooleanVar()
 capture_telegram_bot_token = tk.StringVar()
 capture_telegram_chat_id = tk.StringVar()
 var_proxy_enabled = tk.BooleanVar()
+var_dynamic_proxy_enabled = tk.BooleanVar(value=False)
+var_proxy_source_url = tk.StringVar(value="")
+var_proxy_fetch_interval = tk.IntVar(value=60)
 var_load_extensions = tk.BooleanVar()
 var_disable_notifications = tk.BooleanVar()
 var_disable_infobars = tk.BooleanVar()
@@ -1102,7 +1124,7 @@ def _get_outdated_packages() -> set:
             data = _json.loads(result.stdout)
             return {entry["name"].lower() for entry in data if isinstance(entry, dict) and "name" in entry}
     except Exception as _e:
-        logger.warning(f"[Deps] Could not fetch outdated package list: {_e}")
+        print_action(f"{Fore.YELLOW}[Deps] Could not fetch outdated package list: {_e}{Style.RESET_ALL}")
     return set()
 
 
@@ -2378,7 +2400,7 @@ def populate_db_from_log_scan_batch(pairs: list, db_name: str) -> tuple:
     try:
         pairs = IngestionPipeline.process(pairs)
     except Exception as e:
-        logger.error(f"[IngestionPipeline] Batch validation failed: {e}")
+        print_action(f"{Fore.RED}[IngestionPipeline] Batch validation failed: {e}{Style.RESET_ALL}")
         raise e
 
     inserted_new = updated_existing = 0
@@ -3246,9 +3268,121 @@ def _patch_rektcaptcha_defaults(unpack_dir: str, stem: str) -> None:
 
 
 
+def _discover_all_extension_dirs() -> list:
+    """
+    Universal Chrome extension discovery — bulletproof, multi-phase scan.
+
+    Phase 1 — Known directories (fast, deterministic):
+        • chrome_extensions/     (original CRX + unpacked source)
+        • _ext_unpacked/         (where CRX files get unpacked to)
+
+    Phase 2 — Recursive project-wide scan (fallback):
+        Walk the entire project root looking for any manifest.json that
+        contains "manifest_version", confirming it is a real Chrome extension.
+        Skips directories that are obviously not extensions.
+
+    Returns a deduplicated list of absolute paths to valid extension dirs.
+    """
+    import json as _json
+
+    project_root = os.path.dirname(os.path.abspath(__file__))
+
+    # Directories to SKIP during recursive scan (case-insensitive basenames)
+    _SKIP_DIRS = {
+        "node_modules", ".git", "__pycache__", ".venv", "venv",
+        "temp_sessions", "output", ".pytest_cache", "tests", "scratch",
+        "DELETED", "agents", "data", "all_results", "RESULTS",
+        ".Jules", "web-reader", "web-search", "agent-browser",
+        "discovery_squad", "src", "ai_captcha",
+    }
+    # Also skip any directory whose name starts with these prefixes
+    _SKIP_PREFIXES = ("results_", "2026-", "2025-", "2024-")
+
+    found_dirs: dict = {}  # abs_path → source_label  (dict for dedup)
+
+    def _is_valid_chrome_manifest(manifest_path: str) -> bool:
+        """Check if a manifest.json is a real Chrome extension manifest."""
+        try:
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                data = _json.load(f)
+            return isinstance(data, dict) and "manifest_version" in data
+        except Exception:
+            return False
+
+    def _register_dir(ext_dir: str, source: str) -> None:
+        """Add an extension dir to the results if it has a valid manifest."""
+        abs_dir = os.path.abspath(ext_dir)
+        if abs_dir in found_dirs:
+            return
+        manifest = os.path.join(abs_dir, "manifest.json")
+        if os.path.isfile(manifest) and _is_valid_chrome_manifest(manifest):
+            found_dirs[abs_dir] = source
+
+    def _scan_known_dir(dir_path: str, label: str) -> None:
+        """Scan a known directory for CRX files and unpacked extension subdirs."""
+        if not os.path.isdir(dir_path):
+            return
+        for entry in os.listdir(dir_path):
+            full = os.path.join(dir_path, entry)
+            if os.path.isdir(full):
+                _register_dir(full, label)
+
+    # ── Phase 1: Known directories ────────────────────────────────────────────
+    chrome_ext_path = os.path.join(project_root, "chrome_extensions")
+    ext_unpacked_path = os.path.join(project_root, "_ext_unpacked")
+
+    _scan_known_dir(chrome_ext_path, "chrome_extensions/")
+    _scan_known_dir(ext_unpacked_path, "_ext_unpacked/")
+
+    if found_dirs:
+        print_action(
+            f"{Fore.GREEN}[Extensions] Phase 1 — Found {len(found_dirs)} extension(s) "
+            f"in known directories.{Style.RESET_ALL}"
+        )
+
+    # ── Phase 2: Recursive project-wide scan ──────────────────────────────────
+    phase2_count = 0
+    for dirpath, dirnames, filenames in os.walk(project_root):
+        # Prune skippable directories IN-PLACE (prevents os.walk descending)
+        basename = os.path.basename(dirpath)
+        dirnames[:] = [
+            d for d in dirnames
+            if d.lower() not in {s.lower() for s in _SKIP_DIRS}
+            and not any(d.startswith(p) for p in _SKIP_PREFIXES)
+        ]
+
+        if "manifest.json" in filenames:
+            abs_dir = os.path.abspath(dirpath)
+            if abs_dir not in found_dirs:
+                manifest_path = os.path.join(abs_dir, "manifest.json")
+                if _is_valid_chrome_manifest(manifest_path):
+                    found_dirs[abs_dir] = f"scan:{os.path.relpath(abs_dir, project_root)}"
+                    phase2_count += 1
+
+    if phase2_count > 0:
+        print_action(
+            f"{Fore.GREEN}[Extensions] Phase 2 — Recursive scan found {phase2_count} "
+            f"additional extension(s).{Style.RESET_ALL}"
+        )
+
+    # ── Summary ───────────────────────────────────────────────────────────────
+    if not found_dirs:
+        print_action(
+            f"{Fore.YELLOW}[Extensions] No Chrome extensions found anywhere in the project tree.{Style.RESET_ALL}"
+        )
+    else:
+        for ext_path, source in found_dirs.items():
+            print_action(
+                f"{Fore.CYAN}[Extensions]   ✓ {os.path.basename(ext_path)}  "
+                f"(from {source}){Style.RESET_ALL}"
+            )
+
+    return list(found_dirs.keys())
+
+
 def load_chrome_extensions(options, return_dirs: bool = False):
     """
-    Loads Chrome extensions from the chrome_extensions subfolder.
+    Loads Chrome extensions using universal discovery.
 
     Two-path strategy (both applied simultaneously for maximum compatibility):
       Path A — --load-extension=<unpacked_dir>  (ATTACHMENT-MODE safe, survives
@@ -3262,32 +3396,27 @@ def load_chrome_extensions(options, return_dirs: bool = False):
     return_dirs  : When True, returns list of unpacked extension directories
                    so the caller can also pass them to --load-extension directly.
     """
+    # ── Universal discovery: find ALL extensions anywhere in the project ───────
+    discovered_dirs = _discover_all_extension_dirs()
+
+    # ── Also check chrome_extensions/ for CRX files specifically ──────────────
     extensions_path = locator.get_absolute_path("chrome_extensions")
-    if not os.path.isdir(extensions_path):
+    crx_files = []
+    if os.path.isdir(extensions_path):
+        crx_files = sorted([f for f in os.listdir(extensions_path) if f.lower().endswith(".crx")])
+
+    if not discovered_dirs and not crx_files:
         print_action(
-            f"{Fore.YELLOW}[Extensions] chrome_extensions folder not found at: {extensions_path}.{Style.RESET_ALL}"
+            f"{Fore.YELLOW}[Extensions] No extensions found anywhere. "
+            f"Place .crx files in chrome_extensions/ or unpacked extension folders "
+            f"(with manifest.json) anywhere in the project.{Style.RESET_ALL}"
         )
         return [] if return_dirs else None
 
-    crx_files = sorted([f for f in os.listdir(extensions_path) if f.lower().endswith(".crx")])
-    # ── Also scan for already-unpacked extension subdirectories ────────────────
-    # Any subdirectory of chrome_extensions/ that contains a manifest.json is
-    # treated as a pre-unpacked extension and passed directly to --load-extension=.
-    # This is the fallback when the CRX file is corrupted or uses an incompatible format.
-    unpacked_subdirs = sorted([
-        os.path.join(extensions_path, d)
-        for d in os.listdir(extensions_path)
-        if os.path.isdir(os.path.join(extensions_path, d))
-        and os.path.isfile(os.path.join(extensions_path, d, "manifest.json"))
-    ])
+    print_action(f"{Fore.CYAN}[Extensions] Processing {len(crx_files)} CRX file(s) + {len(discovered_dirs)} discovered dir(s).{Style.RESET_ALL}")
 
-    if not crx_files and not unpacked_subdirs:
-        print_action(f"{Fore.YELLOW}[Extensions] No .crx files or unpacked extension folders found in: {extensions_path}{Style.RESET_ALL}")
-        return [] if return_dirs else None
-
-    print_action(f"{Fore.CYAN}[Extensions] Found {len(crx_files)} CRX file(s) + {len(unpacked_subdirs)} unpacked dir(s) to load.{Style.RESET_ALL}")
-
-    loaded_dirs: list = []
+    # Seed loaded_dirs with everything the universal discovery found
+    loaded_dirs: list = list(discovered_dirs)
     already_load_ext_args: list = []
 
     # Collect existing --load-extension args so we can merge (not duplicate)
@@ -3300,10 +3429,9 @@ def load_chrome_extensions(options, return_dirs: bool = False):
         if _a.startswith("--load-extension="):
             already_load_ext_args.extend(_a[len("--load-extension="):].split(","))
 
-    # ── Process pre-unpacked subdirectories first (highest priority) ──────────
-    for ext_dir in unpacked_subdirs:
-        print_action(f"{Fore.GREEN}[Extensions] Using pre-unpacked dir: {os.path.basename(ext_dir)}{Style.RESET_ALL}")
-        # Clean manifest and _metadata from pre-unpacked directories too!
+    # ── Clean manifests and _metadata for all discovered dirs ──────────────────
+    for ext_dir in discovered_dirs:
+        # Clean manifest and _metadata for Chrome compatibility
         manifest_path = os.path.join(ext_dir, "manifest.json")
         if os.path.isfile(manifest_path):
             try:
@@ -3314,9 +3442,6 @@ def load_chrome_extensions(options, return_dirs: bool = False):
                 if "update_url" in mdata:
                     del mdata["update_url"]
                     dirty = True
-                
-
-                    
                 if dirty:
                     with open(manifest_path, "w", encoding="utf-8") as f:
                         _json.dump(mdata, f, indent=2)
@@ -3329,7 +3454,6 @@ def load_chrome_extensions(options, return_dirs: bool = False):
                 _sh.rmtree(metadata_dir, ignore_errors=True)
             except Exception as e:
                 print_action(f"{Fore.YELLOW}[Extensions] Warning deleting _metadata in {os.path.basename(ext_dir)}: {e}{Style.RESET_ALL}")
-        loaded_dirs.append(ext_dir)
 
     # ── Process CRX files ──────────────────────────────────────────────────────
     for crx_name in crx_files:
@@ -3403,11 +3527,11 @@ def load_chrome_extensions(options, return_dirs: bool = False):
         options.add_argument(f"--load-extension={combined}")
         print_action(f"{Fore.GREEN}[Extensions] Injected --load-extension for {len(all_dirs)} dir(s).{Style.RESET_ALL}")
 
-    total_attempted = len(crx_files) + len(unpacked_subdirs)
+    total_attempted = len(crx_files) + len(discovered_dirs)
     if not loaded_dirs:
-        print_action(f"{Fore.RED}[Extensions] CRITICAL: No extensions were loaded! Check chrome_extensions folder.{Style.RESET_ALL}")
+        print_action(f"{Fore.RED}[Extensions] CRITICAL: No extensions were loaded! Place extensions anywhere in the project tree.{Style.RESET_ALL}")
     else:
-        print_action(f"{Fore.GREEN}[Extensions] Extension loading complete: {len(loaded_dirs)}/{total_attempted} extension(s) loaded.{Style.RESET_ALL}")
+        print_action(f"{Fore.GREEN}[Extensions] Extension loading complete: {len(loaded_dirs)} extension(s) loaded (from {total_attempted} candidates).{Style.RESET_ALL}")
 
     return loaded_dirs if return_dirs else None
 
@@ -4054,7 +4178,7 @@ def verify_element_render_time(browser, element, description="element") -> tuple
         is_valid = (risk_score < 0.6)
         return is_valid, risk_score
     except Exception as e:
-        logger.warning(f"[RenderVerification] Verification error for '{description}': {e}")
+        print_action(f"{Fore.YELLOW}[RenderVerification] Verification error for '{description}': {e}{Style.RESET_ALL}")
         return True, 0.0
 
 def _safe_find_element(browser, by, selector, timeout=30, description="element"):
@@ -5903,6 +6027,10 @@ def _run_agent_browser(args):
     # Determine if we can try the fast offline path --no-install
     can_use_offline = (clean_args and clean_args[0] != "install")
     
+    # Inject stealth environment arguments for Chrome
+    sub_env = os.environ.copy()
+    sub_env["AGENT_BROWSER_ARGS"] = "--disable-blink-features=AutomationControlled,--disable-features=IsolateOrigins,site-per-process"
+
     if can_use_offline:
         pwsh_cmd_cached = pwsh_cmd.replace("npx -y", "npx --no-install")
         full_args_cached = ["pwsh", "-NoProfile", "-Command", pwsh_cmd_cached]
@@ -5912,7 +6040,8 @@ def _run_agent_browser(args):
             capture_output=True,
             text=True,
             encoding="utf-8",
-            errors="replace"
+            errors="replace",
+            env=sub_env
         )
         if result.returncode == 0:
             return result.stdout, result.stderr, result.returncode
@@ -5924,9 +6053,11 @@ def _run_agent_browser(args):
         capture_output=True,
         text=True,
         encoding="utf-8",
-        errors="replace"
+        errors="replace",
+        env=sub_env
     )
     return result.stdout, result.stderr, result.returncode
+
 
 
 def _global_ask_ai_agent(prompt):
@@ -9651,6 +9782,10 @@ def handle_auto_discovery():
         # 30 seconds for simple commands
         timeout_secs = 120 if ("open" in pwsh_cmd or "eval" in pwsh_cmd) else 30
         
+        # Inject stealth environment arguments for Chrome
+        sub_env = os.environ.copy()
+        sub_env["AGENT_BROWSER_ARGS"] = "--disable-blink-features=AutomationControlled,--disable-features=IsolateOrigins,site-per-process"
+
         if can_use_offline:
             pwsh_cmd_cached = pwsh_cmd.replace("npx -y", "npx --no-install")
             full_args_cached = ["pwsh", "-NoProfile", "-Command", pwsh_cmd_cached]
@@ -9662,7 +9797,8 @@ def handle_auto_discovery():
                     text=True,
                     encoding="utf-8",
                     errors="replace",
-                    timeout=timeout_secs
+                    timeout=timeout_secs,
+                    env=sub_env
                 )
                 if result.returncode == 0:
                     return result.stdout, result.stderr, result.returncode
@@ -9678,12 +9814,14 @@ def handle_auto_discovery():
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=timeout_secs
+                timeout=timeout_secs,
+                env=sub_env
             )
             return result.stdout, result.stderr, result.returncode
         except subprocess.TimeoutExpired:
             print_action(f"{Fore.RED}[AgentBrowser] Command timed out after {timeout_secs}s. The browser may be stuck.{Style.RESET_ALL}")
             return "", f"Timed out after {timeout_secs}s", 1
+
 
 
     def agent_browser_discovery_worker(test_user, test_pass):
@@ -9720,6 +9858,11 @@ def handle_auto_discovery():
                                 
                 for d in unpacked_dirs:
                     if os.path.isdir(d):
+                        # Patch rektCaptcha defaults if applicable
+                        try:
+                            _patch_rektcaptcha_defaults(d, os.path.basename(d))
+                        except Exception as patch_err:
+                            print_action(f"{Fore.YELLOW}[Extensions] Warning patching {d}: {patch_err}{Style.RESET_ALL}")
                         ext_args.extend(["--extension", d])
             except Exception as ex_err:
                 print_action(f"{Fore.YELLOW}[Extensions] Warning pre-unpacking extensions: {ex_err}{Style.RESET_ALL}")
@@ -9766,6 +9909,23 @@ def handle_auto_discovery():
                 
                 cmd_list = []
                 if current_step == 1:
+                    # Enable developer mode first if loading extensions and developer mode is requested
+                    if ext_args and var_developer_mode.get():
+                        print_action(f"{Fore.CYAN}[Extensions] Enabling Developer Mode in Rust browser session...{Style.RESET_ALL}")
+                        cmd_list.append("open chrome://extensions/")
+                        cmd_list.append("wait 1500")
+                        dev_mode_js = """(function() {
+                            var mgr = document.querySelector('extensions-manager');
+                            if (!mgr) return;
+                            var toolbar = mgr.shadowRoot && mgr.shadowRoot.querySelector('extensions-toolbar');
+                            if (!toolbar || !toolbar.shadowRoot) return;
+                            var toggle = toolbar.shadowRoot.querySelector('#devMode, cr-toggle[id=devMode]');
+                            if (toggle && !toggle.checked) { toggle.click(); }
+                        })();"""
+                        js_single_line = " ".join(dev_mode_js.split())
+                        cmd_list.append(f"eval {js_single_line}")
+                        cmd_list.append("wait 800")
+                    
                     # Step 1: Open the target URL and wait for it to settle down
                     cmd_list.append(f"open {target_url}")
                     cmd_list.append("wait 3000")
@@ -11347,9 +11507,44 @@ CreateToolTip(
     frame_mouse_clicks_tab.children["!button2"], "Add a new CSS selector click action."
 )
 
-# --- Advanced Stealth & AI Tab ---
-frame_stealth = ttk.Frame(notebook)
-notebook.add(frame_stealth, text="VALIDATOR PRO: Stealth & AI")
+# --- Advanced Stealth & AI Tab (Scrollable) ---
+_stealth_outer = ttk.Frame(notebook)
+notebook.add(_stealth_outer, text="VALIDATOR PRO: Stealth & AI")
+_stealth_outer.grid_rowconfigure(0, weight=1)
+_stealth_outer.grid_columnconfigure(0, weight=1)
+
+_stealth_canvas = tk.Canvas(_stealth_outer, highlightthickness=0)
+_stealth_canvas.grid(row=0, column=0, sticky="nsew")
+
+_stealth_scrollbar = ttk.Scrollbar(_stealth_outer, orient="vertical", command=_stealth_canvas.yview)
+_stealth_scrollbar.grid(row=0, column=1, sticky="ns")
+_stealth_canvas.configure(yscrollcommand=_stealth_scrollbar.set)
+
+# Inner frame — this is what all widgets attach to (aliased as frame_stealth)
+frame_stealth = ttk.Frame(_stealth_canvas)
+_stealth_canvas_window = _stealth_canvas.create_window((0, 0), window=frame_stealth, anchor="nw")
+frame_stealth.grid_columnconfigure(1, weight=1)
+
+def _stealth_on_frame_configure(event):
+    _stealth_canvas.configure(scrollregion=_stealth_canvas.bbox("all"))
+
+def _stealth_on_canvas_configure(event):
+    _stealth_canvas.itemconfig(_stealth_canvas_window, width=event.width)
+
+frame_stealth.bind("<Configure>", _stealth_on_frame_configure)
+_stealth_canvas.bind("<Configure>", _stealth_on_canvas_configure)
+
+def _stealth_on_mousewheel(event):
+    _stealth_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+def _stealth_bind_mousewheel(event):
+    _stealth_canvas.bind_all("<MouseWheel>", _stealth_on_mousewheel)
+
+def _stealth_unbind_mousewheel(event):
+    _stealth_canvas.unbind_all("<MouseWheel>")
+
+_stealth_canvas.bind("<Enter>", _stealth_bind_mousewheel)
+_stealth_canvas.bind("<Leave>", _stealth_unbind_mousewheel)
 
 # Stealth Settings Layout
 chk_isolation = ttk.Checkbutton(
@@ -11383,22 +11578,23 @@ chk_jitter.grid(column=0, row=4, padx=10, pady=5, sticky="w")
 CreateToolTip(chk_jitter, "Replaces basic macro clicks with psychologically-modeled Bézier mouse movements and typing.")
 
 ttk.Label(frame_stealth, text="OpenRouter API Key(s) [Comma separated]:").grid(
-    column=0, row=4, padx=10, pady=10, sticky="e"
+    column=0, row=5, padx=10, pady=10, sticky="e"
 )
 entry_openrouter_keys = ttk.Entry(frame_stealth, width=50, textvariable=var_openrouter_keys)
-entry_openrouter_keys.grid(column=1, row=4, padx=10, pady=10, sticky="w")
+entry_openrouter_keys.grid(column=1, row=5, padx=10, pady=10, sticky="ew")
 CreateToolTip(entry_openrouter_keys, "Required for AI CAPTCHA Solving. Separate with commas.")
 
 ttk.Label(frame_stealth, text="AI Vision Model:").grid(
-    column=0, row=5, padx=10, pady=10, sticky="e"
+    column=0, row=6, padx=10, pady=10, sticky="e"
 )
 combo_openrouter_model = ttk.Combobox(frame_stealth, width=47, textvariable=var_openrouter_model)
-combo_openrouter_model.grid(column=1, row=5, padx=10, pady=10, sticky="w")
+combo_openrouter_model.grid(column=1, row=6, padx=10, pady=10, sticky="ew")
 CreateToolTip(combo_openrouter_model, "Free model name like 'google/gemini-2.0-flash-lite-preview-02-05:free'")
 
 # ── Claude proxy fallback widgets ─────────────────────────────────────────────
 _claude_frame = ttk.LabelFrame(frame_stealth, text="Claude Proxy Fallback (antigravity-claude-proxy)")
-_claude_frame.grid(column=0, row=6, columnspan=2, padx=10, pady=(6, 2), sticky="ew")
+_claude_frame.grid(column=0, row=7, columnspan=3, padx=10, pady=(6, 2), sticky="ew")
+_claude_frame.grid_columnconfigure(1, weight=1)
 
 ttk.Checkbutton(
     _claude_frame,
@@ -11410,7 +11606,7 @@ ttk.Label(_claude_frame, text="Claude Proxy URL:").grid(
     column=0, row=1, padx=8, pady=4, sticky="e"
 )
 _entry_claude_url = ttk.Entry(_claude_frame, width=40, textvariable=var_claude_proxy_url)
-_entry_claude_url.grid(column=1, row=1, padx=8, pady=4, sticky="w")
+_entry_claude_url.grid(column=1, row=1, padx=8, pady=4, sticky="ew")
 CreateToolTip(
     _entry_claude_url,
     "URL of a running antigravity-claude-proxy instance.\n"
@@ -11422,7 +11618,7 @@ ttk.Label(_claude_frame, text="Claude Proxy Model:").grid(
     column=0, row=2, padx=8, pady=(4, 8), sticky="e"
 )
 _entry_claude_model = ttk.Entry(_claude_frame, width=40, textvariable=var_claude_proxy_model)
-_entry_claude_model.grid(column=1, row=2, padx=8, pady=(4, 8), sticky="w")
+_entry_claude_model.grid(column=1, row=2, padx=8, pady=(4, 8), sticky="ew")
 CreateToolTip(
     _entry_claude_model,
     "Model name to use via the Claude proxy.\n"
@@ -11480,10 +11676,10 @@ threading.Thread(target=fetch_and_populate_models, args=(_keys,), daemon=True).s
 
 # Live Entropy Monitor Canvas
 ttk.Label(frame_stealth, text="Live Entropy Monitor:").grid(
-    column=0, row=6, padx=10, pady=10, sticky="e"
+    column=0, row=8, padx=10, pady=10, sticky="e"
 )
 entropy_canvas = tk.Canvas(frame_stealth, width=300, height=60, bg="#111111", highlightthickness=1, highlightbackground="#333333")
-entropy_canvas.grid(column=1, row=6, padx=10, pady=10, sticky="w")
+entropy_canvas.grid(column=1, row=8, padx=10, pady=10, sticky="ew")
 
 def calculate_uniqueness_score():
     score = 45  # Base score for undetected chromedriver
@@ -11531,10 +11727,10 @@ update_entropy_graph()
 
 # --- Stealth: Proxy List Path ---
 ttk.Label(frame_stealth, text="Proxy List File:").grid(
-    column=0, row=7, padx=10, pady=(15, 5), sticky="e"
+    column=0, row=9, padx=10, pady=(15, 5), sticky="e"
 )
 entry_proxy_list_path = ttk.Entry(frame_stealth, width=40, textvariable=var_proxy_list_path)
-entry_proxy_list_path.grid(column=1, row=7, padx=(10, 2), pady=(15, 5), sticky="w")
+entry_proxy_list_path.grid(column=1, row=9, padx=(10, 2), pady=(15, 5), sticky="ew")
 CreateToolTip(entry_proxy_list_path, "Path to a newline-separated list of proxies (host:port or user:pass@host:port).")
 
 def browse_proxy_list():
@@ -11556,26 +11752,27 @@ def browse_proxy_list():
             messagebox.showerror("Proxy Load Error", f"Failed to load proxies: {e}")
 
 ttk.Button(frame_stealth, text="Browse...", command=browse_proxy_list).grid(
-    column=2, row=7, padx=(2, 10), pady=(15, 5), sticky="w"
+    column=2, row=9, padx=(2, 10), pady=(15, 5), sticky="w"
 )
 
 # --- Third-Party Captcha Solvers ---
 frame_captcha_solvers = ttk.LabelFrame(frame_stealth, text="Third-Party Captcha Solvers (Optional)")
-frame_captcha_solvers.grid(column=0, row=10, columnspan=4, padx=10, pady=10, sticky="ew")
+frame_captcha_solvers.grid(column=0, row=11, columnspan=4, padx=10, pady=10, sticky="ew")
+frame_captcha_solvers.grid_columnconfigure(3, weight=1)
 
 ttk.Label(frame_captcha_solvers, text="Service:").grid(column=0, row=0, padx=10, pady=5, sticky="e")
 ttk.OptionMenu(frame_captcha_solvers, var_captcha_service, "capsolver", "capsolver", "2captcha", "anticaptcha").grid(column=1, row=0, padx=10, pady=5, sticky="w")
 
 ttk.Label(frame_captcha_solvers, text="API Key:").grid(column=2, row=0, padx=10, pady=5, sticky="e")
-ttk.Entry(frame_captcha_solvers, width=40, textvariable=var_captcha_api_key).grid(column=3, row=0, padx=10, pady=5, sticky="w")
+ttk.Entry(frame_captcha_solvers, width=40, textvariable=var_captcha_api_key).grid(column=3, row=0, padx=10, pady=5, sticky="ew")
 
 
 # --- Stealth: Cookie List Path ---
 ttk.Label(frame_stealth, text="Cookie List File:").grid(
-    column=0, row=8, padx=10, pady=5, sticky="e"
+    column=0, row=10, padx=10, pady=5, sticky="e"
 )
 entry_cookie_list_path = ttk.Entry(frame_stealth, width=40, textvariable=var_cookie_list_path)
-entry_cookie_list_path.grid(column=1, row=8, padx=(10, 2), pady=5, sticky="w")
+entry_cookie_list_path.grid(column=1, row=10, padx=(10, 2), pady=5, sticky="ew")
 CreateToolTip(entry_cookie_list_path, "Path to a JSON file with tracking cookies to inject via CDP before navigation. Format: [{name, value, domain, path}]")
 
 def browse_cookie_list():
@@ -11597,12 +11794,12 @@ def browse_cookie_list():
             messagebox.showerror("Cookie Load Error", f"Failed to validate cookie file: {e}")
 
 ttk.Button(frame_stealth, text="Browse...", command=browse_cookie_list).grid(
-    column=2, row=8, padx=(2, 10), pady=5, sticky="w"
+    column=2, row=10, padx=(2, 10), pady=5, sticky="w"
 )
 
 # --- Automated Log Ingestion Engine Section ---
 ttk.Separator(frame_stealth, orient="horizontal").grid(
-    column=0, row=9, columnspan=3, padx=10, pady=(15, 5), sticky="ew"
+    column=0, row=12, columnspan=4, padx=10, pady=(15, 5), sticky="ew"
 )
 
 ttk.Label(
@@ -11610,14 +11807,14 @@ ttk.Label(
     text="── Automated Log Ingestion Engine ──",
     foreground="#00adb5",
     font=("Inter", 10, "bold"),
-).grid(column=0, row=10, columnspan=3, padx=10, pady=(5, 8), sticky="w")
+).grid(column=0, row=13, columnspan=3, padx=10, pady=(5, 8), sticky="w")
 
 chk_log_ingestion = ttk.Checkbutton(
     frame_stealth,
     text="Enable Automated Log Ingestion (per-account cookie injection from scanned logs folder)",
     variable=var_log_ingestion_enabled,
 )
-chk_log_ingestion.grid(column=0, row=11, columnspan=3, padx=10, pady=3, sticky="w")
+chk_log_ingestion.grid(column=0, row=14, columnspan=3, padx=10, pady=3, sticky="w")
 CreateToolTip(
     chk_log_ingestion,
     "When enabled, each account's cookie file is resolved from the database (populated via Bulk Import).\n"
@@ -11630,7 +11827,7 @@ chk_log_isolate = ttk.Checkbutton(
     text="Auto-enable Session Isolation when Log Ingestion mode is active",
     variable=var_log_ingestion_isolate,
 )
-chk_log_isolate.grid(column=0, row=12, columnspan=3, padx=10, pady=3, sticky="w")
+chk_log_isolate.grid(column=0, row=15, columnspan=3, padx=10, pady=3, sticky="w")
 CreateToolTip(
     chk_log_isolate,
     "Automatically forces 'Enable Isolated Sessions' on for every account when Log Ingestion mode\n"
@@ -11642,7 +11839,7 @@ btn_bulk_import_logs = ttk.Button(
     text="📁  Bulk Import from Logs Folder...",
     command=gui_bulk_import_logs,
 )
-btn_bulk_import_logs.grid(column=0, row=13, columnspan=2, padx=10, pady=(8, 3), sticky="w")
+btn_bulk_import_logs.grid(column=0, row=16, columnspan=2, padx=10, pady=(8, 3), sticky="w")
 CreateToolTip(
     btn_bulk_import_logs,
     "Open the Log Ingestion Engine dialog to bulk-import credentials.\n\n"
@@ -11666,11 +11863,11 @@ lbl_ingestion_status = ttk.Label(
     text="📋 No scan performed yet. Use 'Bulk Import' to populate the database.",
     foreground="gray",
 )
-lbl_ingestion_status.grid(column=0, row=14, columnspan=3, padx=10, pady=(3, 15), sticky="w")
+lbl_ingestion_status.grid(column=0, row=17, columnspan=3, padx=10, pady=(3, 15), sticky="w")
 
 # --- Janus Pre-flight Status Label ---
 label_janus_status = ttk.Label(frame_stealth, text="⏳ Janus: Awaiting API key for model validation...", foreground="gray")
-label_janus_status.grid(column=0, row=15, columnspan=3, padx=10, pady=(5, 15), sticky="w")
+label_janus_status.grid(column=0, row=18, columnspan=3, padx=10, pady=(5, 15), sticky="w")
 
 
 def run_janus_preflight(keys_raw):

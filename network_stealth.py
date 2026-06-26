@@ -8,7 +8,7 @@ import urllib.parse
 import socket
 import re
 import ssl
-from typing import Optional, Dict, List
+from typing import Optional, Dict, List, Any
 
 # Try importing geoip2 dependencies
 try:

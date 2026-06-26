@@ -184,6 +184,10 @@ def _run_agent_browser(args: List[str], timeout: int = 30) -> tuple[str, str, in
 
     can_use_offline = (clean_args and clean_args[0] != "install")
 
+    # Inject stealth environment arguments for Chrome
+    sub_env = os.environ.copy()
+    sub_env["AGENT_BROWSER_ARGS"] = "--disable-blink-features=AutomationControlled,--disable-features=IsolateOrigins,site-per-process"
+
     for command_string in ([pwsh_cmd.replace("npx -y", "npx --no-install"), pwsh_cmd] if can_use_offline else [pwsh_cmd]):
         try:
             p = subprocess.Popen(
@@ -191,6 +195,7 @@ def _run_agent_browser(args: List[str], timeout: int = 30) -> tuple[str, str, in
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                env=sub_env,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
             )
             stdout, stderr = p.communicate(timeout=timeout)
@@ -211,6 +216,33 @@ def _run_agent_browser(args: List[str], timeout: int = 30) -> tuple[str, str, in
             return "", str(e), 1
 
     return "", "agent-browser command execution failed", 1
+
+
+def _patch_rektcaptcha_defaults(unpack_dir: str, stem: str, log_callback=print) -> None:
+    """Hard-patches rektCaptcha's background.js to set Auto-Open and Auto-Solve to true."""
+    if "rektcaptcha" not in stem.lower():
+        return
+    bg_js = os.path.join(unpack_dir, "background.js")
+    if not os.path.isfile(bg_js):
+        return
+    try:
+        with open(bg_js, "r", encoding="utf-8") as f:
+            src = f.read()
+        patched = src.replace(
+            "recaptcha_auto_open:!1,recaptcha_auto_solve:!1",
+            "recaptcha_auto_open:!0,recaptcha_auto_solve:!0",
+        )
+        if patched == src:
+            if "recaptcha_auto_open:!0" in src:
+                log_callback("[rektCaptcha] Auto-Open/Auto-Solve already patched to ON.")
+            else:
+                log_callback("[rektCaptcha] WARNING: Could not find default flags in background.js")
+            return
+        with open(bg_js, "w", encoding="utf-8", newline="") as f:
+            f.write(patched)
+        log_callback("[rektCaptcha] ✓ background.js patched: Auto-Open=ON, Auto-Solve=ON")
+    except Exception as pe:
+        log_callback(f"[rektCaptcha] Warning patching background.js defaults: {pe}")
 
 
 def _capture_accessibility_tree(target_url: str, log_callback: Callable) -> Optional[str]:
@@ -246,18 +278,43 @@ def _capture_accessibility_tree(target_url: str, log_callback: Callable) -> Opti
             for item in os.listdir(unpacked_root):
                 item_path = os.path.join(unpacked_root, item)
                 if os.path.isdir(item_path) and os.path.isfile(os.path.join(item_path, "manifest.json")):
+                    # Patch rektCaptcha defaults before loading
+                    _patch_rektcaptcha_defaults(item_path, item, log_callback)
                     global_opts.extend(["--extension", item_path])
                     log_callback(f"[Bridge] Loading extension: {item}")
         except Exception as e:
             log_callback(f"[Bridge] Warning listing extensions: {e}")
 
     log_callback(f"[Bridge] Opening target URL via agent-browser: {target_url}")
-    open_args = global_opts + [f"open {target_url}", "wait 3000"]
+    
+    open_commands = []
+    has_extensions = any(arg == "--extension" for arg in global_opts)
+    if has_extensions and getattr(cfg, "developer_mode", True):
+        log_callback("[Bridge] Enabling Developer Mode in browser session...")
+        open_commands.append("open chrome://extensions/")
+        open_commands.append("wait 1500")
+        dev_mode_js = """(function() {
+            var mgr = document.querySelector('extensions-manager');
+            if (!mgr) return;
+            var toolbar = mgr.shadowRoot && mgr.shadowRoot.querySelector('extensions-toolbar');
+            if (!toolbar || !toolbar.shadowRoot) return;
+            var toggle = toolbar.shadowRoot.querySelector('#devMode, cr-toggle[id=devMode]');
+            if (toggle && !toggle.checked) { toggle.click(); }
+        })();"""
+        js_single_line = " ".join(dev_mode_js.split())
+        open_commands.append(f"eval {js_single_line}")
+        open_commands.append("wait 800")
+        
+    open_commands.append(f"open {target_url}")
+    open_commands.append("wait 3000")
+
+    open_args = global_opts + open_commands
     stdout, stderr, code = _run_agent_browser(open_args, timeout=60)
     if code != 0:
         log_callback(f"[Bridge] Warning: failed to open page: {stderr or stdout}")
 
     log_callback("[Bridge] Taking accessibility tree snapshot...")
+
     snap_args = global_opts + ["--json", "snapshot -i"]
     stdout_snap, stderr_snap, code_snap = _run_agent_browser(snap_args, timeout=30)
     if code_snap == 0 and stdout_snap.strip():

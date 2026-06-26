@@ -298,15 +298,29 @@ def calculate_js_divergence(p: Any, q: Any) -> float:
     m = 0.5 * (p + q)
     return 0.5 * calculate_kl_divergence(p, m) + 0.5 * calculate_kl_divergence(q, m)
 
-def verify_fingerprint_entropy(features: Dict[str, Any], reference: Dict[str, Any], max_kl_threshold: float = 0.5) -> Tuple[bool, float]:
+def verify_fingerprint_entropy(
+    features: Dict[str, Any],
+    reference: Dict[str, Any],
+    max_kl_threshold: float = 0.5,
+    calibration_mode: str = "threat_mimicry",
+) -> Tuple[bool, float]:
     """
-    Validates a synthetic hardware fingerprint against the Threat-Mimicry Calibration reference
-    distribution. The reference is built dynamically from cookies imported via the Log Ingestion
-    Engine (checked_accounts.db), falling back to telemetry_base.json, then Dirichlet priors.
-    This is NOT an independently-collected organic baseline — it is intentional calibration data
-    sourced from adversarial detection datasets to ensure the synthetic profile is
-    statistically indistinguishable from known threat-actor hardware fingerprints.
-    Calculates KL divergence. If it exceeds the threshold, returns False to trigger re-rotation.
+    **Threat-Mimicry Calibration** (Option A).
+
+    Validates a synthetic hardware fingerprint against a reference distribution whose
+    source is controlled by `calibration_mode`:
+
+    * ``"threat_mimicry"``  (default) — reference is built from imported session cookies
+      in ``checked_accounts.db``, then ``telemetry_base.json``, then Dirichlet priors.
+      The goal is statistical indistinguishability from known hardware fingerprints in
+      adversarial detection datasets.
+    * ``"organic_baseline"`` — reference is built from live scraping of standard public
+      endpoints (httpbin, ipify, …) by the Organic Baseline Scraper (Option B). No
+      external cookie data is used; only real observed network telemetry.
+    * ``"hybrid"`` — 50 / 50 blend of the above two reference vectors.
+
+    Returns ``(is_valid, kl_divergence)``.  If KL divergence exceeds
+    ``max_kl_threshold``, returns ``False`` to trigger fingerprint re-rotation.
     """
     p_arr = vectorize_profile(features)
     q_arr = vectorize_profile(reference)
@@ -338,15 +352,55 @@ def vectorize_profile(features: Dict[str, Any], n_bins: int = 50) -> np.ndarray:
     arr /= np.sum(arr)
     return arr
 
-def load_telemetry_distributions() -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def load_telemetry_distributions(
+    calibration_mode: str = "threat_mimicry",
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """
-    Loads reference distributions D1, D2, D3, D4.
-    Attempts to build empirical distributions from actual anonymized database cookies first
-    to anchor mathematical filtering in empirical reality. Falls back to telemetry_base.json or Dirichlet.
+    Loads reference distributions D1, D2, D3, D4 according to *calibration_mode*.
+
+    Modes
+    -----
+    ``"threat_mimicry"`` (default / Option A)
+        Builds empirical distributions from anonymised session cookies in
+        ``checked_accounts.db``.  Falls back to ``telemetry_base.json``, then
+        Dirichlet priors.  This is the existing behaviour — no call sites break.
+
+    ``"organic_baseline"`` (Option B)
+        Delegates entirely to :func:`organic_baseline_scraper.build_organic_distributions`.
+        Scrapes 5 standard public HTTP endpoints (httpbin, ipify, …) in a
+        requests-only headless session to derive a clean telemetry baseline that
+        is **decoupled from external cookie/log datasets**.
+
+    ``"hybrid"``
+        Runs both modes and returns a 50/50 linear blend of each distribution
+        pair, giving partial anchoring in real-world network observations while
+        retaining the adversarial mimicry component.
     """
+    # Organic / hybrid paths delegate first so the import is lazy
+    if calibration_mode in ("organic_baseline", "hybrid"):
+        try:
+            from engine.kernel.math_engine.organic_baseline_scraper import build_organic_distributions
+            od1, od2, od3, od4 = build_organic_distributions()
+            if calibration_mode == "organic_baseline":
+                return od1, od2, od3, od4
+            # hybrid — fall through to threat_mimicry then blend below
+            _organic = (od1, od2, od3, od4)
+        except Exception:
+            _organic = None
+    else:
+        _organic = None
     import sqlite3
     import json
     import hashlib
+
+
+    def _blend(td1, td2, td3, td4):
+        """Return the threat-mimicry tuple, or blend 50/50 with organic if hybrid mode."""
+        if _organic is not None:
+            od1, od2, od3, od4 = _organic
+            _f = lambda a, b: (0.5 * a + 0.5 * b) / np.sum(0.5 * a + 0.5 * b)
+            return _f(td1, od1), _f(td2, od2), _f(td3, od3), _f(td4, od4)
+        return td1, td2, td3, td4
 
     try:
         base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -402,10 +456,11 @@ def load_telemetry_distributions() -> Tuple[np.ndarray, np.ndarray, np.ndarray, 
             d4 = d1.copy()
             d4 = np.roll(d4, 10)
             d4 /= np.sum(d4)
-            return d1, d2, d3, d4
+            return _blend(d1, d2, d3, d4)
     except Exception as exc:
         # Fallback to local file or simulated distributions
         pass
+
 
     try:
         base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -416,7 +471,7 @@ def load_telemetry_distributions() -> Tuple[np.ndarray, np.ndarray, np.ndarray, 
         d2 = np.array(data["D2"], dtype=np.float64)
         d3 = np.array(data["D3"], dtype=np.float64)
         d4 = np.array(data["D4"], dtype=np.float64)
-        return d1, d2, d3, d4
+        return _blend(d1, d2, d3, d4)
     except Exception:
         # Fallback to dirichlet-generated profiles of length 50
         np.random.seed(42)
@@ -424,7 +479,8 @@ def load_telemetry_distributions() -> Tuple[np.ndarray, np.ndarray, np.ndarray, 
         d2 = np.random.dirichlet(np.ones(50))
         d3 = np.random.dirichlet(np.ones(50))
         d4 = np.random.dirichlet(np.ones(50))
-        return d1, d2, d3, d4
+        return _blend(d1, d2, d3, d4)
+
 
 class DirichletBayesianUpdater:
     """

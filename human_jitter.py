@@ -3,13 +3,22 @@ import random
 import time
 import math
 import logging
+import os
 import re
-from typing import List, Tuple, Dict
+from typing import Any, List, Tuple, Dict
 import numpy as np
 
 # Import our new fLE/fBm mathematical motor control engine
 from engine.kernel.math_engine.langevin import FLEMotorControl, generate_fbm
 from selenium.webdriver.common.keys import Keys
+
+# Hardware-level input spoofer (optional — activated via USE_HID_SPOOF=1)
+try:
+    from engine.kernel.hid_spoof import HIDEventSpoofer as _HIDEventSpoofer, USE_HID_SPOOF as _USE_HID_SPOOF
+    _hid_spoofer: _HIDEventSpoofer | None = _HIDEventSpoofer() if _USE_HID_SPOOF else None
+except Exception:
+    _hid_spoofer = None
+    _USE_HID_SPOOF = False
 
 logger = logging.getLogger(__name__)
 
@@ -156,10 +165,13 @@ class HumanJitter:
 
         # Normal movement without misclick
         path = generate_bezier_path(start_x, start_y, target_x, target_y)
-        for x, y in path:
-            pyautogui.moveTo(x, y)
-            time.sleep(random.uniform(0.001, 0.005)) # dynamic 1ms-5ms pause
-            
+        if _USE_HID_SPOOF and _hid_spoofer is not None:
+            _hid_spoofer.move_path(path, inter_delay_ms=random.uniform(1.0, 5.0))
+        else:
+            for x, y in path:
+                pyautogui.moveTo(x, y)
+                time.sleep(random.uniform(0.001, 0.005))  # dynamic 1ms-5ms pause
+
         logger.info(f"[Jitter] Moved mouse (Cubic Bezier) to ({target_x}, {target_y}).")
 
     @staticmethod
@@ -371,6 +383,50 @@ class HumanJitter:
                     pass
                     
         logger.info(f"[Jitter] Completed physical/headed typing session (WPM: {wpm})")
+
+    @staticmethod
+    def _hid_type_events(events: list) -> None:
+        """
+        Execute a pre-built keyboard event list via HIDEventSpoofer (hardware level).
+        Falls back to pyautogui silently if the spoofer is unavailable.
+        """
+        if _USE_HID_SPOOF and _hid_spoofer is not None:
+            last_time = 0.0
+            for event_time, action, key in events:
+                sleep_time = event_time - last_time
+                if sleep_time > 0:
+                    time.sleep(sleep_time)
+                last_time = event_time
+                try:
+                    if action == 'down':
+                        _hid_spoofer.key_down(key if len(key) == 1 else key[0])
+                    elif action == 'up':
+                        _hid_spoofer.key_up(key if len(key) == 1 else key[0])
+                    else:
+                        for ch in key:
+                            _hid_spoofer.type_char(ch, hold_ms=60)
+                except Exception:
+                    pass
+        else:
+            import pyautogui as _pag
+            last_time = 0.0
+            for event_time, action, key in events:
+                sleep_time = event_time - last_time
+                if sleep_time > 0:
+                    time.sleep(sleep_time)
+                last_time = event_time
+                try:
+                    if action == 'down':
+                        _pag.keyDown(key)
+                    elif action == 'up':
+                        _pag.keyUp(key)
+                    else:
+                        _pag.write(key)
+                except Exception:
+                    try:
+                        _pag.write(key)
+                    except Exception:
+                        pass
 
     @staticmethod
     def random_scroll(browser):
