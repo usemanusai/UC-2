@@ -9470,6 +9470,10 @@ def handle_auto_discovery():
         messagebox.showwarning("Input Required", "Please enter a Target Website URL first.")
         return
 
+    # Closure variables for run_agent_browser access in discovery
+    selected_proxy = None
+    selected_ua = None
+
     # Determine mode
     mode = "✨ Standard (AI Crew)"
     try:
@@ -9729,7 +9733,7 @@ def handle_auto_discovery():
             i = 0
             while i < len(clean_args):
                 arg = clean_args[i]
-                if arg in {"--session", "--timeout", "--cdp", "--extension"}:
+                if arg in {"--session", "--timeout", "--cdp", "--extension", "--proxy", "--user-agent"}:
                     # These take a value
                     if i + 1 < len(clean_args):
                         global_flags.append(arg)
@@ -9785,6 +9789,15 @@ def handle_auto_discovery():
         # Inject stealth environment arguments for Chrome
         sub_env = os.environ.copy()
         sub_env["AGENT_BROWSER_ARGS"] = "--disable-blink-features=AutomationControlled,--disable-features=IsolateOrigins,site-per-process"
+        sub_env["AGENT_BROWSER_STEALTH"] = "true"
+        if 'selected_proxy' in locals() and selected_proxy:
+            sub_env["AGENT_BROWSER_PROXY"] = selected_proxy
+        elif 'selected_proxy' in globals() and globals().get('selected_proxy'):
+            sub_env["AGENT_BROWSER_PROXY"] = globals()['selected_proxy']
+        if 'selected_ua' in locals() and selected_ua:
+            sub_env["AGENT_BROWSER_USER_AGENT"] = selected_ua
+        elif 'selected_ua' in globals() and globals().get('selected_ua'):
+            sub_env["AGENT_BROWSER_USER_AGENT"] = globals()['selected_ua']
 
         if can_use_offline:
             pwsh_cmd_cached = pwsh_cmd.replace("npx -y", "npx --no-install")
@@ -9826,9 +9839,42 @@ def handle_auto_discovery():
 
     def agent_browser_discovery_worker(test_user, test_pass):
         """Learning worker thread for Rust agent-browser persistent session loop."""
+        nonlocal selected_proxy, selected_ua
         import json
         import os
         import time
+        import random
+        
+        # 1. Resolve residential proxy
+        if var_proxy_enabled.get():
+            raw_list = proxies if proxies else ProxyRotator._proxies
+            valid_proxies = [
+                p for p in raw_list
+                if p and isinstance(p, str) and p.strip() and ':' in p
+            ]
+            if valid_proxies:
+                print_action(f"{Fore.CYAN}[Stealth] Resolving residential proxy via network_stealth...{Style.RESET_ALL}")
+                try:
+                    resolved = apply_network_stealth(None, valid_proxies)
+                    if resolved:
+                        selected_proxy = resolved
+                        if not selected_proxy.startswith(('http://', 'https://', 'socks5://')):
+                            selected_proxy = "http://" + selected_proxy
+                        print_action(f"{Fore.GREEN}[Stealth] Resolved proxy: {selected_proxy}{Style.RESET_ALL}")
+                except Exception as pe:
+                    print_action(f"{Fore.YELLOW}[Stealth] Proxy resolution error: {pe}{Style.RESET_ALL}")
+                    
+        # 2. Resolve custom user agent
+        if var_custom_user_agents.get() and custom_user_agents_file:
+            try:
+                with open(custom_user_agents_file, "r", encoding='utf-8') as f:
+                    uas = [line.strip() for line in f if line.strip()]
+                    if uas:
+                        selected_ua = random.choice(uas)
+                        print_action(f"{Fore.GREEN}[Stealth] Selected custom User Agent: {selected_ua}{Style.RESET_ALL}")
+            except Exception as ue:
+                print_action(f"{Fore.YELLOW}[Stealth] User Agent load error: {ue}{Style.RESET_ALL}")
+
         try:
             # 0. Pre-emptively close any running background browser daemons
             # to guarantee that new options (headed, extensions) load cleanly.
@@ -9874,6 +9920,10 @@ def handle_auto_discovery():
             if ext_args:
                 global_opts.extend(ext_args)
                 print_action(f"{Fore.GREEN}[Extensions] Loaded {len(ext_args)//2} extension(s) into Rust browser session.{Style.RESET_ALL}")
+            if selected_proxy:
+                global_opts.extend(["--proxy", selected_proxy])
+            if selected_ua:
+                global_opts.extend(["--user-agent", selected_ua])
             
             # Note: Chrome launch args (--no-sandbox etc.) should be configured via
             # agent-browser.json or AGENT_BROWSER env vars, not CLI --args flag.
@@ -9895,6 +9945,39 @@ def handle_auto_discovery():
                 "captcha_outer_html": ""
             }
             
+            # Map workflow rules configured for 'before_open_url' or 'page_dom_ready' (or sequential rules)
+            workflow_cmds = []
+            if 'fields_sequence' in globals() and fields_sequence:
+                for field in fields_sequence:
+                    if field.get("type") == "workflow_rule":
+                        timing = field.get("timing", {})
+                        has_any_trigger = any(t.get("enabled", False) for t in timing.values())
+                        is_enabled_for_hooks = timing.get("before_open_url", {}).get("enabled") or timing.get("page_dom_ready", {}).get("enabled")
+                        if is_enabled_for_hooks or not has_any_trigger:
+                            actions = field.get("actions", {})
+                            
+                            # 1. basic_click
+                            click_act = actions.get("basic_click", {})
+                            if click_act.get("enabled") and click_act.get("selector"):
+                                sel = click_act["selector"].replace('"', "'")
+                                workflow_cmds.append(f"find first \"{sel}\" click")
+                                workflow_cmds.append("wait 1000")
+                                
+                            # 2. basic_type
+                            type_act = actions.get("basic_type", {})
+                            if type_act.get("enabled") and type_act.get("selector"):
+                                sel = type_act["selector"].replace('"', "'")
+                                val = type_act.get("value", "")
+                                resolved_val = val.replace("{email}", test_user).replace("{password}", test_pass)
+                                workflow_cmds.append(f"find first \"{sel}\" fill \"{resolved_val}\"")
+                                workflow_cmds.append("wait 500")
+                                
+                            # 3. basic_wait
+                            wait_act = actions.get("basic_wait", {})
+                            if wait_act.get("enabled"):
+                                ms = wait_act.get("ms", 500)
+                                workflow_cmds.append(f"wait {ms}")
+                                
             history_actions = []
             step_limit = 6
             current_step = 0
@@ -9929,6 +10012,8 @@ def handle_auto_discovery():
                     # Step 1: Open the target URL and wait for it to settle down
                     cmd_list.append(f"open {target_url}")
                     cmd_list.append("wait 3000")
+                    if workflow_cmds:
+                        cmd_list.extend(workflow_cmds)
                 else:
                     action_type = last_decision.get("action_type")
                     target_ref = last_decision.get("target_ref")
@@ -10171,6 +10256,11 @@ Response MUST be a JSON object matching this exact format:
                     claude_proxy_url=claude_proxy_url_val,
                     claude_proxy_model=claude_proxy_model_val,
                     claude_proxy_enabled=claude_proxy_enabled,
+                    proxy_enabled=var_proxy_enabled.get(),
+                    proxies_list=proxies,
+                    use_custom_user_agents=var_custom_user_agents.get(),
+                    custom_user_agents_file=custom_user_agents_file,
+                    fields_sequence=fields_sequence,
                 )
             except DiscoveryValidationError as val_exc:
                 print_action(

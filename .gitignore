@@ -103,3 +103,11 @@ $null
 
 # ── Codebase exports (auto-generated, too large for git) ─────────────────────
 codebase_export.md
+
+# ── Refactoring & Internal Backups ──────────────────────────────────────────
+.Jules/
+202*-*/
+DELETED/
+engine/registry/settings.json.bak
+engine/registry/settings.json
+

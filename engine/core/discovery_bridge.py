@@ -118,7 +118,12 @@ def _ask_ai(
 # ── Rust Agent-Browser Execution ─────────────────────────────────────────────
 
 
-def _run_agent_browser(args: List[str], timeout: int = 30) -> tuple[str, str, int]:
+def _run_agent_browser(
+    args: List[str],
+    timeout: int = 30,
+    selected_proxy: Optional[str] = None,
+    selected_ua: Optional[str] = None,
+) -> tuple[str, str, int]:
     """
     Safely execute npx agent-browser commands inside a subprocess on Windows 11 using pwsh.
     """
@@ -148,7 +153,7 @@ def _run_agent_browser(args: List[str], timeout: int = 30) -> tuple[str, str, in
         i = 0
         while i < len(clean_args):
             arg = clean_args[i]
-            if arg in {"--session", "--timeout", "--cdp", "--extension"}:
+            if arg in {"--session", "--timeout", "--cdp", "--extension", "--proxy", "--user-agent"}:
                 if i + 1 < len(clean_args):
                     global_flags.append(arg)
                     global_flags.append(clean_args[i+1])
@@ -187,6 +192,11 @@ def _run_agent_browser(args: List[str], timeout: int = 30) -> tuple[str, str, in
     # Inject stealth environment arguments for Chrome
     sub_env = os.environ.copy()
     sub_env["AGENT_BROWSER_ARGS"] = "--disable-blink-features=AutomationControlled,--disable-features=IsolateOrigins,site-per-process"
+    sub_env["AGENT_BROWSER_STEALTH"] = "true"
+    if selected_proxy:
+        sub_env["AGENT_BROWSER_PROXY"] = selected_proxy
+    if selected_ua:
+        sub_env["AGENT_BROWSER_USER_AGENT"] = selected_ua
 
     for command_string in ([pwsh_cmd.replace("npx -y", "npx --no-install"), pwsh_cmd] if can_use_offline else [pwsh_cmd]):
         try:
@@ -245,23 +255,64 @@ def _patch_rektcaptcha_defaults(unpack_dir: str, stem: str, log_callback=print) 
         log_callback(f"[rektCaptcha] Warning patching background.js defaults: {pe}")
 
 
-def _capture_accessibility_tree(target_url: str, log_callback: Callable) -> Optional[str]:
+def _capture_accessibility_tree(
+    target_url: str,
+    log_callback: Callable,
+    proxy_enabled: bool = False,
+    proxies_list: Optional[List[str]] = None,
+    use_custom_user_agents: bool = False,
+    custom_user_agents_file: str = "",
+    fields_sequence: Optional[List[dict]] = None,
+) -> Optional[str]:
     """
     Capture the browser's full interactive accessibility tree using agent-browser.
     Returns the snapshot text, or None if it fails.
     """
     import json
     import os
+    import random
     from engine.core.app_config import get_config
 
     cfg = get_config()
 
+    # 1. Resolve residential proxy
+    selected_proxy = None
+    if proxy_enabled and proxies_list:
+        from network_stealth import apply_network_stealth
+        valid_proxies = [
+            p for p in proxies_list
+            if p and isinstance(p, str) and p.strip() and ':' in p
+        ]
+        if valid_proxies:
+            log_callback("[Bridge] Resolving residential proxy via network_stealth...")
+            try:
+                resolved = apply_network_stealth(None, valid_proxies)
+                if resolved:
+                    selected_proxy = resolved
+                    if not selected_proxy.startswith(('http://', 'https://', 'socks5://')):
+                        selected_proxy = "http://" + selected_proxy
+                    log_callback(f"[Bridge] Using resolved proxy: {selected_proxy}")
+            except Exception as pe:
+                log_callback(f"[Bridge] Proxy resolution error: {pe}")
+                
+    # 2. Resolve custom user agent
+    selected_ua = None
+    if use_custom_user_agents and custom_user_agents_file:
+        try:
+            with open(custom_user_agents_file, "r", encoding='utf-8') as f:
+                uas = [line.strip() for line in f if line.strip()]
+                if uas:
+                    selected_ua = random.choice(uas)
+                    log_callback(f"[Bridge] Selected custom User Agent: {selected_ua}")
+        except Exception as ue:
+            log_callback(f"[Bridge] User Agent load error: {ue}")
+
     log_callback("[Bridge] Cleaning up background browser daemons...")
-    _run_agent_browser(["--session", "discovery_session", "close"])
-    _run_agent_browser(["close", "--all"])
+    _run_agent_browser(["--session", "discovery_session", "close"], selected_proxy=selected_proxy, selected_ua=selected_ua)
+    _run_agent_browser(["close", "--all"], selected_proxy=selected_proxy, selected_ua=selected_ua)
 
     log_callback("[Bridge] Pre-warming local browser binaries...")
-    stdout, stderr, code = _run_agent_browser(["install"])
+    stdout, stderr, code = _run_agent_browser(["install"], selected_proxy=selected_proxy, selected_ua=selected_ua)
     if code != 0:
         log_callback(f"[Bridge] Warning: binary pre-warm failed: {stderr or stdout}")
 
@@ -270,6 +321,11 @@ def _capture_accessibility_tree(target_url: str, log_callback: Callable) -> Opti
         global_opts.append("--headless")
     else:
         global_opts.append("--headed")
+
+    if selected_proxy:
+        global_opts.extend(["--proxy", selected_proxy])
+    if selected_ua:
+        global_opts.extend(["--user-agent", selected_ua])
 
     base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     unpacked_root = os.path.join(base_dir, "_ext_unpacked")
@@ -305,18 +361,53 @@ def _capture_accessibility_tree(target_url: str, log_callback: Callable) -> Opti
         open_commands.append(f"eval {js_single_line}")
         open_commands.append("wait 800")
         
+    # Map workflow rules configured for 'before_open_url' or 'page_dom_ready' (or sequential rules)
+    workflow_cmds = []
+    if fields_sequence:
+        for field in fields_sequence:
+            if field.get("type") == "workflow_rule":
+                timing = field.get("timing", {})
+                has_any_trigger = any(t.get("enabled", False) for t in timing.values())
+                is_enabled_for_hooks = timing.get("before_open_url", {}).get("enabled") or timing.get("page_dom_ready", {}).get("enabled")
+                if is_enabled_for_hooks or not has_any_trigger:
+                    actions = field.get("actions", {})
+                    
+                    # 1. basic_click
+                    click_act = actions.get("basic_click", {})
+                    if click_act.get("enabled") and click_act.get("selector"):
+                        sel = click_act["selector"].replace('"', "'")
+                        workflow_cmds.append(f"find first \"{sel}\" click")
+                        workflow_cmds.append("wait 1000")
+                        
+                    # 2. basic_type
+                    type_act = actions.get("basic_type", {})
+                    if type_act.get("enabled") and type_act.get("selector"):
+                        sel = type_act["selector"].replace('"', "'")
+                        val = type_act.get("value", "")
+                        resolved_val = val.replace("{email}", "test_user@example.com").replace("{password}", "TestPassword123!")
+                        workflow_cmds.append(f"find first \"{sel}\" fill \"{resolved_val}\"")
+                        workflow_cmds.append("wait 500")
+                        
+                    # 3. basic_wait
+                    wait_act = actions.get("basic_wait", {})
+                    if wait_act.get("enabled"):
+                        ms = wait_act.get("ms", 500)
+                        workflow_cmds.append(f"wait {ms}")
+
     open_commands.append(f"open {target_url}")
     open_commands.append("wait 3000")
+    if workflow_cmds:
+        open_commands.extend(workflow_cmds)
 
     open_args = global_opts + open_commands
-    stdout, stderr, code = _run_agent_browser(open_args, timeout=60)
+    stdout, stderr, code = _run_agent_browser(open_args, timeout=60, selected_proxy=selected_proxy, selected_ua=selected_ua)
     if code != 0:
         log_callback(f"[Bridge] Warning: failed to open page: {stderr or stdout}")
 
     log_callback("[Bridge] Taking accessibility tree snapshot...")
 
     snap_args = global_opts + ["--json", "snapshot -i"]
-    stdout_snap, stderr_snap, code_snap = _run_agent_browser(snap_args, timeout=30)
+    stdout_snap, stderr_snap, code_snap = _run_agent_browser(snap_args, timeout=30, selected_proxy=selected_proxy, selected_ua=selected_ua)
     if code_snap == 0 and stdout_snap.strip():
         try:
             snap_data = json.loads(stdout_snap.strip())
@@ -598,6 +689,11 @@ def run_and_validate(
     claude_proxy_url: str = "",
     claude_proxy_model: str = "",
     claude_proxy_enabled: bool = False,
+    proxy_enabled: bool = False,
+    proxies_list: Optional[List[str]] = None,
+    use_custom_user_agents: bool = False,
+    custom_user_agents_file: str = "",
+    fields_sequence: Optional[List[dict]] = None,
 ) -> DiscoveryResult:
     """
     Run the full auto-discovery pipeline and validate the output.
@@ -649,7 +745,15 @@ def run_and_validate(
     accessibility_tree = None
     try:
         _safe_log("[Bridge] Attempting Rust Agent-Browser Mode...")
-        accessibility_tree = _capture_accessibility_tree(target_url, _safe_log)
+        accessibility_tree = _capture_accessibility_tree(
+            target_url,
+            _safe_log,
+            proxy_enabled=proxy_enabled,
+            proxies_list=proxies_list,
+            use_custom_user_agents=use_custom_user_agents,
+            custom_user_agents_file=custom_user_agents_file,
+            fields_sequence=fields_sequence,
+        )
     except Exception as e:
         _safe_log(f"[Bridge] Rust Agent-Browser Mode failed: {e}")
 
@@ -745,6 +849,11 @@ def run_and_validate_cached(
     claude_proxy_url: str = "",
     claude_proxy_model: str = "",
     claude_proxy_enabled: bool = False,
+    proxy_enabled: bool = False,
+    proxies_list: Optional[List[str]] = None,
+    use_custom_user_agents: bool = False,
+    custom_user_agents_file: str = "",
+    fields_sequence: Optional[List[dict]] = None,
 ) -> DiscoveryResult:
     """
     Wrapper around ``run_and_validate`` with optional SQLite caching.
@@ -776,6 +885,11 @@ def run_and_validate_cached(
         claude_proxy_url=claude_proxy_url,
         claude_proxy_model=claude_proxy_model,
         claude_proxy_enabled=claude_proxy_enabled,
+        proxy_enabled=proxy_enabled,
+        proxies_list=proxies_list,
+        use_custom_user_agents=use_custom_user_agents,
+        custom_user_agents_file=custom_user_agents_file,
+        fields_sequence=fields_sequence,
     )
 
     # Save to cache
