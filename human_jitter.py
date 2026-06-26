@@ -290,8 +290,9 @@ class HumanJitter:
         else:
             fgn = np.zeros(1)
 
-        # Headless mode fallback typing
-        if is_headless and element:
+        # We type character by character into the element using selenium send_keys.
+        # This gives us beautiful human-like delays while remaining 100% immune to address bar OS focus hijacking!
+        if element:
             for i, op in enumerate(operations):
                 op_type = op["op"]
                 # 50% to 250% base WPM delay scaling + fBm noise
@@ -305,17 +306,30 @@ class HumanJitter:
                     # Inject 200–500ms cognitive pauses on a randomized percentage of the characters
                     if random.random() < 0.15: # 15% chance
                         time.sleep(random.uniform(0.20, 0.50))
-                    element.send_keys(char)
+                    # _run_sync is used to support both selenium-driverless (coroutines) and undetected-chromedriver (blocking)
+                    try:
+                        _rs(element.send_keys(char))
+                    except Exception:
+                        try:
+                            element.send_keys(char)
+                        except Exception:
+                            pass
                     time.sleep(delay)
                 elif op_type == "backspace":
-                    element.send_keys(Keys.BACKSPACE)
+                    try:
+                        _rs(element.send_keys(Keys.BACKSPACE))
+                    except Exception:
+                        try:
+                            element.send_keys(Keys.BACKSPACE)
+                        except Exception:
+                            pass
                     time.sleep(delay)
                 elif op_type == "wait":
                     time.sleep(op["duration"])
-            logger.info(f"[Jitter] Completed headless typing session (WPM: {wpm})")
+            logger.info(f"[Jitter] Completed targeted typing session (WPM: {wpm})")
             return
 
-        # Native headed mode: type with press/release overlap and asynchronous timing profiles
+        # Native headed fallback (if element is None)
         import pyautogui
         events = []
         current_time = 0.0

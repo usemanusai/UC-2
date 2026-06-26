@@ -7054,14 +7054,14 @@ def check_account(
                         return
                 else:
                     try:
-                        password_field.clear()
+                        _run_sync(password_field.clear())
                     except Exception as e:
                         import logging
                         logging.debug(f"Failed to clear password field (may be read-only): {e}")
                     if stealth_settings and stealth_settings.get("jitter") and 'HumanJitter' in globals():
                         HumanJitter.human_typing(password, password_field)
                     else:
-                        password_field.send_keys(password)
+                        _run_sync(password_field.send_keys(password))
                     
             elif field_id == "css_selector_next_button_password":
                 next_pwd_sel = capture_settings["css_selectors"].get("next_password")
@@ -7151,10 +7151,10 @@ def check_account(
                     field_el = _safe_find_element(browser, By.CSS_SELECTOR, sel, timeout=15)
                     if field_el:
                         try:
-                            field_el.clear()
+                            _run_sync(field_el.clear())
                         except Exception:
                             pass
-                        field_el.send_keys(resolved_val)
+                        _run_sync(field_el.send_keys(resolved_val))
                         
             elif field_type == "custom_click":
                 sel = field.get("selector", "")
@@ -7163,9 +7163,12 @@ def check_account(
                     btn_el = _safe_find_element(browser, By.CSS_SELECTOR, sel, timeout=15)
                     if btn_el:
                         try:
-                            btn_el.click()
+                            _run_sync(btn_el.click())
                         except Exception:
-                            browser.execute_script("arguments[0].click();", btn_el)
+                            try:
+                                browser.execute_script("arguments[0].click();", btn_el)
+                            except Exception:
+                                pass
                             
             elif field_type == "custom_sleep":
                 try:
