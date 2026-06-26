@@ -134,23 +134,17 @@ class LockFreeStateDB:
         self._initialize_db()
 
     def _initialize_db(self) -> None:
-        """Initializes database tables and enables WAL mode."""
+        """Enables WAL mode on the database for lock-free reads and concurrent writes.
+        
+        NOTE: This method intentionally does NOT create any application tables.
+        Table creation is the responsibility of the caller (e.g. SessionIsolationManager,
+        BrowserReinstaller) so that each caller can use its own schema without conflict.
+        """
         conn = sqlite3.connect(self.db_path)
         try:
             # Enable Write-Ahead Logging (WAL) for lock-free reads and concurrent writes
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("PRAGMA synchronous=NORMAL;")
-            
-            # Setup clock & state synchronization tables
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS state_registry (
-                    key TEXT PRIMARY KEY,
-                    value TEXT,
-                    clock_json TEXT,
-                    last_node TEXT,
-                    updated_at REAL
-                );
-            """)
             conn.commit()
         finally:
             conn.close()

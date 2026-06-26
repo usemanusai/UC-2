@@ -496,6 +496,15 @@ var_enable_mouse_clicks = tk.BooleanVar()
 var_incognito_mode = tk.BooleanVar(value=True)
 var_invalid_account_enabled = tk.BooleanVar(value=True)
 var_captcha_wrong_enabled = tk.BooleanVar()
+
+# ── Per-category heuristic scan toggles ────────────────────────────────────────
+# Each controls whether the fast heuristic scanner runs for that error category.
+# Disable a specific one (e.g. captcha) if the site has no such feature or if
+# false positives occur. All default ON to preserve existing behaviour.
+var_heuristic_invalid_enabled = tk.BooleanVar(value=True)   # Heuristic scan: Invalid Credentials
+var_heuristic_captcha_enabled = tk.BooleanVar(value=True)   # Heuristic scan: CAPTCHA Error
+var_heuristic_valid_enabled   = tk.BooleanVar(value=True)   # Heuristic scan: Valid Account
+# ─────────────────────────────────────────────────────────────────────────────
 var_use_database = tk.BooleanVar(value=True)  # New variable for database toggle
 var_use_same_session = tk.BooleanVar(value=False)  # New variable for session persistence
 var_capture_screenshot = tk.BooleanVar(value=True)  # New variable for screenshot capture toggle
@@ -4060,32 +4069,64 @@ def _ensure_browser_session(browser, website_link, max_nav_retries=3):
     return False
 
 
+def _run_sync(val):
+    """
+    Coroutine-safe bridge for selenium-driverless WebElement methods.
+
+    selenium-driverless returns coroutines from element methods (.clear, .click,
+    .send_keys, .parent, switch_to.default_content, etc.) when called from
+    synchronous code.  Without this bridge the coroutine is silently discarded
+    ('coroutine was never awaited'), meaning the interaction never happens.
+
+    Usage:
+        _run_sync(element.clear())
+        _run_sync(element.click())
+        _run_sync(browser.switch_to.default_content())
+    """
+    import inspect
+    import asyncio
+    if not inspect.isawaitable(val):
+        return val
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_running():
+            # Already inside an event loop (e.g. Jupyter / nested asyncio).
+            # Schedule via run_until_complete would deadlock — use a new thread.
+            import concurrent.futures
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+                future = ex.submit(asyncio.run, val)
+                return future.result(timeout=30)
+        return loop.run_until_complete(val)
+    except RuntimeError:
+        return asyncio.run(val)
+
+
 def _find_element_in_frames(browser, by, selector):
     """Recursively search for an element inside all subframes (iframe/frame) in the active document."""
     try:
-        el = browser.find_element(by, selector)
+        el = _run_sync(browser.find_element(by, selector))
         if el:
             return el
     except NoSuchElementException:
         pass
         
     try:
-        iframes = browser.find_elements(By.TAG_NAME, "iframe")
-        frames = browser.find_elements(By.TAG_NAME, "frame")
+        iframes = _run_sync(browser.find_elements(By.TAG_NAME, "iframe")) or []
+        frames = _run_sync(browser.find_elements(By.TAG_NAME, "frame")) or []
         subframes = iframes + frames
     except Exception:
         subframes = []
         
     for frame in subframes:
         try:
-            browser.switch_to.frame(frame)
+            _run_sync(browser.switch_to.frame(frame))
             el = _find_element_in_frames(browser, by, selector)
             if el:
                 return el
-            browser.switch_to.parent_frame()
+            _run_sync(browser.switch_to.parent_frame())
         except Exception:
             try:
-                browser.switch_to.parent_frame()
+                _run_sync(browser.switch_to.parent_frame())
             except Exception:
                 pass
     return None
@@ -4127,7 +4168,7 @@ def verify_element_render_time(browser, element, description="element") -> tuple
     try:
         if not element:
             return False, 1.0
-        if not element.is_displayed():
+        if not _run_sync(element.is_displayed()):
             return False, 1.0
             
         size = element.size
@@ -4193,7 +4234,7 @@ def _safe_find_element(browser, by, selector, timeout=30, description="element")
     start_time = time.time()
     while True:
         try:
-            browser.switch_to.default_content()
+            _run_sync(browser.switch_to.default_content())
         except Exception:
             pass
             
@@ -4228,7 +4269,7 @@ def _safe_find_element(browser, by, selector, timeout=30, description="element")
         candidates = []
         for tag in candidate_tags:
             try:
-                found = browser.find_elements(By.TAG_NAME, tag)
+                found = _run_sync(browser.find_elements(By.TAG_NAME, tag)) or []
                 candidates.extend(found)
             except Exception:
                 pass
@@ -4241,9 +4282,9 @@ def _safe_find_element(browser, by, selector, timeout=30, description="element")
         
         for cand in candidates:
             try:
-                if not cand.is_displayed():
+                if not _run_sync(cand.is_displayed()):
                     continue
-                outer_html = cand.get_attribute("outerHTML")
+                outer_html = _run_sync(cand.get_attribute("outerHTML"))
                 if not outer_html:
                     continue
                 cand_node = html_to_dom_node(outer_html)
@@ -6216,7 +6257,7 @@ def _fast_heuristic_find_element(browser, field_type):
         try:
             # Reset to top-level document before each search attempt
             try:
-                browser.switch_to.default_content()
+                _run_sync(browser.switch_to.default_content())
             except Exception:
                 pass
 
@@ -6260,7 +6301,7 @@ def _fast_heuristic_find_element(browser, field_type):
 
     # Reset to default content if we exhausted all selectors
     try:
-        browser.switch_to.default_content()
+        _run_sync(browser.switch_to.default_content())
     except Exception:
         pass
 
@@ -6699,6 +6740,37 @@ def check_account(
                 })
                 
                 print_action(f"Opening website: {website_link}")
+
+                # ── WAIT FOR REKTCAPTCHA TO BE CONFIGURED BEFORE NAVIGATING ──
+                # Join the extension configurator thread so Auto-Open=ON /
+                # Auto-Solve=ON are written into chrome.storage BEFORE the page loads.
+                _ext_thread = getattr(browser, "_ext_cfg_thread", None)
+                if _ext_thread is not None and _ext_thread.is_alive():
+                    print_action(
+                        f"{Fore.CYAN}[ExtConfig] Waiting for rektCaptcha configurator to finish "
+                        f"before navigating to target URL...{Style.RESET_ALL}"
+                    )
+                    _ext_thread.join(timeout=35)
+                    if _ext_thread.is_alive():
+                        print_action(
+                            f"{Fore.YELLOW}[ExtConfig] WARNING: configurator did not finish within 35s — "
+                            f"proceeding anyway (rektCaptcha may use default OFF settings).{Style.RESET_ALL}"
+                        )
+                    else:
+                        # Check the actual result, not just that the thread ended
+                        _cfg_ok = getattr(_ext_thread, "_result", {}).get("ok", False)
+                        if _cfg_ok:
+                            print_action(
+                                f"{Fore.GREEN}[ExtConfig] ✓ rektCaptcha configured (Auto-Open=ON, Auto-Solve=ON). "
+                                f"Navigating to target URL now.{Style.RESET_ALL}"
+                            )
+                        else:
+                            print_action(
+                                f"{Fore.YELLOW}[ExtConfig] ✗ rektCaptcha configuration FAILED "
+                                f"(extension target not found or CDP inject error). "
+                                f"rektCaptcha will use DEFAULT settings (Auto-Open=OFF, Auto-Solve=OFF).{Style.RESET_ALL}"
+                            )
+
                 if not _ensure_browser_session(browser, website_link):
                     print_action(f"{Fore.RED}[Account] Aborting check for {email}: browser session could not be established.{Style.RESET_ALL}")
                     return
@@ -6798,41 +6870,61 @@ def check_account(
                         print_action(f"{Fore.RED}[Account] AI self-discovery failed to fill email field. Aborting.{Style.RESET_ALL}")
                         return
                 else:
+                    # ── Dismiss address-bar focus FIRST ─────────────────────
+                    # On a freshly-opened blank tab (start_url=None) or after
+                    # navigating via browser.get(), Chrome may leave the address
+                    # bar focused at the OS level. send_keys() goes there instead
+                    # of the form field unless we explicitly click the field.
                     try:
-                        email_field.clear()
+                        browser.execute_script("document.body.click();")
+                    except Exception:
+                        pass
+                    # ── Click the field to give it DOM + OS focus ────────────
+                    try:
+                        _run_sync(email_field.click())
+                    except Exception:
+                        try:
+                            browser.execute_script("arguments[0].focus(); arguments[0].click();", email_field)
+                        except Exception:
+                            pass
+                    try:
+                        _run_sync(email_field.clear())
                     except Exception as e:
                         import logging
                         logging.debug(f"Failed to clear email field: {e}")
                     if stealth_settings and stealth_settings.get("jitter") and 'HumanJitter' in globals():
                         HumanJitter.human_typing(email, email_field)
                     else:
-                        email_field.send_keys(email)
+                        _run_sync(email_field.send_keys(email))
                     
             elif field_id == "css_selector_next_button":
                 next_sel = capture_settings["css_selectors"].get("next")
-                print_action("Locating and clicking Next button...")
-                next_button = _safe_find_element(browser, By.CSS_SELECTOR, next_sel, timeout=5, description="next button") if next_sel else None
-                # ── Tier 2: Fast heuristic fallback (<2s) ──
-                if next_button is None:
-                    print_action(f"{Fore.CYAN}[Account] Standard Next locator failed. Trying fast heuristic...{Style.RESET_ALL}")
-                    next_button = _fast_heuristic_find_element(browser, "next")
-                if next_button is not None:
-                    try:
-                        next_button.click()
-                        countdown_sleep(delay)
-                    except TimeoutException:
-                        print_action(f"{Fore.YELLOW}Next button not found within the given time. Skipping.{Style.RESET_ALL}")
-                    except NoSuchElementException:
-                        pass
-                    except ElementClickInterceptedException:
-                        browser.execute_script("arguments[0].click();", next_button)
-                    except Exception as e:
-                        print_action(f"{Fore.YELLOW}Next button click failed: {e}. Trying AI fallback...{Style.RESET_ALL}")
-                        _ai_self_discover_and_interact(browser, "next")
+                # ── Next button is OPTIONAL: if not configured and not found, skip silently ──
+                if not next_sel:
+                    # Not configured in GUI — this site has no intermediate Next step
+                    pass
                 else:
-                    # ── Tier 3: AI agent fallback ──
-                    print_action(f"{Fore.YELLOW}[Account] Heuristic also failed for Next. Triggering AI fallback...{Style.RESET_ALL}")
-                    _ai_self_discover_and_interact(browser, "next")
+                    print_action("Locating and clicking Next button...")
+                    next_button = _safe_find_element(browser, By.CSS_SELECTOR, next_sel, timeout=5, description="next button")
+                    # ── Tier 2: Fast heuristic fallback (<2s) ──
+                    if next_button is None:
+                        print_action(f"{Fore.CYAN}[Account] Standard Next locator failed. Trying fast heuristic...{Style.RESET_ALL}")
+                        next_button = _fast_heuristic_find_element(browser, "next")
+                    if next_button is not None:
+                        try:
+                            _run_sync(next_button.click())
+                            countdown_sleep(delay)
+                        except TimeoutException:
+                            print_action(f"{Fore.YELLOW}Next button not found within time. Skipping.{Style.RESET_ALL}")
+                        except NoSuchElementException:
+                            pass
+                        except ElementClickInterceptedException:
+                            browser.execute_script("arguments[0].click();", next_button)
+                        except Exception as e:
+                            print_action(f"{Fore.YELLOW}Next button click failed: {e}. Skipping step.{Style.RESET_ALL}")
+                    else:
+                        # Selector was configured but element not found on page — skip, do not AI-fallback
+                        print_action(f"{Fore.YELLOW}[Account] Next button not found on page. Skipping (site may use single-page login).{Style.RESET_ALL}")
                         
             elif field_id == "sleep_password":
                 dur = float(sleep_durations.get("sleep_password", 25))
@@ -6973,25 +7065,28 @@ def check_account(
                     
             elif field_id == "css_selector_next_button_password":
                 next_pwd_sel = capture_settings["css_selectors"].get("next_password")
-                print_action("Locating and clicking Second Next button (after Password)...")
-                next_pwd_button = _safe_find_element(browser, By.CSS_SELECTOR, next_pwd_sel, timeout=5, description="second next button") if next_pwd_sel else None
-                # ── Tier 2: Fast heuristic fallback (<2s) ──
-                if next_pwd_button is None:
-                    print_action(f"{Fore.CYAN}[Account] Standard Second Next locator failed. Trying fast heuristic...{Style.RESET_ALL}")
-                    next_pwd_button = _fast_heuristic_find_element(browser, "next")
-                if next_pwd_button is not None:
-                    try:
-                        browser.execute_script("arguments[0].scrollIntoView(true);", next_pwd_button)
-                        next_pwd_button.click()
-                    except ElementClickInterceptedException:
-                        browser.execute_script("arguments[0].click();", next_pwd_button)
-                    except Exception as e:
-                        print_action(f"{Fore.YELLOW}Second Next button click failed: {e}. Trying AI fallback...{Style.RESET_ALL}")
-                        _ai_self_discover_and_interact(browser, "next")
+                # ── Second Next button is OPTIONAL: if not configured and not found, skip silently ──
+                if not next_pwd_sel:
+                    # Not configured — this site submits directly after password (no 2nd Next step)
+                    pass
                 else:
-                    # ── Tier 3: AI agent fallback ──
-                    print_action(f"{Fore.YELLOW}[Account] Heuristic also failed for Second Next. Triggering AI fallback...{Style.RESET_ALL}")
-                    _ai_self_discover_and_interact(browser, "next")
+                    print_action("Locating and clicking Second Next button (after Password)...")
+                    next_pwd_button = _safe_find_element(browser, By.CSS_SELECTOR, next_pwd_sel, timeout=5, description="second next button")
+                    # ── Tier 2: Fast heuristic fallback (<2s) ──
+                    if next_pwd_button is None:
+                        print_action(f"{Fore.CYAN}[Account] Standard Second Next locator failed. Trying fast heuristic...{Style.RESET_ALL}")
+                        next_pwd_button = _fast_heuristic_find_element(browser, "next")
+                    if next_pwd_button is not None:
+                        try:
+                            browser.execute_script("arguments[0].scrollIntoView(true);", next_pwd_button)
+                            _run_sync(next_pwd_button.click())
+                        except ElementClickInterceptedException:
+                            browser.execute_script("arguments[0].click();", next_pwd_button)
+                        except Exception as e:
+                            print_action(f"{Fore.YELLOW}Second Next button click failed: {e}. Skipping step.{Style.RESET_ALL}")
+                    else:
+                        # Selector was configured but element not found on page — skip gracefully
+                        print_action(f"{Fore.YELLOW}[Account] Second Next button not found on page. Skipping (site may use direct submit).{Style.RESET_ALL}")
                     
                 delay = 15 / (float(capture_settings.get("speed_percentage", 500)) + 1)
                 countdown_sleep(delay)
@@ -7083,17 +7178,29 @@ def check_account(
         time.sleep(2)
         
         # ── Fast heuristic error detection (Tier 2) ── scans for errors in <2s
-        # Try heuristic first, only fall back to slow AI if no error was detected AND discovery is needed
-        invalid_detected = _fast_heuristic_detect_error(
-            browser, "invalid_credentials",
-            invalid_account_settings=invalid_account_settings,
-            captcha_wrong_settings=captcha_wrong_settings
-        )
-        captcha_detected = _fast_heuristic_detect_error(
-            browser, "captcha_error",
-            invalid_account_settings=invalid_account_settings,
-            captcha_wrong_settings=captcha_wrong_settings
-        )
+        # Each category can be independently toggled via heuristic_scan_enabled.
+        # When disabled, the scan is skipped (result=False) — prevents false positives
+        # on sites that have no CAPTCHA or no standard error containers.
+        if invalid_account_settings.get("heuristic_scan_enabled", True):
+            invalid_detected = _fast_heuristic_detect_error(
+                browser, "invalid_credentials",
+                invalid_account_settings=invalid_account_settings,
+                captcha_wrong_settings=captcha_wrong_settings
+            )
+        else:
+            invalid_detected = False
+            print_action(f"{Fore.YELLOW}[Heuristic] Invalid-credentials scan DISABLED by toggle — skipping.{Style.RESET_ALL}")
+
+        if captcha_wrong_settings.get("heuristic_scan_enabled", True):
+            captcha_detected = _fast_heuristic_detect_error(
+                browser, "captcha_error",
+                invalid_account_settings=invalid_account_settings,
+                captcha_wrong_settings=captcha_wrong_settings
+            )
+        else:
+            captcha_detected = False
+            print_action(f"{Fore.YELLOW}[Heuristic] CAPTCHA-error scan DISABLED by toggle — skipping.{Style.RESET_ALL}")
+
         # Only trigger slow AI if neither error was found AND error detection is enabled
         if not invalid_detected and not captcha_detected:
             if invalid_account_settings["enable"] or captcha_wrong_settings["enable"]:
@@ -7583,7 +7690,10 @@ def check_accounts_logic(
                         disable_extensions_option=disable_extensions_option,
                         headless=headless,
                         chromedriver_args=account_chromedriver_args,
-                        start_url=website_link,
+                        start_url=None,  # MUST be None: Chrome opens on about:blank so the
+                                         # extension configurator can set Auto-Open/Auto-Solve
+                                         # BEFORE the target page loads. Navigation is handled
+                                         # by _ensure_browser_session after the ext is ready.
                         driver_mode=var_driver_mode.get(),
                     )
 
@@ -7593,10 +7703,8 @@ def check_accounts_logic(
                         )
                         return
 
-                    _sweeper_stop = _start_cdp_tab_sweeper(browser, website_link, interval=0.3)
                     if load_extensions and var_developer_mode.get():
                         try:
-                            _current_url_before = browser.current_url
                             browser.get("chrome://extensions/")
                             import time as _t
                             _t.sleep(1.5)
@@ -7612,13 +7720,17 @@ def check_accounts_logic(
                                 })();
                             """)
                             _t.sleep(0.8)
-                            browser.get(_current_url_before if _current_url_before != 'data:,' else website_link)
+                            # Always navigate to website_link — never back to about:blank
+                            # (_current_url_before was about:blank since start_url=None at launch)
+                            browser.get(website_link)
                             _t.sleep(1.0)
                             _prune_extra_tabs(browser, website_link)
                             print_action(f"{Fore.GREEN}[Extensions] Developer Mode enabled in browser.{Style.RESET_ALL}")
                             _prune_extra_tabs(browser, website_link)
                         except Exception as _dme:
                             print_action(f"{Fore.YELLOW}[Extensions] Developer Mode toggle skipped: {_dme}{Style.RESET_ALL}")
+
+                    _sweeper_stop = _start_cdp_tab_sweeper(browser, website_link, interval=0.3)
 
                     _cookie_file_to_inject = None
                     if var_log_ingestion_enabled.get():
@@ -8067,6 +8179,7 @@ def gui_check_accounts():
     # Handle Invalid Account Implementation
     invalid_account_settings = {
         "enable": var_invalid_account_enabled.get(),
+        "heuristic_scan_enabled": var_heuristic_invalid_enabled.get(),
         "redirect_detection": get_entry_value(entry_invalid_redirect),
         "error_alert_css_selector": get_entry_value(entry_invalid_error_selector),
         "inner_html": get_entry_value(entry_invalid_inner_html),
@@ -8096,6 +8209,7 @@ def gui_check_accounts():
     # Handle CAPTCHA Input Wrong Implementation
     captcha_wrong_settings = {
         "enable": var_captcha_wrong_enabled.get(),
+        "heuristic_scan_enabled": var_heuristic_captcha_enabled.get(),
         "redirect_detection": get_entry_value(entry_captcha_redirect),
         "error_alert_css_selector": get_entry_value(entry_captcha_error_selector),
         "inner_html": get_entry_value(entry_captcha_inner_html),
@@ -8683,6 +8797,9 @@ def reset_to_default():
     var_incognito_mode.set(False)  # Reset incognito mode toggle
     var_invalid_account_enabled.set(False)  # Reset Invalid Account toggle
     var_captcha_wrong_enabled.set(False)  # Reset CAPTCHA Wrong toggle
+    var_heuristic_invalid_enabled.set(True)   # Reset heuristic scan: invalid (default ON)
+    var_heuristic_captcha_enabled.set(True)   # Reset heuristic scan: captcha (default ON)
+    var_heuristic_valid_enabled.set(True)     # Reset heuristic scan: valid (default ON)
     var_use_database.set(True)  # Reset database toggle to default ON
     var_capture_screenshot.set(True)  # Reset screenshot capture to default ON
 
@@ -9094,6 +9211,9 @@ def save_settings():
     settings['var_tab_nav_esc_first']  = var_tab_nav_esc_first.get()
     settings['var_invalid_account_enabled'] = var_invalid_account_enabled.get()
     settings['var_captcha_wrong_enabled'] = var_captcha_wrong_enabled.get()
+    settings['var_heuristic_invalid_enabled'] = var_heuristic_invalid_enabled.get()
+    settings['var_heuristic_captcha_enabled'] = var_heuristic_captcha_enabled.get()
+    settings['var_heuristic_valid_enabled']   = var_heuristic_valid_enabled.get()
     settings['var_use_database'] = var_use_database.get()
     settings['var_capture_screenshot'] = var_capture_screenshot.get()
     settings['var_use_same_session'] = var_use_same_session.get()
@@ -9308,6 +9428,9 @@ def load_settings():
         var_tab_nav_esc_first.set(settings.get('var_tab_nav_esc_first', True))
         var_invalid_account_enabled.set(settings.get('var_invalid_account_enabled', False))
         var_captcha_wrong_enabled.set(settings.get('var_captcha_wrong_enabled', False))
+        var_heuristic_invalid_enabled.set(settings.get('var_heuristic_invalid_enabled', True))
+        var_heuristic_captcha_enabled.set(settings.get('var_heuristic_captcha_enabled', True))
+        var_heuristic_valid_enabled.set(settings.get('var_heuristic_valid_enabled', True))
         var_use_database.set(settings.get('var_use_database', True))
         var_capture_screenshot.set(settings.get('var_capture_screenshot', True))
         var_use_same_session.set(settings.get('var_use_same_session', False))
@@ -11108,6 +11231,18 @@ CreateToolTip(
     "Enable to implement invalid account validation.",
 )
 
+chk_heuristic_invalid = ttk.Checkbutton(
+    frame_invalid_account,
+    text="⚡ Enable Heuristic Auto-Scan for Invalid Credentials (disable if site has no standard error containers or false positives occur)",
+    variable=var_heuristic_invalid_enabled,
+)
+chk_heuristic_invalid.pack(padx=10, pady=2, anchor="w")
+CreateToolTip(
+    chk_heuristic_invalid,
+    "When ON: the fast heuristic scanner (<2s) automatically scans the page for invalid-credentials error messages.\n"
+    "Turn OFF if this site has no standard error UI, or if you are getting false-positive detections.",
+)
+
 # Invalid Account Settings Layout
 invalid_account_settings_list = [
     ("Redirect Detection URL:", "invalid_redirect"),
@@ -11159,6 +11294,18 @@ chk_captcha_wrong_enabled.pack(padx=10, pady=5, anchor="w")
 CreateToolTip(
     chk_captcha_wrong_enabled,
     "Enable to implement CAPTCHA validation and recheck if captcha is incorrect.",
+)
+
+chk_heuristic_captcha = ttk.Checkbutton(
+    frame_captcha_wrong,
+    text="⚡ Enable Heuristic Auto-Scan for CAPTCHA Errors (disable if site has NO captcha, or if false positives occur)",
+    variable=var_heuristic_captcha_enabled,
+)
+chk_heuristic_captcha.pack(padx=10, pady=2, anchor="w")
+CreateToolTip(
+    chk_heuristic_captcha,
+    "When ON: the fast heuristic scanner (<2s) automatically scans the page for CAPTCHA-error messages.\n"
+    "Turn OFF if the target site has no CAPTCHA at all, or if you are seeing false-positive CAPTCHA detections.",
 )
 
 # CAPTCHA Wrong Settings Layout
@@ -12162,6 +12309,7 @@ _bool_autosave_vars = [
     var_captcha_wrong_enabled, var_use_database, var_capture_screenshot,
     var_use_same_session, var_reinstall, var_jitter, var_isolation, var_hwid_spoof,
     var_developer_mode,
+    var_heuristic_invalid_enabled, var_heuristic_captcha_enabled, var_heuristic_valid_enabled,
     # Log Ingestion per-account cookie feature - MUST be persisted so settings
     # survive app restarts and the feature does not silently disable itself.
     var_log_ingestion_enabled, var_log_ingestion_isolate,

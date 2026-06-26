@@ -9,7 +9,7 @@ import platform
 import sqlite3
 import json
 import time
-from typing import Optional, Dict
+from typing import Optional, Dict, Tuple
 
 # Import Vector Clock and lock-free DB helpers
 from engine.kernel.math_engine.state import LockFreeStateDB, VectorClock
@@ -68,10 +68,28 @@ class BrowserReinstaller:
         db_path = os.path.join(db_dir, "sessions_registry.db")
         state_db = LockFreeStateDB(db_path)
 
+        # Ensure the table exists with the correct schema before any read/write.
+        # LockFreeStateDB no longer auto-creates application tables (it only enables WAL),
+        # so each caller is responsible for its own schema.
+        def _ensure_table(conn: sqlite3.Connection):
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS state_registry (
+                    key TEXT PRIMARY KEY,
+                    port INTEGER,
+                    data_dir TEXT,
+                    clock_json TEXT,
+                    last_node TEXT,
+                    updated_at REAL
+                );
+            """)
+        state_db.run_concurrent_write(_ensure_table)
+
         # 1. Fetch current global HWID clock state
         def check_hwid_tx(conn: sqlite3.Connection) -> Tuple[Optional[str], Optional[str]]:
             cursor = conn.cursor()
-            cursor.execute("SELECT value, clock_json FROM state_registry WHERE key = 'global_hwid'")
+            # Schema: (key, port, data_dir, clock_json, last_node, updated_at)
+            # 'data_dir' stores the encrypted HWID value; there is no 'value' column.
+            cursor.execute("SELECT data_dir, clock_json FROM state_registry WHERE key = 'global_hwid'")
             return cursor.fetchone()
 
         row = state_db.run_concurrent_write(check_hwid_tx)
@@ -173,7 +191,7 @@ class BrowserReinstaller:
                 enc_guid = encrypt_string(new_guid)
                 enc_clock = encrypt_string(json.dumps(local_clock.serialize()))
                 conn.execute("""
-                    INSERT OR REPLACE INTO state_registry (key, value, clock_json, last_node, updated_at)
+                    INSERT OR REPLACE INTO state_registry (key, data_dir, clock_json, last_node, updated_at)
                     VALUES ('global_hwid', ?, ?, ?, ?)
                 """, (enc_guid, enc_clock, node_id, time.time()))
 

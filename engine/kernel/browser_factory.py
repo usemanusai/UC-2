@@ -570,6 +570,35 @@ def _launch_physical_chrome(chrome_path: str, user_data_dir: str, profile_direct
     """
     import socket
     import random
+    import tempfile
+
+    # ── PROFILE ISOLATION GUARD ────────────────────────────────────────────────
+    # If the caller passed the user's REAL Chrome User Data directory, launching
+    # Chrome against it causes a 60-120s initialization hang (sync, password
+    # manager, bookmarks, personal extensions all initializing at once).
+    # Detection: compare against the OS default Chrome profile path.
+    # Fix: redirect to a dedicated, lightweight automation-only temp dir.
+    # This makes Chrome boot in 2-4s instead of timing out at 30s.
+    _default_user_data = os.path.join(
+        os.environ.get("LOCALAPPDATA", ""), "Google", "Chrome", "User Data"
+    )
+    _automation_temp_root = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "..", "temp_sessions", "_uc_isolation"
+    )
+    _automation_temp_root = os.path.normpath(_automation_temp_root)
+    if user_data_dir and os.path.abspath(user_data_dir).lower() == os.path.abspath(_default_user_data).lower():
+        # Redirect: use a stable, persistent automation profile dir (not random tmpdir
+        # so extensions that need first-run setup don't re-run every launch).
+        os.makedirs(_automation_temp_root, exist_ok=True)
+        _print_log(
+            f"[ProfileGuard] Default system Chrome profile detected — redirecting to isolated "
+            f"automation profile: {_automation_temp_root} (prevents 60-120s init hang)."
+        )
+        user_data_dir = _automation_temp_root
+        # Use a fixed profile name inside the isolated dir
+        if not profile_directory or profile_directory == "Default":
+            profile_directory = "AutomationProfile"
+    # ──────────────────────────────────────────────────────────────────────────
 
     # 1. Find a random open port
     port = 0
@@ -620,9 +649,10 @@ def _launch_physical_chrome(chrome_path: str, user_data_dir: str, profile_direct
         else:
             proc = subprocess.Popen(cmd, start_new_session=True)
             
-        # 2. POLL FOR PORT LIVENESS (Max 15s)
+        # 2. POLL FOR PORT LIVENESS (Max 60s — isolated profile boots fast but
+        #    extension loading can add a few extra seconds on first run)
         start_time = time.time()
-        while time.time() - start_time < 15:
+        while time.time() - start_time < 60:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 if s.connect_ex(('127.0.0.1', port)) == 0:
                     _print_log(f"Chrome debugging port {port} is now ALIVE.")
@@ -1129,27 +1159,47 @@ def _launch_chrome_with_timeout(fresh_options, headless, use_subprocess, version
                     # flow is never delayed.
                     try:
                         import sys as _sys
-                        # project root is two levels above engine/kernel/
                         _proj_root = os.path.normpath(
                             os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
                         )
                         if _proj_root not in _sys.path:
                             _sys.path.insert(0, _proj_root)
                         from extension_configurator import configure_extensions_post_launch as _cfg_ext
-                        # Collect the unpacked extension directories from --load-extension= arg
+
+                        # ── SCAN _ext_unpacked/ FOR EXTENSION DIRS ────────────
+                        # Do NOT parse fresh_options.arguments — that arg may not
+                        # be populated at this point for all driver modes.
+                        # _ext_unpacked/ is always populated by load_chrome_extensions()
+                        # before any browser launch, so scanning it is reliable.
                         _ext_dir_list = []
-                        for _arg in (fresh_options.arguments or []):
-                            if _arg.startswith("--load-extension="):
-                                _ext_dir_list = _arg.replace("--load-extension=", "").split(",")
-                                break
+                        _unpack_root_cfg = os.path.normpath(
+                            os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "_ext_unpacked")
+                        )
+                        if os.path.isdir(_unpack_root_cfg):
+                            for _entry in os.listdir(_unpack_root_cfg):
+                                _entry_path = os.path.join(_unpack_root_cfg, _entry)
+                                if os.path.isdir(_entry_path) and os.path.isfile(os.path.join(_entry_path, "manifest.json")):
+                                    _ext_dir_list.append(_entry_path)
+                        # ──────────────────────────────────────────────────────
+
+                        _cfg_result = {"ok": False}  # shared result holder
+                        def _cfg_ext_wrapper(_drv, _dirs, _timeout, _result):
+                            try:
+                                _cfg_ext(_drv, _dirs, timeout=_timeout)
+                                _result["ok"] = True
+                            except Exception:
+                                _result["ok"] = False
+
                         import threading as _t
                         _cfg_thread = _t.Thread(
-                            target=_cfg_ext,
-                            args=(driver, _ext_dir_list),
-                            kwargs={"timeout": 20.0},
+                            target=_cfg_ext_wrapper,
+                            args=(driver, _ext_dir_list, 20.0, _cfg_result),
                             daemon=True,
                         )
                         _cfg_thread.start()
+                        _cfg_thread._result = _cfg_result            # accessible for join check
+                        driver._ext_cfg_thread = _cfg_thread          # joinable before navigation
+                        driver._ext_configured_universal = True  # prevent double-run by universal block
                         _print_log(
                             f"Extension configurator launched on port {port} "
                             f"(ext_dirs={len(_ext_dir_list)}, timeout=20s) "
@@ -1374,7 +1424,7 @@ def create_chrome(
             user_data_dir=user_data_dir,
             profile_directory=profile_directory,
             chrome_path=chrome_path,
-            timeout_seconds=30,
+            timeout_seconds=75,
             start_url=start_url,
         )
 
@@ -1432,6 +1482,54 @@ def create_chrome(
                         _print_log(f"Original quit failed: {eq}", "WARNING")
                     _kill_chrome_processes_for_profile(user_data_dir)
                 driver.quit = wrapped_quit
+
+            # ── UNIVERSAL EXTENSION CONFIGURATOR (covers ALL driver modes) ────
+            if not getattr(driver, "_ext_configured_universal", False):
+                try:
+                    import sys as _sys2
+                    _proj_root2 = os.path.normpath(
+                        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+                    )
+                    if _proj_root2 not in _sys2.path:
+                        _sys2.path.insert(0, _proj_root2)
+                    from extension_configurator import configure_extensions_post_launch as _cfg_ext2
+
+                    # ── SCAN _ext_unpacked/ FOR EXTENSION DIRS ────────────────
+                    _ext_dir_list2 = []
+                    _unpack_root_cfg2 = os.path.normpath(
+                        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "_ext_unpacked")
+                    )
+                    if os.path.isdir(_unpack_root_cfg2):
+                        for _entry2 in os.listdir(_unpack_root_cfg2):
+                            _entry_path2 = os.path.join(_unpack_root_cfg2, _entry2)
+                            if os.path.isdir(_entry_path2) and os.path.isfile(os.path.join(_entry_path2, "manifest.json")):
+                                _ext_dir_list2.append(_entry_path2)
+                    # ──────────────────────────────────────────────────────────
+
+                    _cfg_result2 = {"ok": False}
+                    def _cfg_ext_wrapper2(_drv, _dirs, _timeout, _result):
+                        try:
+                            _cfg_ext2(_drv, _dirs, timeout=_timeout)
+                            _result["ok"] = True
+                        except Exception:
+                            _result["ok"] = False
+
+                    import threading as _t2
+                    _univ_cfg_thread = _t2.Thread(
+                        target=_cfg_ext_wrapper2,
+                        args=(driver, _ext_dir_list2, 30.0, _cfg_result2),
+                        daemon=True,
+                    )
+                    _univ_cfg_thread.start()
+                    driver._ext_cfg_thread = _univ_cfg_thread          # joinable before navigation
+                    driver._ext_configured_universal = True
+                    _print_log(
+                        f"[ExtConfig] Universal configurator launched for driver_mode='{driver_mode}' "
+                        f"(ext_dirs={len(_ext_dir_list2)}, timeout=30s) [rektCaptcha Auto-Open/Auto-Solve]"
+                    )
+                except Exception as _univ_cfg_e:
+                    _print_log(f"[ExtConfig] Universal configurator skipped: {_univ_cfg_e}", "WARNING")
+
             return driver
 
 
@@ -1472,7 +1570,11 @@ def create_chrome(
                 _print_log(f"Cleaning up zombie processes for profile before next attempt...")
                 _kill_chrome_processes_for_profile(user_data_dir)
                 _unlock_profile(user_data_dir, profile_directory)
-            time.sleep(2)
+            # Give the OS time to release the user-data-dir filesystem lock
+            # before Chrome is relaunched — insufficient sleep causes the next
+            # attempt to time out waiting for the debug port even though Chrome
+            # is still releasing the singleton lock file.
+            time.sleep(3)
 
     _print_log(f"CRITICAL: Failed to launch browser after {max_retries} attempts.", "ERROR")
     return None

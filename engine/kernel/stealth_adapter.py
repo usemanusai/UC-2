@@ -250,8 +250,73 @@ class DriverlessChromeWrapper:
         return {}
 
     @property
+    def page_source(self) -> str:
+        try:
+            return self._run(self._driver.page_source)
+        except Exception:
+            return ""
+
+    # ------------------------------------------------------------------
+    # Cookie and cache management (used in validator cleanup)
+    # ------------------------------------------------------------------
+
+    def delete_all_cookies(self) -> None:
+        """Clears all cookies via CDP Network.clearBrowserCookies."""
+        try:
+            self._run(self._driver.execute_cdp_cmd("Network.clearBrowserCookies", {}))
+        except Exception:
+            try:
+                self.execute_script("document.cookie.split(';').forEach(c => { document.cookie = c.trim().split('=')[0] + '=;expires=Thu, 01 Jan 1970 00:00:00 UTC;path=/'; });")
+            except Exception:
+                pass
+
+    def execute_cdp_cmd(self, cmd: str, params: dict) -> dict:
+        """Executes a raw CDP command on the driverless session."""
+        try:
+            return self._run(self._driver.execute_cdp_cmd(cmd, params)) or {}
+        except Exception:
+            return {}
+
+    # ------------------------------------------------------------------
+    # switch_to proxy — wraps async driverless SwitchTo in sync calls
+    # ------------------------------------------------------------------
+
+    @property
     def switch_to(self):
-        return self._driver.switch_to
+        """Returns a synchronous SwitchTo proxy compatible with Selenium API."""
+        return _SwitchToProxy(self._driver.switch_to, self._run)
+
+
+class _SwitchToProxy:
+    """Synchronous proxy for selenium-driverless async SwitchTo object."""
+
+    def __init__(self, async_switch_to, run_fn):
+        self._st = async_switch_to
+        self._run = run_fn
+
+    def default_content(self) -> None:
+        try:
+            self._run(self._st.default_content())
+        except Exception:
+            pass
+
+    def frame(self, frame_reference) -> None:
+        try:
+            self._run(self._st.frame(frame_reference))
+        except Exception:
+            pass
+
+    def window(self, handle: str) -> None:
+        try:
+            self._run(self._st.window(handle))
+        except Exception:
+            pass
+
+    def parent_frame(self) -> None:
+        try:
+            self._run(self._st.parent_frame())
+        except Exception:
+            pass
 
 
 def create_driverless_chrome(

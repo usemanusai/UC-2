@@ -250,11 +250,30 @@ class HumanJitter:
         is_headless = False
         if element:
             try:
-                element.click()
+                # _run_sync: selenium-driverless returns coroutines from element
+                # methods; calling click() without awaiting silently does nothing.
+                import inspect as _insp
+                import asyncio as _aio
+                def _rs(v):
+                    if not _insp.isawaitable(v):
+                        return v
+                    try:
+                        loop = _aio.get_event_loop()
+                        if loop.is_running():
+                            import concurrent.futures as _cf
+                            with _cf.ThreadPoolExecutor(max_workers=1) as ex:
+                                return ex.submit(_aio.run, v).result(timeout=30)
+                        return loop.run_until_complete(v)
+                    except RuntimeError:
+                        return _aio.run(v)
+                _rs(element.click())
             except Exception:
                 pass
             try:
-                driver = element.parent
+                _parent = element.parent
+                if _insp.isawaitable(_parent):
+                    _parent = _rs(_parent)
+                driver = _parent
                 is_headless = driver.capabilities.get('headless', False) or 'headless' in str(driver.capabilities)
             except Exception:
                 pass
