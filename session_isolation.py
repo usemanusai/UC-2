@@ -196,8 +196,6 @@ class SessionIsolationManager:
         profile_dir = os.path.join(data_dir, profile_directory)
         os.makedirs(profile_dir, exist_ok=True)
         prefs_path = os.path.join(profile_dir, "Preferences")
-        if os.path.isfile(prefs_path):
-            return  # Already seeded
 
         ext_settings = {}
         if ext_dirs:
@@ -233,8 +231,20 @@ class SessionIsolationManager:
                             )
 
                     if not real_ext_id:
+                        # Replicate Chromium's GenerateIdForPath for Windows and other systems.
+                        # For Windows: uppercase the path and hash its UTF-16LE bytes.
+                        # For Unix: hash the path UTF-8 bytes.
                         import hashlib as _hlib
-                        real_ext_id = _hlib.md5(ext_path.encode()).hexdigest()[:32]
+                        import platform as _plat
+                        _norm_path = os.path.abspath(ext_path)
+                        if _plat.system() == "Windows":
+                            _norm_path = _norm_path.upper()
+                            _path_bytes = _norm_path.encode("utf-16-le")
+                        else:
+                            _path_bytes = _norm_path.encode("utf-8")
+                        
+                        _sha256 = _hlib.sha256(_path_bytes).hexdigest()[:32]
+                        real_ext_id = "".join(chr(ord('a') + int(c, 16)) for c in _sha256)
 
                     _host_perms = mdata.get("host_permissions", [])
                     _api_perms = mdata.get("permissions", [])
@@ -269,32 +279,42 @@ class SessionIsolationManager:
                         f"[Isolation] Could not read manifest for {ext_path}: {_e}"
                     )
 
-        minimal_prefs = {
-            "browser": {
-                "has_seen_welcome_page": True,
-                "show_home_button": False,
-            },
-            "profile": {
-                "content_settings": {"exceptions": {}},
-                "exit_type": "Normal",
-                "exited_cleanly": True,
-            },
-            "extensions": {
-                "alerts": {"initialized": True},
-                "last_chrome_version": "",
-                "settings": ext_settings,
-                "ui": {
-                    "developer_mode": True,
-                },
-            },
-            "privacy_sandbox": {"m1": {"consent_decision_made": True}},
-        }
+        # Merge preferences non-destructively if the file already exists
+        prefs = {}
+        if os.path.isfile(prefs_path):
+            try:
+                with open(prefs_path, "r", encoding="utf-8") as fh:
+                    prefs = json.load(fh)
+            except Exception:
+                prefs = {}
+
+        prefs.setdefault("browser", {})
+        prefs["browser"]["has_seen_welcome_page"] = True
+        prefs["browser"]["show_home_button"] = False
+
+        prefs.setdefault("profile", {})
+        prefs["profile"]["exit_type"] = "Normal"
+        prefs["profile"]["exited_cleanly"] = True
+
+        prefs.setdefault("extensions", {})
+        prefs["extensions"].setdefault("alerts", {})["initialized"] = True
+        prefs["extensions"].setdefault("last_chrome_version", "")
+        prefs["extensions"].setdefault("settings", {})
+        
+        # Merge our ext_settings
+        for ext_id, ext_conf in ext_settings.items():
+            prefs["extensions"]["settings"][ext_id] = ext_conf
+
+        prefs["extensions"].setdefault("ui", {})
+        prefs["extensions"]["ui"]["developer_mode"] = True
+
+        prefs.setdefault("privacy_sandbox", {}).setdefault("m1", {})["consent_decision_made"] = True
 
         try:
             with open(prefs_path, "w", encoding="utf-8") as fh:
-                json.dump(minimal_prefs, fh, indent=2)
+                json.dump(prefs, fh, indent=2)
             logger.info(
-                f"[Isolation] Seeded Preferences in {profile_dir} with {len(ext_settings)} extensions."
+                f"[Isolation] Seeded/Updated Preferences in {profile_dir} with {len(ext_settings)} extensions."
             )
         except Exception as e:
             logger.warning(f"[Isolation] Could not seed Preferences: {e}")

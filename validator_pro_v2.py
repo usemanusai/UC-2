@@ -3134,6 +3134,13 @@ def _unpack_crx_to_dir(crx_path: str) -> str:
                     print_action(f"{Fore.GREEN}[Extensions] Patched manifest in reused unpacked folder.{Style.RESET_ALL}")
             except Exception as e:
                 print_action(f"{Fore.YELLOW}[Extensions] Warning patching reused manifest: {e}{Style.RESET_ALL}")
+            # Remove forbidden _metadata folder if it exists on reuse
+            _meta_dir = os.path.join(unpack_dir, "_metadata")
+            if os.path.isdir(_meta_dir):
+                try:
+                    _sh.rmtree(_meta_dir, ignore_errors=True)
+                except Exception as mde:
+                    print_action(f"{Fore.YELLOW}[Extensions] Warning deleting _metadata on reuse: {mde}{Style.RESET_ALL}")
             _patch_rektcaptcha_defaults(unpack_dir, stem)
             return unpack_dir
 
@@ -3678,6 +3685,11 @@ def open_undetected_browser_with_options(
     if disable_notifications:
         prefs = {"profile.default_content_setting_values.notifications": 2}
         options.add_experimental_option("prefs", prefs)
+    if load_extensions:
+        options.add_experimental_option("prefs", {
+            "extensions.ui.developer_mode": True
+        })
+        print_action("Pre-configured Developer Mode in Selenium options.")
         print_action("Disabled browser notifications.")
     if disable_infobars:
         options.add_argument("--disable-infobars")
@@ -3704,6 +3716,79 @@ def open_undetected_browser_with_options(
     # The dedup logic above ensures --load-extension= is not duplicated.
     if load_extensions:
         load_chrome_extensions(options)
+
+    # ── PRE-SEED DEVELOPER MODE + TOOLBAR PINS INTO CHROME PREFERENCES ────────
+    # This is the most reliable way to have Developer Mode ON when Chrome opens:
+    # write it directly into the profile Preferences JSON BEFORE the browser
+    # launches.  The post-launch JS toggle is kept as a belt-and-suspenders
+    # fallback, but this pre-seed guarantees the state regardless of JS timing.
+    if load_extensions and user_data_dir:
+        try:
+            import json as _prefs_json, shutil as _prefs_sh, os as _prefs_os
+            _profile_dir_name = profile_name if profile_name else "Default"
+            _prefs_path = _prefs_os.path.join(user_data_dir, _profile_dir_name, "Preferences")
+            # Also handle the case where user_data_dir IS the profile dir
+            if not _prefs_os.path.isfile(_prefs_path):
+                _prefs_path = _prefs_os.path.join(user_data_dir, "Preferences")
+
+            # Wipe _metadata from every unpacked extension dir so Chrome accepts them
+            _unpack_root_v = _prefs_os.normpath(
+                _prefs_os.path.join(_prefs_os.path.dirname(_prefs_os.path.abspath(__file__)), "_ext_unpacked")
+            )
+            if _prefs_os.path.isdir(_unpack_root_v):
+                for _ed in _prefs_os.listdir(_unpack_root_v):
+                    _meta = _prefs_os.path.join(_unpack_root_v, _ed, "_metadata")
+                    if _prefs_os.path.isdir(_meta):
+                        _prefs_sh.rmtree(_meta, ignore_errors=True)
+                        print_action(f"{Fore.CYAN}[Extensions] Removed stale _metadata from {_ed}{Style.RESET_ALL}")
+
+            # Collect ext IDs for toolbar pinning
+            _toolbar_ids = []
+            try:
+                from extension_configurator import collect_ext_ids_from_dirs as _collect_ids
+                if _prefs_os.path.isdir(_unpack_root_v):
+                    _all_ext_dirs = [
+                        _prefs_os.path.join(_unpack_root_v, _d)
+                        for _d in _prefs_os.listdir(_unpack_root_v)
+                        if _prefs_os.path.isfile(_prefs_os.path.join(_unpack_root_v, _d, "manifest.json"))
+                    ]
+                    _toolbar_ids = list(_collect_ids(_all_ext_dirs).keys())
+            except Exception:
+                pass
+
+            # Read or create Preferences
+            _prefs_data = {}
+            if _prefs_os.path.isfile(_prefs_path):
+                try:
+                    with open(_prefs_path, "r", encoding="utf-8") as _pf:
+                        _prefs_data = _prefs_json.load(_pf)
+                except Exception:
+                    _prefs_data = {}
+
+            # Seed developer_mode = true safely without wiping other UI settings
+            _prefs_data.setdefault("extensions", {})
+            _prefs_data["extensions"].setdefault("ui", {})
+            _prefs_data["extensions"]["ui"]["developer_mode"] = True
+
+            # Seed toolbar pin list (merges with any existing IDs)
+            if _toolbar_ids:
+                _existing_toolbar = _prefs_data["extensions"].get("toolbar", [])
+                _merged = list(dict.fromkeys(_existing_toolbar + _toolbar_ids))
+                _prefs_data["extensions"]["toolbar"] = _merged
+
+            # Write back
+            _prefs_os.makedirs(_prefs_os.path.dirname(_prefs_path), exist_ok=True)
+            with open(_prefs_path, "w", encoding="utf-8") as _pf:
+                _prefs_json.dump(_prefs_data, _pf, indent=2)
+            print_action(
+                f"{Fore.GREEN}[Extensions] Pre-seeded Developer Mode=ON into Preferences "
+                f"(toolbar_ids={len(_toolbar_ids)}).{Style.RESET_ALL}"
+            )
+        except Exception as _prefs_e:
+            print_action(
+                f"{Fore.YELLOW}[Extensions] Preferences pre-seed skipped: {_prefs_e}{Style.RESET_ALL}"
+            )
+    # ─────────────────────────────────────────────────────────────────────────
 
     if user_agent:
         options.add_argument(f"--user-agent={user_agent}")
@@ -7710,25 +7795,79 @@ def check_accounts_logic(
                         try:
                             browser.get("chrome://extensions/")
                             import time as _t
-                            _t.sleep(1.5)
+                            _t.sleep(2.0)  # Extra wait: Shadow DOM needs time to fully render
                             _prune_extra_tabs(browser, website_link)
-                            browser.execute_script("""
+                            # Multi-version Shadow DOM selector — handles Chrome 120+ layout changes.
+                            # Strategy 1: Privileged chrome.developerPrivate API.
+                            # Strategy 2: Modern path via extensions-manager shadow root.
+                            # Strategy 3: Deep shadow walk (Chrome 125+ flattened tree).
+                            res = browser.execute_script("""
                                 (function() {
-                                    var mgr = document.querySelector('extensions-manager');
-                                    if (!mgr) return;
-                                    var toolbar = mgr.shadowRoot && mgr.shadowRoot.querySelector('extensions-toolbar');
-                                    if (!toolbar || !toolbar.shadowRoot) return;
-                                    var toggle = toolbar.shadowRoot.querySelector('#devMode, cr-toggle[id=devMode]');
-                                    if (toggle && !toggle.checked) { toggle.click(); }
+                                    // --- Strategy 1: Privileged chrome.developerPrivate API ---
+                                    try {
+                                        if (typeof chrome !== 'undefined' && chrome.developerPrivate && chrome.developerPrivate.updateProfileConfiguration) {
+                                            chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode: true}, function() {});
+                                            return 'S1_developerPrivate_success';
+                                        }
+                                    } catch(e1) {}
+
+                                    // --- Strategy 2: Standard shadow DOM path ---
+                                    try {
+                                        var mgr = document.querySelector('extensions-manager');
+                                        if (mgr && mgr.shadowRoot) {
+                                            var toolbar = mgr.shadowRoot.querySelector('extensions-toolbar');
+                                            if (toolbar && toolbar.shadowRoot) {
+                                                var toggle = toolbar.shadowRoot.querySelector(
+                                                    '#devMode, cr-toggle#devMode, [id="devMode"]'
+                                                );
+                                                if (toggle) {
+                                                    if (!toggle.checked) {
+                                                        toggle.click();
+                                                        return 'S2_clicked';
+                                                    }
+                                                    return 'S2_already_on';
+                                                }
+                                            }
+                                        }
+                                    } catch(e2) {}
+
+                                    // --- Strategy 3: Deep shadow walk (Chrome 125+ flattened tree) ---
+                                    try {
+                                        function deepQuery(root, sel) {
+                                            if (!root) return null;
+                                            var found = root.querySelector(sel);
+                                            if (found) return found;
+                                            var all = root.querySelectorAll('*');
+                                            for (var i = 0; i < all.length; i++) {
+                                                if (all[i].shadowRoot) {
+                                                    var res = deepQuery(all[i].shadowRoot, sel);
+                                                    if (res) return res;
+                                                }
+                                            }
+                                            return null;
+                                        }
+                                        var toggle3 = deepQuery(document, '#devMode') ||
+                                                      deepQuery(document, 'cr-toggle[id="devMode"]') ||
+                                                      deepQuery(document, '[aria-label*="eveloper"]');
+                                        if (toggle3) {
+                                            if (!toggle3.checked) {
+                                                toggle3.click();
+                                                return 'S3_clicked';
+                                            }
+                                            return 'S3_already_on';
+                                        }
+                                    } catch(e3) {}
+
+                                    return 'not_found';
                                 })();
                             """)
-                            _t.sleep(0.8)
+                            _t.sleep(1.0)
                             # Always navigate to website_link — never back to about:blank
                             # (_current_url_before was about:blank since start_url=None at launch)
                             browser.get(website_link)
                             _t.sleep(1.0)
                             _prune_extra_tabs(browser, website_link)
-                            print_action(f"{Fore.GREEN}[Extensions] Developer Mode enabled in browser.{Style.RESET_ALL}")
+                            print_action(f"{Fore.GREEN}[Extensions] Developer Mode toggle execution result: {res}{Style.RESET_ALL}")
                             _prune_extra_tabs(browser, website_link)
                         except Exception as _dme:
                             print_action(f"{Fore.YELLOW}[Extensions] Developer Mode toggle skipped: {_dme}{Style.RESET_ALL}")

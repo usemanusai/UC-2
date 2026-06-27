@@ -48,7 +48,7 @@ _BASE_PREFS: Dict[str, Any] = {
     },
     "extensions": {
         "ui": {
-            "developer_mode": False,
+            "developer_mode": True,
         },
     },
 }
