@@ -485,7 +485,7 @@ var_proxy_enabled = tk.BooleanVar()
 var_dynamic_proxy_enabled = tk.BooleanVar(value=False)
 var_proxy_source_url = tk.StringVar(value="")
 var_proxy_fetch_interval = tk.IntVar(value=60)
-var_load_extensions = tk.BooleanVar()
+var_load_extensions = tk.BooleanVar(value=True)
 var_disable_notifications = tk.BooleanVar()
 var_disable_infobars = tk.BooleanVar()
 var_start_maximized = tk.BooleanVar()
@@ -8928,7 +8928,7 @@ def reset_to_default():
     add_capture_css_selector_frame()
 
     var_proxy_enabled.set(False)  # Reset proxy toggle
-    var_load_extensions.set(False)  # Reset load extensions toggle
+    var_load_extensions.set(True)  # Reset load extensions toggle (default True for CAPTCHA solver)
     var_disable_notifications.set(False)  # Reset disable notifications
     var_disable_infobars.set(False)  # Reset disable infobars
     var_start_maximized.set(False)  # Reset start maximized
@@ -9553,7 +9553,11 @@ def load_settings():
             var_proxy_fetch_interval.set(settings.get('var_proxy_fetch_interval', 60))
         except Exception:
             var_proxy_fetch_interval.set(60)
-        var_load_extensions.set(settings.get('var_load_extensions', False))
+        # Default to True, and force to True if developer mode is enabled to fix stale settings.json values
+        _load_ext_val = settings.get('var_load_extensions', True)
+        if settings.get('var_developer_mode', True):
+            _load_ext_val = True
+        var_load_extensions.set(_load_ext_val)
         var_disable_notifications.set(settings.get('var_disable_notifications', False))
         var_disable_infobars.set(settings.get('var_disable_infobars', False))
         var_start_maximized.set(settings.get('var_start_maximized', False))
