@@ -301,9 +301,10 @@ class SessionIsolationManager:
         prefs["extensions"].setdefault("last_chrome_version", "")
         prefs["extensions"].setdefault("settings", {})
         
-        # Merge our ext_settings
-        for ext_id, ext_conf in ext_settings.items():
-            prefs["extensions"]["settings"][ext_id] = ext_conf
+        # Note: We do NOT write to prefs["extensions"]["settings"] to prevent Chrome
+        # Preferences Protection from resetting the entire Preferences file on Windows.
+        # Chrome will automatically populate settings for unpacked extensions loaded via CLI.
+        pass
 
         prefs["extensions"].setdefault("ui", {})
         prefs["extensions"]["ui"]["developer_mode"] = True

@@ -394,7 +394,7 @@ def get_short_path_name(long_name: str) -> str:
         return long_name
 
 
-def _kill_chrome_processes_for_profile(user_data_dir: str):
+def _kill_chrome_processes_for_profile(user_data_dir: str, _subprocess=subprocess, _platform=platform, _os=os, _get_short_path_name=get_short_path_name):
     """
     Finds and kills all chrome.exe processes on Windows/Linux that are using
     the specified user_data_dir in their command line arguments.
@@ -405,32 +405,32 @@ def _kill_chrome_processes_for_profile(user_data_dir: str):
         return
     
     # Normalize user_data_dir path to check against command lines
-    abs_path = os.path.abspath(user_data_dir)
+    abs_path = _os.path.abspath(user_data_dir)
     # NOTE (2026-06-04 FIX): We NO LONGER skip cleanup for the default User Data
     # directory. The old bypass caused zombie Chrome processes from failed browser
     # factory attempts to hold stale debugging ports, preventing all subsequent
     # launch attempts from succeeding. The kill logic below is SAFE because it
     # only kills processes whose command line contains --remote-debugging-port=
     # (i.e. automation-launched Chrome, NOT the user's manually-opened browser).
-    default_user_data = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Google", "Chrome", "User Data")
-    _is_default_profile = abs_path.lower() == os.path.abspath(default_user_data).lower()
+    default_user_data = _os.path.join(_os.environ.get("LOCALAPPDATA", ""), "Google", "Chrome", "User Data")
+    _is_default_profile = abs_path.lower() == _os.path.abspath(default_user_data).lower()
     if _is_default_profile:
         _print_log("Default Chrome User Data directory detected — will only kill automation-spawned (--remote-debugging-port) Chrome processes.")
         
     _print_log(f"Cleaning up any existing Chrome processes using profile: {abs_path}")
     
     abs_path_norm = abs_path.lower().replace("/", "\\")
-    short_path_norm = get_short_path_name(abs_path).lower().replace("/", "\\")
+    short_path_norm = _get_short_path_name(abs_path).lower().replace("/", "\\")
     
-    if platform.system() == "Windows":
+    if _platform.system() == "Windows":
         # Formulate a bulletproof command that outputs PID and CommandLine separated by '||'
         ps_cmd = 'Get-CimInstance Win32_Process -Filter "Name = \'chrome.exe\'" | ForEach-Object { "$($_.ProcessId)||$($_.CommandLine)" }'
         try:
-            res = subprocess.run(
+            res = _subprocess.run(
                 ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
                 capture_output=True,
                 text=True,
-                creationflags=subprocess.CREATE_NO_WINDOW,
+                creationflags=_subprocess.CREATE_NO_WINDOW,
                 timeout=10
             )
             if res.returncode == 0 and res.stdout.strip():
@@ -450,10 +450,10 @@ def _kill_chrome_processes_for_profile(user_data_dir: str):
                                     if "--remote-debugging-port" not in cmdline_norm:
                                         continue  # Skip — this is the user's own browser
                                 _print_log(f"Killing profile-bound zombie Chrome process (PID: {pid_str})...")
-                                subprocess.run(
+                                _subprocess.run(
                                     ["taskkill", "/F", "/PID", pid_str],
                                     capture_output=True,
-                                    creationflags=subprocess.CREATE_NO_WINDOW
+                                    creationflags=_subprocess.CREATE_NO_WINDOW
                                 )
         except Exception as e:
             _print_log(f"Process check/kill failed: {e}", "WARNING")
@@ -461,7 +461,7 @@ def _kill_chrome_processes_for_profile(user_data_dir: str):
     else:
         # Linux/macOS: match cmdline processes safely
         try:
-            res = subprocess.run(
+            res = _subprocess.run(
                 ["ps", "-eo", "pid,args"],
                 capture_output=True,
                 text=True,
@@ -478,7 +478,7 @@ def _kill_chrome_processes_for_profile(user_data_dir: str):
                                 if _is_default_profile and "--remote-debugging-port" not in cmdline_norm:
                                     continue
                                 _print_log(f"Killing profile-bound zombie Chrome process (PID: {pid_str})...")
-                                subprocess.run(
+                                _subprocess.run(
                                     ["kill", "-9", pid_str],
                                     capture_output=True
                                 )
@@ -1012,7 +1012,8 @@ def _launch_chrome_with_timeout(fresh_options, headless, use_subprocess, version
                         # "cannot access free variable 'subprocess'" in closure
                         def custom_quit(_subprocess=subprocess, _platform=platform,
                                         _os=os, _chrome_proc=chrome_proc,
-                                        _user_data_dir=user_data_dir):
+                                        _user_data_dir=user_data_dir,
+                                        _kill_profile_proc=_kill_chrome_processes_for_profile):
                             _print_log("Custom quit called: killing Chrome process tree first and closing Selenium session...")
                             # 1. Kill the process tree immediately to prevent hangs in Selenium quit/close
                             try:
@@ -1037,7 +1038,7 @@ def _launch_chrome_with_timeout(fresh_options, headless, use_subprocess, version
 
                             # 2. Force-kill any lingering background processes bound to this profile directory
                             if _user_data_dir:
-                                _kill_chrome_processes_for_profile(_user_data_dir)
+                                _kill_profile_proc(_user_data_dir)
 
                             # 3. Clean up the Selenium webdriver session
                             try:
