@@ -7861,11 +7861,12 @@ def check_accounts_logic(
                                     return 'not_found';
                                 })();
                             """)
-                            _t.sleep(1.0)
+                            print_action("[Extensions] Toggled Developer Mode. Patiently waiting 5.0s for Chrome to load and initialize extensions...")
+                            _t.sleep(5.0)
                             # Always navigate to website_link — never back to about:blank
                             # (_current_url_before was about:blank since start_url=None at launch)
                             browser.get(website_link)
-                            _t.sleep(1.0)
+                            _t.sleep(2.0)
                             _prune_extra_tabs(browser, website_link)
                             print_action(f"{Fore.GREEN}[Extensions] Developer Mode toggle execution result: {res}{Style.RESET_ALL}")
                             _prune_extra_tabs(browser, website_link)
