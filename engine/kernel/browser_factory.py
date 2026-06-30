@@ -651,6 +651,7 @@ def _launch_physical_chrome(chrome_path: str, user_data_dir: str, profile_direct
         f"--profile-directory={profile_directory}",
         "--no-first-run",
         "--no-default-browser-check",
+        "--remote-allow-origins=*",
     ])
     
     # Merge extra arguments from options (Incognito, Proxy, UA, etc.)

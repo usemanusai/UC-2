@@ -327,133 +327,210 @@ def _get_or_create_target_ws(base_url: str, target_id: str, existing_ws_url: str
 
 def _configure_extensions(driver, ext_dirs: Optional[list[str]], timeout: float) -> bool:
     """
-    Main implementation: find extension service workers, match them to
-    EXT_CONFIGS rules, and inject chrome.storage.local settings via CDP.
-
-    Matching strategy (in order of priority):
-    1. CDP target 'title' field — Chrome sets this to the extension display name
-    2. Manifest 'name' field read from ext_dirs — definitive ground-truth match
-    3. URL fragment — last resort, works if path contains a recognisable name
+    Main implementation: finds all loaded custom extensions, opens their popup.html
+    context via Target.createTarget in the background, matches their manifest names
+    to EXT_CONFIGS rules, and injects chrome.storage.local settings.
     """
     cdp_port = _get_chrome_debug_port(driver)
     if not cdp_port:
-        return
+        return False
 
     base_url = f"http://127.0.0.1:{cdp_port}"
     browser_ws_url = _get_browser_ws_url(base_url)
+    if not browser_ws_url:
+        logger.warning(f"[ExtConfig] Failed to resolve browser WS URL on port {cdp_port}")
+        return False
 
-    # Build lookup: ext_dir_basename_lower → matched_config
-    # This lets us correlate when we later discover the ext_id at runtime.
-    dir_name_configs: list[tuple[str, dict]] = []
-    if ext_dirs:
-        for d in ext_dirs:
-            manifest_path = os.path.join(d, "manifest.json")
-            if os.path.isfile(manifest_path):
-                try:
-                    with open(manifest_path, "r", encoding="utf-8") as f:
-                        mf = json.load(f)
-                    mf_name = mf.get("name", "").lower()
-                    mf_desc = mf.get("description", "").lower()
-                    for name_frag, storage_vals in EXT_CONFIGS.items():
-                        if name_frag in mf_name or name_frag in mf_desc:
-                            dir_name_configs.append((mf_name, storage_vals))
-                            logger.info(
-                                f"[ExtConfig] Manifest match: '{mf_name}' → {list(storage_vals.keys())}"
-                            )
-                except Exception as me:
-                    logger.debug(f"[ExtConfig] Could not read manifest from {d}: {me}")
+    # Standard default extensions to ignore
+    KNOWN_DEFAULT_IDS = {
+        "nkeimhogjdpnpccoofpliimaahmaaome",  # Hangouts
+        "ghbmnnjooekpmoececmjdhcglbbiedgo",  # Docs Offline
+        "kmendcjcdodibsnmapjdcljacifnldbh",  # Chrome Media Router
+        "mhjfbmdgcfveolhkjoiocececjoanbpx",  # Chrome PDF Viewer
+        "pkedcjkdefgpdelpbcmbmeomcjbeemog",  # Cast
+        "neomcjblgonhookdggmefgniidhaiapc",  # Web Store
+    }
 
-    # Build name-to-config matching list (lowercase) from EXT_CONFIGS
-    name_configs: list[tuple[str, dict]] = [(k.lower(), v) for k, v in EXT_CONFIGS.items()]
-
-    def _matches_config(target: dict) -> Optional[dict]:
-        """Return the storage config if this target matches any rule, else None."""
-        # Fields to search (all lowercased)
-        title   = target.get("title", "").lower()
-        url     = target.get("url", "").lower()
-        desc    = target.get("description", "").lower()
-
-        for name_frag, storage_vals in name_configs:
-            if name_frag in title or name_frag in url or name_frag in desc:
-                return storage_vals
-
-        # Also check against manifest names we read from ext_dirs
-        for mf_name, storage_vals in dir_name_configs:
-            if mf_name and (mf_name in title or mf_name in url):
-                return storage_vals
-
-        return None
-
-    configured: set[str] = set()  # ext_ids already configured
+    configured: set[str] = set()
     deadline = time.time() + timeout
+    import websocket
 
-    logger.info(f"[ExtConfig] Starting extension configuration on port {cdp_port} (timeout={timeout}s)")
+    logger.info(f"[ExtConfig] Starting extension configuration via background popup injection (timeout={timeout}s)")
 
     while time.time() < deadline and len(configured) < len(EXT_CONFIGS):
-        all_targets = _get_all_targets(base_url, browser_ws_url)
-
-        # All extension targets (any type that is chrome-extension://)
-        ext_targets = [
-            t for t in all_targets
-            if "chrome-extension://" in t.get("url", "")
-        ]
-
-        if not ext_targets:
-            logger.debug("[ExtConfig] No extension targets found yet, waiting 2s...")
+        # 1. Connect to browser websocket to get targets
+        try:
+            ws = websocket.create_connection(browser_ws_url, timeout=5)
+            ws.send(json.dumps({"id": 1, "method": "Target.getTargets"}))
+            res = json.loads(ws.recv())
+            ws.close()
+        except Exception as e:
+            logger.debug(f"[ExtConfig] Failed to get targets via browser WS: {e}")
             time.sleep(2)
             continue
 
-        logger.debug(
-            f"[ExtConfig] Found {len(ext_targets)} extension target(s): "
-            + str([f"{t.get('type','')}:{t.get('title','')[:30]}:{t.get('url','')[:40]}" for t in ext_targets])
-        )
+        targets = res.get("result", {}).get("targetInfos", [])
+        
+        # 2. Find all unique custom extension IDs
+        custom_ext_ids = set()
+        for t in targets:
+            url = t.get("url", "")
+            if "chrome-extension://" in url:
+                try:
+                    ext_id = url.split("chrome-extension://")[1].split("/")[0]
+                    if ext_id not in KNOWN_DEFAULT_IDS:
+                        custom_ext_ids.add(ext_id)
+                except IndexError:
+                    continue
 
-        for target in ext_targets:
-            url: str      = target.get("url", "")
-            target_id: str = target.get("id") or target.get("targetId", "")
-            ws_url: str   = target.get("webSocketDebuggerUrl", "")
+        if not custom_ext_ids:
+            logger.debug("[ExtConfig] No custom extensions discovered yet, waiting...")
+            time.sleep(2)
+            continue
 
-            # Extract ext_id from chrome-extension://<id>/...
-            try:
-                ext_id = url.split("chrome-extension://")[1].split("/")[0]
-            except IndexError:
-                continue
-
+        for ext_id in custom_ext_ids:
             if ext_id in configured:
                 continue
 
-            matched_config = _matches_config(target)
-            if not matched_config:
+            popup_url = f"chrome-extension://{ext_id}/popup.html"
+            logger.info(f"[ExtConfig] Discovered custom extension: {ext_id}. Opening background context...")
+
+            target_id = None
+            try:
+                # 3. Create a background target for popup.html
+                ws = websocket.create_connection(browser_ws_url, timeout=5)
+                ws.send(json.dumps({
+                    "id": 10,
+                    "method": "Target.createTarget",
+                    "params": {"url": popup_url}
+                }))
+                create_res = json.loads(ws.recv())
+                target_id = create_res.get("result", {}).get("targetId")
+                ws.close()
+            except Exception as e:
+                logger.debug(f"[ExtConfig] Failed to create target for {popup_url}: {e}")
                 continue
 
-            # If dormant service_worker, activate it first
-            target_type = target.get("type", "")
-            if target_type == "service_worker" and browser_ws_url:
-                logger.debug(f"[ExtConfig] Activating dormant service worker: {ext_id}")
-                _activate_service_worker(browser_ws_url, target_id)
-                time.sleep(1.5)
-                # Refresh the WS URL after activation
+            if not target_id:
+                continue
+
+            # Give a brief moment for the page target to initialize
+            time.sleep(1.5)
+
+            # 4. Resolve the target's webSocketDebuggerUrl
+            target_ws_url = None
+            try:
+                import requests
+                resp_json = requests.get(f"{base_url}/json", timeout=3).json()
+                for t in resp_json:
+                    if t.get("id") == target_id:
+                        target_ws_url = t.get("webSocketDebuggerUrl")
+                        break
+            except Exception:
+                pass
+
+            if not target_ws_url:
+                target_ws_url = f"ws://127.0.0.1:{cdp_port}/devtools/page/{target_id}"
+
+            # 5. Connect to the page target, get its name, and inject configurations
+            success = False
+            try:
+                t_ws = websocket.create_connection(
+                    target_ws_url,
+                    timeout=5,
+                    header={"Origin": f"http://127.0.0.1:{cdp_port}"}
+                )
+                t_ws.send(json.dumps({"id": 20, "method": "Runtime.enable"}))
+                t_ws.recv()
+
+                # Evaluate manifest name
+                t_ws.send(json.dumps({
+                    "id": 21,
+                    "method": "Runtime.evaluate",
+                    "params": {
+                        "expression": "chrome.runtime.getManifest().name",
+                        "returnByValue": True
+                    }
+                }))
+                eval_res = json.loads(t_ws.recv())
+                manifest_name = eval_res.get("result", {}).get("result", {}).get("value", "").lower()
+                manifest_desc = ""
+
+                # Try to evaluate description as well just in case
                 try:
-                    import requests
-                    resp = requests.get(f"{base_url}/json", timeout=3)
-                    fresh = [t for t in resp.json() if t.get("id") == target_id]
-                    if fresh:
-                        ws_url = fresh[0].get("webSocketDebuggerUrl", ws_url)
+                    t_ws.send(json.dumps({
+                        "id": 22,
+                        "method": "Runtime.evaluate",
+                        "params": {
+                            "expression": "chrome.runtime.getManifest().description",
+                            "returnByValue": True
+                        }
+                    }))
+                    eval_desc_res = json.loads(t_ws.recv())
+                    manifest_desc = eval_desc_res.get("result", {}).get("result", {}).get("value", "").lower()
                 except Exception:
                     pass
 
-            # Resolve WebSocket URL
-            ws_url = _get_or_create_target_ws(base_url, target_id, ws_url)
-            if not ws_url:
-                logger.debug(f"[ExtConfig] No WS URL for {ext_id}, will retry")
-                continue
+                # Match against configs
+                matched_config = None
+                matched_name = None
+                for key_frag, storage_vals in EXT_CONFIGS.items():
+                    key_frag_lower = key_frag.lower()
+                    if key_frag_lower in manifest_name or key_frag_lower in manifest_desc:
+                        matched_config = storage_vals
+                        matched_name = key_frag
+                        break
 
-            # Inject storage
-            ext_label = f"{target.get('title','') or ext_id[:12]}"
-            if _inject_storage(ws_url, matched_config, ext_label):
+                if matched_config:
+                    logger.info(f"[ExtConfig] Matched target '{manifest_name}' -> '{matched_name}' storage config")
+                    storage_json = json.dumps(matched_config)
+                    script = (
+                        "new Promise((resolve) => {"
+                        f"  chrome.storage.local.set({storage_json}, () => {{"
+                        "    resolve('OK');"
+                        "  });"
+                        "})"
+                    )
+                    t_ws.send(json.dumps({
+                        "id": 23,
+                        "method": "Runtime.evaluate",
+                        "params": {
+                            "expression": script,
+                            "awaitPromise": True,
+                            "returnByValue": True
+                        }
+                    }))
+                    inject_res = json.loads(t_ws.recv())
+                    exc = inject_res.get("result", {}).get("exceptionDetails")
+                    if exc:
+                        logger.warning(f"[ExtConfig] Inject exception for {matched_name}: {exc}")
+                    else:
+                        logger.info(f"[ExtConfig] ✓ {matched_name} configured successfully!")
+                        success = True
+                else:
+                    logger.debug(f"[ExtConfig] Extension target '{manifest_name}' did not match any config rule")
+                    # If it did not match any config, we treat it as skipped/success so we don't block
+                    success = True
+
+                t_ws.close()
+            except Exception as e:
+                logger.warning(f"[ExtConfig] Failed to inject settings for target {target_id}: {e}")
+
+            # 6. Close the popup.html target tab
+            try:
+                ws = websocket.create_connection(browser_ws_url, timeout=5)
+                ws.send(json.dumps({
+                    "id": 30,
+                    "method": "Target.closeTarget",
+                    "params": {"targetId": target_id}
+                }))
+                ws.recv()
+                ws.close()
+            except Exception as e:
+                logger.debug(f"[ExtConfig] Failed to close target {target_id}: {e}")
+
+            if success:
                 configured.add(ext_id)
-            else:
-                logger.debug(f"[ExtConfig] Inject failed for {ext_label}, will retry")
 
         if len(configured) < len(EXT_CONFIGS):
             time.sleep(2)
@@ -463,9 +540,8 @@ def _configure_extensions(driver, ext_dirs: Optional[list[str]], timeout: float)
         logger.info(f"[ExtConfig] ✓ Done — configured {len(configured)} extension(s): {configured}")
     else:
         logger.warning(
-            f"[ExtConfig] ✗ No extensions configured within {timeout}s "
-            f"(debug port={cdp_port}). "
-            f"rektCaptcha will use its DEFAULT settings (Auto-Open=OFF, Auto-Solve=OFF)."
+            f"[ExtConfig] ✗ No extensions configured within {timeout}s (debug port={cdp_port}). "
+            "rektCaptcha will use its DEFAULT settings (Auto-Open=OFF, Auto-Solve=OFF)."
         )
     return success
 
