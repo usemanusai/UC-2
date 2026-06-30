@@ -8365,7 +8365,10 @@ def gui_check_accounts():
     redirect_url = get_entry_value(entry_redirect_link)
     custom_valid_link = redirect_url  # Use redirect URL as custom valid link if needed
 
+    print_action(f"[DEBUG] gui_check_accounts target_link='{website_target_link}' valid_link='{website_valid_link}' redirect_url='{redirect_url}'")
+
     if not website_target_link:
+        print_action("[DEBUG] website_target_link is empty!")
         messagebox.showerror("Input Error", "Website Target Link is required.")
         return
 
@@ -8378,7 +8381,9 @@ def gui_check_accounts():
     }
 
     # Validate required CSS selectors
+    print_action(f"[DEBUG] selectors email='{css_selectors['email']}' password='{css_selectors['password']}' submit='{css_selectors['submit']}'")
     if not css_selectors["email"] or not css_selectors["password"] or not css_selectors["submit"]:
+        print_action("[DEBUG] Required selectors are missing!")
         messagebox.showerror("Input Error", "Email, Password, and Submit CSS selectors are required.")
         return
 
@@ -8445,19 +8450,24 @@ def gui_check_accounts():
     # Get usernames and passwords
     usernames_and_passwords = []
     raw_accounts = text_usernames_passwords.get("1.0", tk.END).strip().split("\n")
+    print_action(f"[DEBUG] raw_accounts count={len(raw_accounts)}")
     for line in raw_accounts:
         if line:
             parts = line.strip().split(":")
             if len(parts) == 2:
                 email, password = parts
-                if not account_already_checked((email, password), db_name):
+                already_checked = account_already_checked((email, password), db_name)
+                print_action(f"[DEBUG] account={email}:{password} already_checked={already_checked}")
+                if not already_checked:
                     usernames_and_passwords.append((email, password))
             else:
                 print_action(
                     f"{Fore.YELLOW}Invalid account format skipped: {line}{Style.RESET_ALL}"
                 )
 
+    print_action(f"[DEBUG] usernames_and_passwords final count={len(usernames_and_passwords)}")
     if not usernames_and_passwords:
+        print_action("[DEBUG] usernames_and_passwords is empty!")
         messagebox.showinfo("No Accounts", "No new accounts to check.")
         return
 
@@ -8730,8 +8740,9 @@ def import_config():
                 entry_css_selector_submit,
                 entry_sleep_submit,
                 entry_css_selector_next_button,
-    entry_css_selector_next_button_password,
+                entry_css_selector_next_button_password,
                 entry_sleep_email,
+                entry_sleep_password,
                 entry_invalid_redirect,
                 entry_invalid_error_selector,
                 entry_invalid_inner_html,
@@ -8843,6 +8854,7 @@ def load_config_data(
     entry_css_selector_next_button,
     entry_css_selector_next_button_password,
     entry_sleep_email,
+    entry_sleep_password,
     entry_invalid_redirect,
     entry_invalid_error_selector,
     entry_invalid_inner_html,
@@ -8900,6 +8912,9 @@ def load_config_data(
                     elif key == "sleep_email":
                         entry_sleep_email.delete(0, tk.END)
                         entry_sleep_email.insert(0, value)
+                    elif key == "sleep_password":
+                        entry_sleep_password.delete(0, tk.END)
+                        entry_sleep_password.insert(0, value)
                     elif key == "invalid_redirect":
                         entry_invalid_redirect.delete(0, tk.END)
                         entry_invalid_redirect.insert(0, value)
@@ -9486,6 +9501,10 @@ def remove_chromedriver_argument():
 def select_profile():
     """Opens a window for selecting a Chrome profile."""
     global profile_name
+    if os.environ.get("TEST_MODE") == "1":
+        profile_name = "Default"
+        print_action(f"{Fore.GREEN}[TEST_MODE] Automatically selected Profile: {profile_name}{Style.RESET_ALL}")
+        return
 
     def choose_profile():
         """Handles profile selection and closes the window."""
@@ -12935,6 +12954,44 @@ def _startup_ui_phase():
         # Pass the GUI flag so SQLitePool is only initialised when enabled.
         setup_database(db_name, use_database=var_use_database.get())
         window.update()
+        import os
+        if os.environ.get("TEST_MODE") == "1":
+            config_path = "onlyfans.txt"
+            if os.path.isfile(config_path):
+                print_action(f"{Fore.GREEN}[TEST_MODE] Automatically loading configuration from {config_path}...{Style.RESET_ALL}")
+                try:
+                    load_config_data(
+                        config_path,
+                        entry_website_target_link,
+                        entry_website_valid_link,
+                        entry_css_selector_email,
+                        entry_css_selector_password,
+                        entry_css_selector_submit,
+                        entry_sleep_submit,
+                        entry_css_selector_next_button,
+                        entry_css_selector_next_button_password,
+                        entry_sleep_email,
+                        entry_sleep_password,
+                        entry_invalid_redirect,
+                        entry_invalid_error_selector,
+                        entry_invalid_inner_html,
+                        entry_invalid_outer_html,
+                        entry_captcha_redirect,
+                        entry_captcha_error_selector,
+                        entry_captcha_inner_html,
+                        entry_captcha_outer_html,
+                        entry_redirect_link,
+                        var_inner_html_capture,
+                        var_outer_html_capture,
+                        var_telegram_enabled,
+                        capture_telegram_bot_token,
+                        capture_telegram_chat_id,
+                        capture_css_selector_frames,
+                    )
+                except Exception as _load_err:
+                    print_action(f"{Fore.RED}[TEST_MODE] Error loading {config_path}: {_load_err}{Style.RESET_ALL}")
+            print_action(f"{Fore.GREEN}[TEST_MODE] Automatically scheduling gui_check_accounts() in 2.0s...{Style.RESET_ALL}")
+            window.after(2000, gui_check_accounts)
     except Exception as e:
         print_action(f"{Fore.RED}Startup UI phase error: {e}{Style.RESET_ALL}")
 
@@ -12997,7 +13054,9 @@ def _startup_bg_thread():
             "selenium-stealth",
             "selenium-driverless",
         ]
-        check_and_install_packages(required_packages, check_updates=True)
+        import os
+        check_updates_flag = os.environ.get("TEST_MODE") != "1"
+        check_and_install_packages(required_packages, check_updates=check_updates_flag)
 
         # Close any existing Chrome processes
         force_close_chrome_processes()

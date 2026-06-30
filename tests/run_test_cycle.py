@@ -41,21 +41,30 @@ time.sleep(0.5)
 
 # ── Step 3: Launch validator ──────────────────────────────────────────────────
 print("[TestCycle] Launching validator_pro_v2.py...")
+env = os.environ.copy()
+env["TEST_MODE"] = "1"
 validator_proc = subprocess.Popen(
-    [PYTHON, str(BASE / "validator_pro_v2.py")],
+    [PYTHON, "-u", str(BASE / "validator_pro_v2.py")],
     cwd=str(BASE),
+    env=env,
 )
 
-# ── Step 4: Auto-click (after 3s delay) ──────────────────────────────────────
+# ── Step 4: Auto-click (after 15s delay) ──────────────────────────────────────
 print("[TestCycle] Waiting 15s for validator pre-warming then launching auto_click.py...")
 time.sleep(15)
+auto_log = open(BASE / "auto_click.log", "w", encoding="utf-8")
 auto_proc = subprocess.Popen(
-    [PYTHON, str(BASE / "auto_click.py")],
+    [PYTHON, "-u", str(BASE / "auto_click.py")],
     cwd=str(BASE),
+    stdout=auto_log,
+    stderr=subprocess.STDOUT,
     creationflags=subprocess.CREATE_NO_WINDOW,
 )
 auto_proc.wait(timeout=120)
+
+auto_log.close()
 print("[TestCycle] auto_click.py completed.")
+
 
 # ── Step 5: Monitor tab log for 120s ─────────────────────────────────────────
 print("[TestCycle] Watching tab_monitor.log for 120 seconds...")
@@ -101,5 +110,11 @@ try:
     monitor_proc.terminate()
 except Exception:
     pass
+try:
+    validator_proc.terminate()
+except Exception:
+    pass
 
 print("[TestCycle] Done.")
+sys.exit(0)
+

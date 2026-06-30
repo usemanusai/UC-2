@@ -120,6 +120,16 @@ class CaptchaDispatcher:
         return result
 
 
-def get_dispatcher(service: str = "capsolver", api_key: str = "") -> CaptchaDispatcher:
+def get_dispatcher(
+    service: str = "capsolver",
+    api_key: str = "",
+    api_keys: Optional[list] = None,
+    force_new: bool = False,
+    force_proxy: bool = False,
+) -> CaptchaDispatcher:
     """Factory helper — returns a configured ``CaptchaDispatcher``."""
-    return CaptchaDispatcher(service, api_key)
+    resolved_key = api_key
+    if api_keys and len(api_keys) > 0:
+        resolved_key = api_keys[0]
+    return CaptchaDispatcher(service, resolved_key)
+

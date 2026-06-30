@@ -16,7 +16,15 @@ if root not in sys.path:
 
 def get_chrome_user_data_dir():
     """Returns a dynamic path to Chrome User Data."""
-    return os.path.join(os.environ.get("LOCALAPPDATA", ""), "Google", "Chrome", "User Data")
+    base = os.environ.get("LOCALAPPDATA", "")
+    p1 = os.path.join(base, "Google", "Chrome", "User Data")
+    if os.path.isdir(p1):
+        return p1
+    p2 = os.path.join(base, "Google", "Chrome for Testing", "User Data")
+    if os.path.isdir(p2):
+        return p2
+    return p1
+
 
 def get_chrome_exe_path():
     """Returns standard Chrome executable path."""
