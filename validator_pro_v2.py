@@ -505,6 +505,9 @@ var_heuristic_invalid_enabled = tk.BooleanVar(value=True)   # Heuristic scan: In
 var_heuristic_captcha_enabled = tk.BooleanVar(value=True)   # Heuristic scan: CAPTCHA Error
 var_heuristic_valid_enabled   = tk.BooleanVar(value=True)   # Heuristic scan: Valid Account
 # ─────────────────────────────────────────────────────────────────────────────
+# Static Link Validation: when ON and target_link == valid_link, require CSS
+# capture selectors to resolve before confirming account validity.
+var_static_link_validation = tk.BooleanVar(value=False)
 var_use_database = tk.BooleanVar(value=True)  # New variable for database toggle
 var_use_same_session = tk.BooleanVar(value=False)  # New variable for session persistence
 var_capture_screenshot = tk.BooleanVar(value=True)  # New variable for screenshot capture toggle
@@ -3785,7 +3788,7 @@ def open_undetected_browser_with_options(
                 _prefs_path = _prefs_os.path.join(user_data_dir, "Preferences")
 
             # Wipe _metadata from every unpacked extension dir so Chrome accepts them
-            _unpack_root_v = _prefs_os.normpath(
+            _unpack_root_v = _prefs_os.path.normpath(
                 _prefs_os.path.join(_prefs_os.path.dirname(_prefs_os.path.abspath(__file__)), "_ext_unpacked")
             )
             if _prefs_os.path.isdir(_unpack_root_v):
@@ -7627,19 +7630,67 @@ def check_account(
             # Split the valid link at the '*'
             valid_prefix = valid_link.split("*")[0]
             if browser.current_url.startswith(valid_prefix):
-                print_action(
-                    f"{Fore.GREEN}Valid Account Found: {email}:{password}{Style.RESET_ALL}"
-                )
-                account_valid = True
+                # ── Static Link Validation gate ──────────────────────────
+                # When enabled: URL match alone is insufficient. At least
+                # one user-defined CSS capture selector must resolve on the
+                # page to confirm validity (guards against static-URL sites
+                # where target_link == valid_link by design).
+                if var_static_link_validation.get():
+                    _slv_passed = False
+                    _capture_sels = {
+                        k: v for k, v in capture_settings.get("css_selectors", {}).items()
+                        if k not in _LOGIN_SELECTOR_KEYS
+                        and v and isinstance(v, str) and v.strip()
+                    }
+                    if _capture_sels:
+                        for _slv_key, _slv_sel in _capture_sels.items():
+                            try:
+                                _slv_el = browser.find_element(By.CSS_SELECTOR, _slv_sel.strip())
+                                if _slv_el:
+                                    _slv_passed = True
+                                    print_action(
+                                        f"{Fore.GREEN}[Static Link Validation] CSS selector "
+                                        f"'{_slv_key}' captured — validity confirmed.{Style.RESET_ALL}"
+                                    )
+                                    break
+                            except Exception:
+                                pass
+                        if not _slv_passed:
+                            print_action(
+                                f"{Fore.RED}[Static Link Validation] URL matched but NO "
+                                f"CSS capture selectors found — marking account "
+                                f"INVALID.{Style.RESET_ALL}"
+                            )
+                    else:
+                        # No capture selectors defined → cannot enforce the gate
+                        print_action(
+                            f"{Fore.YELLOW}[Static Link Validation] Toggle is ON but no "
+                            f"capture CSS selectors are defined — falling back to "
+                            f"URL-only validation.{Style.RESET_ALL}"
+                        )
+                        _slv_passed = True
 
-                mark_account_checked(email, password, db_name)
+                    if _slv_passed:
+                        account_valid = True
+                    # else: account_valid stays False
+                else:
+                    # Toggle OFF → existing URL-only behavior (zero regression)
+                    account_valid = True
+                # ─────────────────────────────────────────────────────────
 
-                with open(os.path.join(results_folder, "valid.txt"), "a", encoding='utf-8') as f:
-                    f.write(f"{email}:{password}\n")
+                if account_valid:
+                    print_action(
+                        f"{Fore.GREEN}Valid Account Found: {email}:{password}{Style.RESET_ALL}"
+                    )
 
-                save_valid_account(
-                    email, password, results_folder, browser, capture_settings
-                )
+                    mark_account_checked(email, password, db_name)
+
+                    with open(os.path.join(results_folder, "valid.txt"), "a", encoding='utf-8') as f:
+                        f.write(f"{email}:{password}\n")
+
+                    save_valid_account(
+                        email, password, results_folder, browser, capture_settings
+                    )
 
         if account_valid:
             # on_success lifecycle hook
@@ -9533,6 +9584,7 @@ def save_settings():
     settings['var_heuristic_invalid_enabled'] = var_heuristic_invalid_enabled.get()
     settings['var_heuristic_captcha_enabled'] = var_heuristic_captcha_enabled.get()
     settings['var_heuristic_valid_enabled']   = var_heuristic_valid_enabled.get()
+    settings['var_static_link_validation'] = var_static_link_validation.get()
     settings['var_use_database'] = var_use_database.get()
     settings['var_capture_screenshot'] = var_capture_screenshot.get()
     settings['var_use_same_session'] = var_use_same_session.get()
@@ -9754,6 +9806,7 @@ def load_settings():
         var_heuristic_invalid_enabled.set(settings.get('var_heuristic_invalid_enabled', True))
         var_heuristic_captcha_enabled.set(settings.get('var_heuristic_captcha_enabled', True))
         var_heuristic_valid_enabled.set(settings.get('var_heuristic_valid_enabled', True))
+        var_static_link_validation.set(settings.get('var_static_link_validation', False))
         var_use_database.set(settings.get('var_use_database', True))
         var_capture_screenshot.set(settings.get('var_capture_screenshot', True))
         var_use_same_session.set(settings.get('var_use_same_session', False))
@@ -11447,6 +11500,21 @@ CreateToolTip(
     "Enable to capture a screenshot when a valid account is found.",
 )
 
+# Static Link Validation Checkbox
+chk_static_link_validation = ttk.Checkbutton(
+    frame_capture_settings,
+    text="\U0001F512 Static Link Validation (require CSS selector capture to confirm validity)",
+    variable=var_static_link_validation,
+)
+chk_static_link_validation.pack(padx=10, pady=5, anchor="w")
+CreateToolTip(
+    chk_static_link_validation,
+    "When ON: if the Website Valid Link equals the Website Target Link (static URL),\n"
+    "the system will NOT rely on URL matching alone. It must also successfully capture\n"
+    "at least one CSS selector before confirming validity.\n\n"
+    "Use this when the login page and the post-login page share the same URL.",
+)
+
 # CSS Selectors for Capture
 ttk.Label(frame_capture_settings, text="CSS Selectors to Capture:").pack(
     padx=10, pady=(10, 5), anchor="w"
@@ -12633,6 +12701,7 @@ _bool_autosave_vars = [
     var_use_same_session, var_reinstall, var_jitter, var_isolation, var_hwid_spoof,
     var_developer_mode,
     var_heuristic_invalid_enabled, var_heuristic_captcha_enabled, var_heuristic_valid_enabled,
+    var_static_link_validation,
     # Log Ingestion per-account cookie feature - MUST be persisted so settings
     # survive app restarts and the feature does not silently disable itself.
     var_log_ingestion_enabled, var_log_ingestion_isolate,
