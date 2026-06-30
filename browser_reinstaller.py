@@ -72,8 +72,27 @@ class BrowserReinstaller:
         # LockFreeStateDB no longer auto-creates application tables (it only enables WAL),
         # so each caller is responsible for its own schema.
         def _ensure_table(conn: sqlite3.Connection):
+            # Expected schema columns (in order)
+            _EXPECTED_COLS = {"key", "port", "data_dir", "clock_json", "last_node", "updated_at"}
+
+            # Check if table exists and has the correct schema
+            cursor = conn.cursor()
+            cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='state_registry'")
+            if cursor.fetchone():
+                # Table exists — verify columns match
+                cursor.execute("PRAGMA table_info(state_registry)")
+                existing_cols = {row[1] for row in cursor.fetchall()}
+                if existing_cols != _EXPECTED_COLS:
+                    logger.warning(
+                        f"[Reinstaller] Schema drift detected in state_registry: "
+                        f"expected {_EXPECTED_COLS}, got {existing_cols}. Recreating table."
+                    )
+                    conn.execute("DROP TABLE state_registry;")
+                else:
+                    return  # Schema is correct, nothing to do
+
             conn.execute("""
-                CREATE TABLE IF NOT EXISTS state_registry (
+                CREATE TABLE state_registry (
                     key TEXT PRIMARY KEY,
                     port INTEGER,
                     data_dir TEXT,

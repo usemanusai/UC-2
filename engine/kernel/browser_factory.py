@@ -345,34 +345,64 @@ def _unlock_profile(user_data_dir: str, profile_directory: str):
 
 def _kill_all_chrome_processes():
     """
-    HARD RESET: Kills all running chrome.exe and chromedriver.exe processes.
-    Ensures no zombie processes are locking the profile or the debugging port.
+    TARGETED RESET: Kills only automation-spawned Chrome processes and all
+    chromedriver.exe instances.  The user's personal (manually-opened) Chrome
+    windows are NEVER terminated.
+
+    Identification heuristics (any match → kill):
+      • --remote-debugging-port   in command line
+      • --disable-blink-features=AutomationControlled
+      • temp_sessions             in command line (our profile directory)
     """
-    logger.info("[BrowserFactory] Performing hard process reset (killing all Chrome/Driver instances)...")
+    logger.info("[BrowserFactory] Performing targeted process reset (automation Chrome + all ChromeDriver)...")
+
+    _AUTOMATION_MARKERS = (
+        "--remote-debugging-port",
+        "--disable-blink-features=automationcontrolled",
+        "temp_sessions",
+    )
+
     try:
-        if platform.system() == "Windows":
-            # Kill chrome.exe
-            subprocess.run(
-                ["taskkill", "/F", "/IM", "chrome.exe", "/T"],
-                capture_output=True, timeout=10,
-                creationflags=subprocess.CREATE_NO_WINDOW
-            )
-            # Kill chromedriver.exe (traditional and undetected variants)
-            subprocess.run(
-                ["taskkill", "/F", "/IM", "chromedriver.exe", "/T"],
-                capture_output=True, timeout=10,
-                creationflags=subprocess.CREATE_NO_WINDOW
-            )
-            subprocess.run(
-                ["taskkill", "/F", "/IM", "undetected_chromedriver.exe", "/T"],
-                capture_output=True, timeout=10,
-                creationflags=subprocess.CREATE_NO_WINDOW
-            )
-        else:
-            subprocess.run(["pkill", "-9", "-f", "chrome"], capture_output=True, timeout=10)
-            subprocess.run(["pkill", "-9", "-f", "chromedriver"], capture_output=True, timeout=10)
+        import psutil
+    except ImportError:
+        # Fallback: if psutil is unavailable, kill chromedriver only
+        logger.warning("[BrowserFactory] psutil not available — killing chromedriver only (skipping chrome.exe to protect personal browser)")
+        try:
+            if platform.system() == "Windows":
+                subprocess.run(["taskkill", "/F", "/IM", "chromedriver.exe", "/T"], capture_output=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+                subprocess.run(["taskkill", "/F", "/IM", "undetected_chromedriver.exe", "/T"], capture_output=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+            else:
+                subprocess.run(["pkill", "-9", "-f", "chromedriver"], capture_output=True, timeout=10)
+        except Exception as e:
+            logger.warning(f"[BrowserFactory] Fallback chromedriver kill failed: {e}")
+        return
+
+    killed_count = 0
+    try:
+        for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+            try:
+                pname = (proc.info.get("name") or "").lower()
+                cmdline_parts = proc.info.get("cmdline") or []
+                cmdline_str = " ".join(cmdline_parts).lower()
+
+                if pname in ("chromedriver.exe", "chromedriver", "undetected_chromedriver.exe"):
+                    logger.info(f"[BrowserFactory] Killing chromedriver (PID {proc.pid})")
+                    proc.kill()
+                    killed_count += 1
+                    continue
+
+                if pname in ("chrome.exe", "chrome"):
+                    if any(marker in cmdline_str for marker in _AUTOMATION_MARKERS):
+                        logger.info(f"[BrowserFactory] Killing automation Chrome (PID {proc.pid})")
+                        proc.kill()
+                        killed_count += 1
+                    # else: skip — this is the user's personal browser
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                continue
     except Exception as e:
-        logger.warning(f"[BrowserFactory] Process kill failed or timed out: {e}")
+        logger.warning(f"[BrowserFactory] Targeted process kill failed: {e}")
+
+    logger.info(f"[BrowserFactory] Targeted reset complete — killed {killed_count} automation process(es).")
 
 
 def get_short_path_name(long_name: str) -> str:
@@ -1186,8 +1216,8 @@ def _launch_chrome_with_timeout(fresh_options, headless, use_subprocess, version
                         _cfg_result = {"ok": False}  # shared result holder
                         def _cfg_ext_wrapper(_drv, _dirs, _timeout, _result):
                             try:
-                                _cfg_ext(_drv, _dirs, timeout=_timeout)
-                                _result["ok"] = True
+                                _ok = _cfg_ext(_drv, _dirs, timeout=_timeout)
+                                _result["ok"] = bool(_ok)
                             except Exception:
                                 _result["ok"] = False
 
@@ -1510,8 +1540,8 @@ def create_chrome(
                     _cfg_result2 = {"ok": False}
                     def _cfg_ext_wrapper2(_drv, _dirs, _timeout, _result):
                         try:
-                            _cfg_ext2(_drv, _dirs, timeout=_timeout)
-                            _result["ok"] = True
+                            _ok = _cfg_ext2(_drv, _dirs, timeout=_timeout)
+                            _result["ok"] = bool(_ok)
                         except Exception:
                             _result["ok"] = False
 
@@ -1522,6 +1552,7 @@ def create_chrome(
                         daemon=True,
                     )
                     _univ_cfg_thread.start()
+                    _univ_cfg_thread._result = _cfg_result2           # accessible for join check
                     driver._ext_cfg_thread = _univ_cfg_thread          # joinable before navigation
                     driver._ext_configured_universal = True
                     _print_log(

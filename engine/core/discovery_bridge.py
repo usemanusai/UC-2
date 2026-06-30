@@ -362,42 +362,60 @@ def _capture_accessibility_tree(
         open_commands.append("wait 800")
         
     # Map workflow rules configured for 'before_open_url' or 'page_dom_ready' (or sequential rules)
-    workflow_cmds = []
+    before_open_cmds = []
+    after_open_cmds = []
     if fields_sequence:
         for field in fields_sequence:
             if field.get("type") == "workflow_rule":
                 timing = field.get("timing", {})
                 has_any_trigger = any(t.get("enabled", False) for t in timing.values())
-                is_enabled_for_hooks = timing.get("before_open_url", {}).get("enabled") or timing.get("page_dom_ready", {}).get("enabled")
-                if is_enabled_for_hooks or not has_any_trigger:
-                    actions = field.get("actions", {})
+                is_before_open = timing.get("before_open_url", {}).get("enabled")
+                is_page_ready = timing.get("page_dom_ready", {}).get("enabled")
+                if not (is_before_open or is_page_ready or not has_any_trigger):
+                    continue  # skip rules with other timing hooks (e.g. after_capture)
+                actions = field.get("actions", {})
+                
+                # Collect the commands for this rule
+                rule_cmds = []
+                
+                # 1. basic_click
+                click_act = actions.get("basic_click", {})
+                if click_act.get("enabled") and click_act.get("selector"):
+                    sel = click_act["selector"].replace('"', "'")
+                    rule_cmds.append(f"find first \"{sel}\" click")
+                    rule_cmds.append("wait 1000")
                     
-                    # 1. basic_click
-                    click_act = actions.get("basic_click", {})
-                    if click_act.get("enabled") and click_act.get("selector"):
-                        sel = click_act["selector"].replace('"', "'")
-                        workflow_cmds.append(f"find first \"{sel}\" click")
-                        workflow_cmds.append("wait 1000")
-                        
-                    # 2. basic_type
-                    type_act = actions.get("basic_type", {})
-                    if type_act.get("enabled") and type_act.get("selector"):
-                        sel = type_act["selector"].replace('"', "'")
-                        val = type_act.get("value", "")
-                        resolved_val = val.replace("{email}", "test_user@example.com").replace("{password}", "TestPassword123!")
-                        workflow_cmds.append(f"find first \"{sel}\" fill \"{resolved_val}\"")
-                        workflow_cmds.append("wait 500")
-                        
-                    # 3. basic_wait
-                    wait_act = actions.get("basic_wait", {})
-                    if wait_act.get("enabled"):
-                        ms = wait_act.get("ms", 500)
-                        workflow_cmds.append(f"wait {ms}")
+                # 2. basic_type
+                type_act = actions.get("basic_type", {})
+                if type_act.get("enabled") and type_act.get("selector"):
+                    sel = type_act["selector"].replace('"', "'")
+                    val = type_act.get("value", "")
+                    resolved_val = val.replace("{email}", "test_user@example.com").replace("{password}", "TestPassword123!")
+                    rule_cmds.append(f"find first \"{sel}\" fill \"{resolved_val}\"")
+                    rule_cmds.append("wait 500")
+                    
+                # 3. basic_wait
+                wait_act = actions.get("basic_wait", {})
+                if wait_act.get("enabled"):
+                    ms = wait_act.get("ms", 500)
+                    rule_cmds.append(f"wait {ms}")
+
+                # Route commands to before or after based on timing
+                if is_before_open:
+                    before_open_cmds.extend(rule_cmds)
+                else:
+                    after_open_cmds.extend(rule_cmds)
+
+    # Execute before_open workflow commands BEFORE navigating
+    if before_open_cmds:
+        open_commands.extend(before_open_cmds)
 
     open_commands.append(f"open {target_url}")
     open_commands.append("wait 3000")
-    if workflow_cmds:
-        open_commands.extend(workflow_cmds)
+
+    # Execute after_open workflow commands AFTER navigation
+    if after_open_cmds:
+        open_commands.extend(after_open_cmds)
 
     open_args = global_opts + open_commands
     stdout, stderr, code = _run_agent_browser(open_args, timeout=60, selected_proxy=selected_proxy, selected_ua=selected_ua)

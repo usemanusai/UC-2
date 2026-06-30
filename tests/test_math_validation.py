@@ -275,6 +275,17 @@ class TestStateEngine(unittest.TestCase):
             db_path = os.path.join(tmpdir, "test.db")
             db = LockFreeStateDB(db_path)
             
+            # Create the state_registry table first (LockFreeStateDB only enables WAL,
+            # table creation is the caller's responsibility — matching browser_reinstaller.py)
+            def tx_create(conn):
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS state_registry (
+                        key TEXT PRIMARY KEY,
+                        value TEXT
+                    );
+                """)
+            db.run_concurrent_write(tx_create)
+            
             # Write key state
             def tx_write(conn):
                 conn.execute("INSERT OR REPLACE INTO state_registry (key, value) VALUES ('k1', 'v1')")

@@ -95,7 +95,7 @@ def configure_extensions_post_launch(
     driver,
     ext_dirs: Optional[list[str]] = None,
     timeout: float = 20.0,
-) -> None:
+) -> bool:
     """
     Called AFTER uc.Chrome() successfully attaches.  Uses CDP to:
       1. Enumerate all extension service worker targets (active + dormant).
@@ -110,13 +110,19 @@ def configure_extensions_post_launch(
         Unpacked extension directories (used to correlate extensions to configs).
     timeout : float
         Maximum seconds to wait/retry for extension targets.
+
+    Returns
+    -------
+    bool
+        True if ALL expected extensions were configured successfully.
     """
     if not EXT_CONFIGS:
-        return
+        return True  # nothing to configure = success
     try:
-        _configure_extensions(driver, ext_dirs, timeout)
+        return _configure_extensions(driver, ext_dirs, timeout)
     except Exception as e:
         logger.warning(f"[ExtConfig] Post-launch extension configuration failed: {e}")
+        return False
 
 
 def _get_chrome_debug_port(driver) -> Optional[int]:
@@ -319,7 +325,7 @@ def _get_or_create_target_ws(base_url: str, target_id: str, existing_ws_url: str
     return f"ws://127.0.0.1:{base_url.split(':')[-1]}/devtools/page/{target_id}"
 
 
-def _configure_extensions(driver, ext_dirs: Optional[list[str]], timeout: float) -> None:
+def _configure_extensions(driver, ext_dirs: Optional[list[str]], timeout: float) -> bool:
     """
     Main implementation: find extension service workers, match them to
     EXT_CONFIGS rules, and inject chrome.storage.local settings via CDP.
@@ -452,6 +458,7 @@ def _configure_extensions(driver, ext_dirs: Optional[list[str]], timeout: float)
         if len(configured) < len(EXT_CONFIGS):
             time.sleep(2)
 
+    success = len(configured) >= len(EXT_CONFIGS)
     if configured:
         logger.info(f"[ExtConfig] ✓ Done — configured {len(configured)} extension(s): {configured}")
     else:
@@ -460,6 +467,7 @@ def _configure_extensions(driver, ext_dirs: Optional[list[str]], timeout: float)
             f"(debug port={cdp_port}). "
             f"rektCaptcha will use its DEFAULT settings (Auto-Open=OFF, Auto-Solve=OFF)."
         )
+    return success
 
 
 

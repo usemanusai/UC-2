@@ -3782,10 +3782,13 @@ def open_undetected_browser_with_options(
         try:
             import json as _prefs_json, shutil as _prefs_sh, os as _prefs_os
             _profile_dir_name = profile_name if profile_name else "Default"
-            _prefs_path = _prefs_os.path.join(user_data_dir, _profile_dir_name, "Preferences")
-            # Also handle the case where user_data_dir IS the profile dir
-            if not _prefs_os.path.isfile(_prefs_path):
-                _prefs_path = _prefs_os.path.join(user_data_dir, "Preferences")
+            _profile_dir_full = _prefs_os.path.join(user_data_dir, _profile_dir_name)
+            # CRITICAL: Always create the profile directory first so the Preferences
+            # file is written to the correct location that Chrome actually reads.
+            # Previously this fell back to user_data_dir/Preferences (root) which
+            # Chrome completely ignores — causing Developer Mode to stay OFF.
+            _prefs_os.makedirs(_profile_dir_full, exist_ok=True)
+            _prefs_path = _prefs_os.path.join(_profile_dir_full, "Preferences")
 
             # Wipe _metadata from every unpacked extension dir so Chrome accepts them
             _unpack_root_v = _prefs_os.path.normpath(
@@ -8084,11 +8087,14 @@ def check_accounts_logic(
                             print_action("[Extensions] Toggled Developer Mode. Patiently waiting 3.0s for Chrome to load and initialize extensions...")
                             _t.sleep(3.0)
                             
-                            # Verify and configure rektCaptcha settings directly in its context before target URL navigation
-                            try:
-                                verify_and_configure_rektcaptcha(browser)
-                            except Exception as _vce:
-                                print_action(f"{Fore.YELLOW}[Extensions] Warning during rektCaptcha configuration: {_vce}{Style.RESET_ALL}")
+                            
+                            # NOTE: verify_and_configure_rektcaptcha(browser) was REMOVED here.
+                            # It used Selenium navigation (browser.get) to open chrome://extensions/
+                            # and chrome-extension://popup.html on the MAIN thread, which clashed
+                            # with the background CDP configurator thread and caused Chrome crashes
+                            # ("invalid session id: session deleted as browser closed connection").
+                            # Extension configuration is handled exclusively by the background
+                            # _ext_cfg_thread via CDP — see browser_factory.py _cfg_ext_wrapper.
                                 
                             # Always navigate to website_link — never back to about:blank
                             # (_current_url_before was about:blank since start_url=None at launch)
@@ -10464,37 +10470,48 @@ def handle_auto_discovery():
             }
             
             # Map workflow rules configured for 'before_open_url' or 'page_dom_ready' (or sequential rules)
-            workflow_cmds = []
+            before_open_cmds = []
+            after_open_cmds = []
             if 'fields_sequence' in globals() and fields_sequence:
                 for field in fields_sequence:
                     if field.get("type") == "workflow_rule":
                         timing = field.get("timing", {})
                         has_any_trigger = any(t.get("enabled", False) for t in timing.values())
-                        is_enabled_for_hooks = timing.get("before_open_url", {}).get("enabled") or timing.get("page_dom_ready", {}).get("enabled")
-                        if is_enabled_for_hooks or not has_any_trigger:
-                            actions = field.get("actions", {})
+                        is_before_open = timing.get("before_open_url", {}).get("enabled")
+                        is_page_ready = timing.get("page_dom_ready", {}).get("enabled")
+                        if not (is_before_open or is_page_ready or not has_any_trigger):
+                            continue  # skip rules with other timing hooks
+                        actions = field.get("actions", {})
+                        
+                        rule_cmds = []
+                        
+                        # 1. basic_click
+                        click_act = actions.get("basic_click", {})
+                        if click_act.get("enabled") and click_act.get("selector"):
+                            sel = click_act["selector"].replace('"', "'")
+                            rule_cmds.append(f"find first \"{sel}\" click")
+                            rule_cmds.append("wait 1000")
                             
-                            # 1. basic_click
-                            click_act = actions.get("basic_click", {})
-                            if click_act.get("enabled") and click_act.get("selector"):
-                                sel = click_act["selector"].replace('"', "'")
-                                workflow_cmds.append(f"find first \"{sel}\" click")
-                                workflow_cmds.append("wait 1000")
-                                
-                            # 2. basic_type
-                            type_act = actions.get("basic_type", {})
-                            if type_act.get("enabled") and type_act.get("selector"):
-                                sel = type_act["selector"].replace('"', "'")
-                                val = type_act.get("value", "")
-                                resolved_val = val.replace("{email}", test_user).replace("{password}", test_pass)
-                                workflow_cmds.append(f"find first \"{sel}\" fill \"{resolved_val}\"")
-                                workflow_cmds.append("wait 500")
-                                
-                            # 3. basic_wait
-                            wait_act = actions.get("basic_wait", {})
-                            if wait_act.get("enabled"):
-                                ms = wait_act.get("ms", 500)
-                                workflow_cmds.append(f"wait {ms}")
+                        # 2. basic_type
+                        type_act = actions.get("basic_type", {})
+                        if type_act.get("enabled") and type_act.get("selector"):
+                            sel = type_act["selector"].replace('"', "'")
+                            val = type_act.get("value", "")
+                            resolved_val = val.replace("{email}", test_user).replace("{password}", test_pass)
+                            rule_cmds.append(f"find first \"{sel}\" fill \"{resolved_val}\"")
+                            rule_cmds.append("wait 500")
+                            
+                        # 3. basic_wait
+                        wait_act = actions.get("basic_wait", {})
+                        if wait_act.get("enabled"):
+                            ms = wait_act.get("ms", 500)
+                            rule_cmds.append(f"wait {ms}")
+
+                        # Route commands based on timing
+                        if is_before_open:
+                            before_open_cmds.extend(rule_cmds)
+                        else:
+                            after_open_cmds.extend(rule_cmds)
                                 
             history_actions = []
             step_limit = 6
@@ -10527,11 +10544,17 @@ def handle_auto_discovery():
                         cmd_list.append(f"eval {js_single_line}")
                         cmd_list.append("wait 800")
                     
+                    # Execute before_open workflow commands BEFORE navigating
+                    if before_open_cmds:
+                        cmd_list.extend(before_open_cmds)
+                    
                     # Step 1: Open the target URL and wait for it to settle down
                     cmd_list.append(f"open {target_url}")
                     cmd_list.append("wait 3000")
-                    if workflow_cmds:
-                        cmd_list.extend(workflow_cmds)
+                    
+                    # Execute after_open workflow commands AFTER navigation
+                    if after_open_cmds:
+                        cmd_list.extend(after_open_cmds)
                 else:
                     action_type = last_decision.get("action_type")
                     target_ref = last_decision.get("target_ref")
