@@ -7723,8 +7723,12 @@ def check_account(
                         while time.time() - _start_time < _timeout:
                             for _slv_key, _slv_sel in _capture_sels.items():
                                 try:
-                                    _slv_el = _safe_find_element(browser, By.CSS_SELECTOR, _slv_sel.strip(), timeout=0.5, description=f"static-validation target '{_slv_sel}'")
-                                    if _slv_el:
+                                    try:
+                                        _run_sync(browser.switch_to.default_content())
+                                    except Exception:
+                                        pass
+                                    _slv_el = _find_element_in_frames(browser, By.CSS_SELECTOR, _slv_sel.strip())
+                                    if _slv_el and _run_sync(_slv_el.is_displayed()):
                                         _slv_passed = True
                                         print_action(
                                             f"{Fore.GREEN}[Static Link Validation] CSS selector "
@@ -7738,28 +7742,52 @@ def check_account(
                             time.sleep(_poll_interval)
                             
                         if not _slv_passed:
-                            # Save diagnostics on failure
-                            os.makedirs(results_folder, exist_ok=True)
-                            _diag_prefix = f"static_val_failed_{email.replace('@', '_').replace('.', '_')}"
-                            _diag_img_path = os.path.join(results_folder, f"{_diag_prefix}.png")
-                            _diag_html_path = os.path.join(results_folder, f"{_diag_prefix}.html")
+                            # Verify if logged in using global indicators (prevent false negatives on email/ID verification walls)
+                            print_action("[Static Link Validation] Target selectors not found. Verifying logged-in status...")
                             try:
-                                browser.save_screenshot(_diag_img_path)
-                                print_action(f"{Fore.YELLOW}[Diagnostics] Saved failure screenshot to: {_diag_img_path}{Style.RESET_ALL}")
-                            except Exception as _scr_err:
-                                print_action(f"{Fore.RED}[Diagnostics] Failed to save screenshot: {_scr_err}{Style.RESET_ALL}")
-                            try:
-                                with open(_diag_html_path, "w", encoding="utf-8") as _html_f:
-                                    _html_f.write(browser.page_source)
-                                print_action(f"{Fore.YELLOW}[Diagnostics] Saved failure page source to: {_diag_html_path}{Style.RESET_ALL}")
-                            except Exception as _html_err:
-                                print_action(f"{Fore.RED}[Diagnostics] Failed to save page source: {_html_err}{Style.RESET_ALL}")
+                                _run_sync(browser.switch_to.default_content())
+                            except Exception:
+                                pass
+                            _logged_in_detected = False
+                            for _lis in ["button.m-logout", "[at-attr='logout']", ".l-sidebar__avatar"]:
+                                try:
+                                    _lis_el = _find_element_in_frames(browser, By.CSS_SELECTOR, _lis)
+                                    if _lis_el and _run_sync(_lis_el.is_displayed()):
+                                        _logged_in_detected = True
+                                        print_action(f"{Fore.GREEN}[Static Link Validation] Active logged-in indicator '{_lis}' found.{Style.RESET_ALL}")
+                                        break
+                                except Exception:
+                                    pass
+                            
+                            if _logged_in_detected:
+                                _slv_passed = True
+                                print_action(
+                                    f"{Fore.GREEN}[Static Link Validation] Capture selectors not found, "
+                                    f"but active logged-in session confirmed. Marking account VALID.{Style.RESET_ALL}"
+                                )
+                            else:
+                                # Save diagnostics on failure
+                                os.makedirs(results_folder, exist_ok=True)
+                                _diag_prefix = f"static_val_failed_{email.replace('@', '_').replace('.', '_')}"
+                                _diag_img_path = os.path.join(results_folder, f"{_diag_prefix}.png")
+                                _diag_html_path = os.path.join(results_folder, f"{_diag_prefix}.html")
+                                try:
+                                    browser.save_screenshot(_diag_img_path)
+                                    print_action(f"{Fore.YELLOW}[Diagnostics] Saved failure screenshot to: {_diag_img_path}{Style.RESET_ALL}")
+                                except Exception as _scr_err:
+                                    print_action(f"{Fore.RED}[Diagnostics] Failed to save screenshot: {_scr_err}{Style.RESET_ALL}")
+                                try:
+                                    with open(_diag_html_path, "w", encoding="utf-8") as _html_f:
+                                        _html_f.write(browser.page_source)
+                                    print_action(f"{Fore.YELLOW}[Diagnostics] Saved failure page source to: {_diag_html_path}{Style.RESET_ALL}")
+                                except Exception as _html_err:
+                                    print_action(f"{Fore.RED}[Diagnostics] Failed to save page source: {_html_err}{Style.RESET_ALL}")
 
-                            print_action(
-                                f"{Fore.RED}[Static Link Validation] URL matched but NO "
-                                f"CSS capture selectors found after waiting — marking account "
-                                f"INVALID.{Style.RESET_ALL}"
-                            )
+                                print_action(
+                                    f"{Fore.RED}[Static Link Validation] URL matched but NO "
+                                    f"CSS capture selectors found after waiting — marking account "
+                                    f"INVALID.{Style.RESET_ALL}"
+                                )
                     else:
                         print_action(
                             f"{Fore.YELLOW}[Static Link Validation] Toggle is ON but no "
@@ -7848,8 +7876,12 @@ def check_account(
                         while time.time() - _start_time < _timeout:
                             for _slv_key, _slv_sel in _capture_sels.items():
                                 try:
-                                    _slv_el = _safe_find_element(browser, By.CSS_SELECTOR, _slv_sel.strip(), timeout=0.5, description=f"static-validation target '{_slv_sel}'")
-                                    if _slv_el:
+                                    try:
+                                        _run_sync(browser.switch_to.default_content())
+                                    except Exception:
+                                        pass
+                                    _slv_el = _find_element_in_frames(browser, By.CSS_SELECTOR, _slv_sel.strip())
+                                    if _slv_el and _run_sync(_slv_el.is_displayed()):
                                         _slv_passed = True
                                         print_action(
                                             f"{Fore.GREEN}[Static Link Validation] CSS selector "
@@ -7863,28 +7895,52 @@ def check_account(
                             time.sleep(_poll_interval)
                             
                         if not _slv_passed:
-                            # Save diagnostics on failure
-                            os.makedirs(results_folder, exist_ok=True)
-                            _diag_prefix = f"static_val_failed_{email.replace('@', '_').replace('.', '_')}"
-                            _diag_img_path = os.path.join(results_folder, f"{_diag_prefix}.png")
-                            _diag_html_path = os.path.join(results_folder, f"{_diag_prefix}.html")
+                            # Verify if logged in using global indicators (prevent false negatives on email/ID verification walls)
+                            print_action("[Static Link Validation] Target selectors not found. Verifying logged-in status...")
                             try:
-                                browser.save_screenshot(_diag_img_path)
-                                print_action(f"{Fore.YELLOW}[Diagnostics] Saved failure screenshot to: {_diag_img_path}{Style.RESET_ALL}")
-                            except Exception as _scr_err:
-                                print_action(f"{Fore.RED}[Diagnostics] Failed to save screenshot: {_scr_err}{Style.RESET_ALL}")
-                            try:
-                                with open(_diag_html_path, "w", encoding="utf-8") as _html_f:
-                                    _html_f.write(browser.page_source)
-                                print_action(f"{Fore.YELLOW}[Diagnostics] Saved failure page source to: {_diag_html_path}{Style.RESET_ALL}")
-                            except Exception as _html_err:
-                                print_action(f"{Fore.RED}[Diagnostics] Failed to save page source: {_html_err}{Style.RESET_ALL}")
+                                _run_sync(browser.switch_to.default_content())
+                            except Exception:
+                                pass
+                            _logged_in_detected = False
+                            for _lis in ["button.m-logout", "[at-attr='logout']", ".l-sidebar__avatar"]:
+                                try:
+                                    _lis_el = _find_element_in_frames(browser, By.CSS_SELECTOR, _lis)
+                                    if _lis_el and _run_sync(_lis_el.is_displayed()):
+                                        _logged_in_detected = True
+                                        print_action(f"{Fore.GREEN}[Static Link Validation] Active logged-in indicator '{_lis}' found.{Style.RESET_ALL}")
+                                        break
+                                except Exception:
+                                    pass
+                            
+                            if _logged_in_detected:
+                                _slv_passed = True
+                                print_action(
+                                    f"{Fore.GREEN}[Static Link Validation] Capture selectors not found, "
+                                    f"but active logged-in session confirmed. Marking account VALID.{Style.RESET_ALL}"
+                                )
+                            else:
+                                # Save diagnostics on failure
+                                os.makedirs(results_folder, exist_ok=True)
+                                _diag_prefix = f"static_val_failed_{email.replace('@', '_').replace('.', '_')}"
+                                _diag_img_path = os.path.join(results_folder, f"{_diag_prefix}.png")
+                                _diag_html_path = os.path.join(results_folder, f"{_diag_prefix}.html")
+                                try:
+                                    browser.save_screenshot(_diag_img_path)
+                                    print_action(f"{Fore.YELLOW}[Diagnostics] Saved failure screenshot to: {_diag_img_path}{Style.RESET_ALL}")
+                                except Exception as _scr_err:
+                                    print_action(f"{Fore.RED}[Diagnostics] Failed to save screenshot: {_scr_err}{Style.RESET_ALL}")
+                                try:
+                                    with open(_diag_html_path, "w", encoding="utf-8") as _html_f:
+                                        _html_f.write(browser.page_source)
+                                    print_action(f"{Fore.YELLOW}[Diagnostics] Saved failure page source to: {_diag_html_path}{Style.RESET_ALL}")
+                                except Exception as _html_err:
+                                    print_action(f"{Fore.RED}[Diagnostics] Failed to save page source: {_html_err}{Style.RESET_ALL}")
 
-                            print_action(
-                                f"{Fore.RED}[Static Link Validation] URL matched but NO "
-                                f"CSS capture selectors found after waiting — marking account "
-                                f"INVALID.{Style.RESET_ALL}"
-                            )
+                                print_action(
+                                    f"{Fore.RED}[Static Link Validation] URL matched but NO "
+                                    f"CSS capture selectors found after waiting — marking account "
+                                    f"INVALID.{Style.RESET_ALL}"
+                                )
                     else:
                         print_action(
                             f"{Fore.YELLOW}[Static Link Validation] Toggle is ON but no "
