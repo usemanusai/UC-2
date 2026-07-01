@@ -3611,28 +3611,43 @@ def load_chrome_extensions(options, return_dirs: bool = False):
                 try:
                     with open(bg_js, "r", encoding="utf-8") as bf:
                         bg_content = bf.read()
-                    if "/* REKTCAPTCHA AUTO-FORCE-ON START */" not in bg_content:
-                        force_on_code = """
+                    # Strip any existing injection block (old callback-style OR new async)
+                    # so we never stack duplicates across hot-reload cycles.
+                    _start_tag = "/* REKTCAPTCHA AUTO-FORCE-ON START */"
+                    _end_tag   = "/* REKTCAPTCHA AUTO-FORCE-ON END */"
+                    if _start_tag in bg_content:
+                        _s = bg_content.find(_start_tag)
+                        _e = bg_content.find(_end_tag)
+                        if _e != -1:
+                            bg_content = bg_content[:_s] + bg_content[_e + len(_end_tag):]
+                        else:
+                            bg_content = bg_content[bg_content.find(_start_tag) + len(_start_tag):]
+                        bg_content = bg_content.lstrip("\r\n")
+                    # Use async/await so the storage write is guaranteed to complete
+                    # before the original onInstalled handler can read (and overwrite) keys.
+                    force_on_code = """\
 /* REKTCAPTCHA AUTO-FORCE-ON START */
-try {
-    chrome.storage.local.set({
-        recaptcha_auto_open: true,
-        recaptcha_auto_solve: true,
-        recaptcha_click_delay_time: 300,
-        recaptcha_solve_delay_time: 1000
-    }, function() {
-        console.log("[rektCaptcha] Forced Auto-Open and Auto-Solve to true.");
-    });
-} catch(e) {
-    console.error("[rektCaptcha] Failed to force settings:", e);
-}
+(async () => {
+    try {
+        await chrome.storage.local.set({
+            recaptcha_auto_open: true,
+            recaptcha_auto_solve: true,
+            recaptcha_click_delay_time: 300,
+            recaptcha_solve_delay_time: 1000
+        });
+        console.log("[rektCaptcha] Auto-Force-On: recaptcha_auto_open=true, recaptcha_auto_solve=true (async/await guaranteed).");
+    } catch(e) {
+        console.error("[rektCaptcha] Auto-Force-On failed:", e);
+    }
+})();
 /* REKTCAPTCHA AUTO-FORCE-ON END */
 """
-                        with open(bg_js, "w", encoding="utf-8") as bf:
-                            bf.write(force_on_code + bg_content)
-                        print_action(f"{Fore.GREEN}[Extensions] Injected Auto-Force-On code into background.js for rektCaptcha: {ext_dir}{Style.RESET_ALL}")
+                    with open(bg_js, "w", encoding="utf-8") as bf:
+                        bf.write(force_on_code + bg_content)
+                    print_action(f"{Fore.GREEN}[Extensions] Injected async Auto-Force-On into background.js for rektCaptcha: {ext_dir}{Style.RESET_ALL}")
                 except Exception as bge:
                     print_action(f"{Fore.YELLOW}[Extensions] Warning injecting background.js settings: {bge}{Style.RESET_ALL}")
+
 
     if all_dirs:
         # Remove any stale --load-extension args first

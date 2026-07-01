@@ -670,6 +670,13 @@ def _launch_physical_chrome(chrome_path: str, user_data_dir: str, profile_direct
         "--no-first-run",
         "--no-default-browser-check",
         "--remote-allow-origins=*",
+        # ── ANTI-DETECTION: suppress navigator.webdriver at the Blink level ──
+        # Without this, reCAPTCHA detects automation and either hides the
+        # standard anchor iframe (so rektCaptcha content script never fires)
+        # or serves the hardest image challenge which cannot be auto-solved.
+        "--disable-blink-features=AutomationControlled",
+        # Disable automation info-bar banner (belt-and-suspenders)
+        "--disable-infobars",
     ])
     
     # Merge extra arguments from options (Incognito, Proxy, UA, etc.)
@@ -1125,7 +1132,59 @@ def _launch_chrome_with_timeout(fresh_options, headless, use_subprocess, version
                     # Verify Liveness
                     logger.info(f"[BrowserFactory] Verifying driver liveness...")
                     driver.execute_script("return 1")
-                    
+
+                    # ── ANTI-DETECTION: Patch navigator.webdriver via CDP ─────
+                    # Page.addScriptToEvaluateOnNewDocument runs the script at the
+                    # very start of every new document in every frame (including
+                    # cross-origin reCAPTCHA iframes).  This is the same mechanism
+                    # undetected_chromedriver uses, but it is absent here because
+                    # we launch Chrome physically and attach — UC's patcher never
+                    # runs.  Without this patch, navigator.webdriver === true and
+                    # reCAPTCHA refuses to render the anchor iframe that rektCaptcha
+                    # hooks into, so captcha solving never fires.
+                    try:
+                        _stealth_script = """
+(function() {
+    // Mask the webdriver flag — primary reCAPTCHA detection vector
+    try {
+        Object.defineProperty(navigator, 'webdriver', {
+            get: () => undefined,
+            configurable: true
+        });
+    } catch(e) {}
+
+    // Restore chrome.runtime so extension-detection heuristics pass
+    try {
+        if (!window.chrome) window.chrome = {};
+        if (!window.chrome.runtime) window.chrome.runtime = {};
+    } catch(e) {}
+
+    // Mask plugins length (real browsers have plugins; headless/webdriver has 0)
+    try {
+        Object.defineProperty(navigator, 'plugins', {
+            get: () => { var p = [1,2,3,4,5]; p.item = function(i){return p[i];}; p.namedItem = function(){return null;}; p.refresh = function(){}; return p; },
+            configurable: true
+        });
+    } catch(e) {}
+
+    // Restore language arrays
+    try {
+        Object.defineProperty(navigator, 'languages', {
+            get: () => ['en-US', 'en'],
+            configurable: true
+        });
+    } catch(e) {}
+})();
+"""
+                        driver.execute_cdp_cmd(
+                            "Page.addScriptToEvaluateOnNewDocument",
+                            {"source": _stealth_script}
+                        )
+                        _print_log("Anti-detection CDP patch applied (navigator.webdriver=undefined on all frames).")
+                    except Exception as _cdp_stealth_e:
+                        _print_log(f"Anti-detection CDP patch skipped: {_cdp_stealth_e}", "WARNING")
+                    # ─────────────────────────────────────────────────────────────
+
                     # Set a timeout for navigation specifically
                     driver.set_page_load_timeout(30)
                     
