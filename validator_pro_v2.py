@@ -7687,8 +7687,20 @@ def check_account(
                         if not browser.current_url.startswith(redirect_prefix):
                             print_action(f"[Static Link Validation] Redirect link specified. Redirecting to {redirect_link} first...")
                             try:
+                                trigger_lifecycle_hook("before_redirect", {
+                                    "browser": browser,
+                                    "email": email,
+                                    "password": password,
+                                    "capture_settings": capture_settings
+                                })
                                 browser.get(redirect_link)
                                 print_action(f"Redirected to {redirect_link} successfully.")
+                                trigger_lifecycle_hook("after_redirect", {
+                                    "browser": browser,
+                                    "email": email,
+                                    "password": password,
+                                    "capture_settings": capture_settings
+                                })
                                 time.sleep(2)
                             except Exception as e:
                                 print_action(f"{Fore.RED}Failed to redirect to {redirect_link}: {e}{Style.RESET_ALL}")
@@ -7700,6 +7712,8 @@ def check_account(
                         if k not in _LOGIN_SELECTOR_KEYS
                         and v and isinstance(v, str) and v.strip()
                     }
+                    print_action(f"[DEBUG] Static Link Validation: all selectors in capture_settings: {list(capture_settings.get('css_selectors', {}).keys())}")
+                    print_action(f"[DEBUG] Static Link Validation: non-login selectors to check: {list(_capture_sels.keys())}")
                     if _capture_sels:
                         for _slv_key, _slv_sel in _capture_sels.items():
                             try:
@@ -7771,8 +7785,20 @@ def check_account(
                         if not browser.current_url.startswith(redirect_prefix):
                             print_action(f"[Static Link Validation] Redirect link specified. Redirecting to {redirect_link} first...")
                             try:
+                                trigger_lifecycle_hook("before_redirect", {
+                                    "browser": browser,
+                                    "email": email,
+                                    "password": password,
+                                    "capture_settings": capture_settings
+                                })
                                 browser.get(redirect_link)
                                 print_action(f"Redirected to {redirect_link} successfully.")
+                                trigger_lifecycle_hook("after_redirect", {
+                                    "browser": browser,
+                                    "email": email,
+                                    "password": password,
+                                    "capture_settings": capture_settings
+                                })
                                 time.sleep(2)
                             except Exception as e:
                                 print_action(f"{Fore.RED}Failed to redirect to {redirect_link}: {e}{Style.RESET_ALL}")
@@ -7784,6 +7810,8 @@ def check_account(
                         if k not in _LOGIN_SELECTOR_KEYS
                         and v and isinstance(v, str) and v.strip()
                     }
+                    print_action(f"[DEBUG] Static Link Validation: all selectors in capture_settings: {list(capture_settings.get('css_selectors', {}).keys())}")
+                    print_action(f"[DEBUG] Static Link Validation: non-login selectors to check: {list(_capture_sels.keys())}")
                     if _capture_sels:
                         for _slv_key, _slv_sel in _capture_sels.items():
                             try:
@@ -7862,8 +7890,20 @@ def check_account(
             time.sleep(5)
 
             try:
+                trigger_lifecycle_hook("before_redirect", {
+                    "browser": browser,
+                    "email": email,
+                    "password": password,
+                    "capture_settings": capture_settings
+                })
                 browser.get(redirect_link)
                 print_action(f"Redirected to {redirect_link} successfully.")
+                trigger_lifecycle_hook("after_redirect", {
+                    "browser": browser,
+                    "email": email,
+                    "password": password,
+                    "capture_settings": capture_settings
+                })
                 # Capture details again if necessary
                 save_valid_account(
                     email, password, results_folder, browser, capture_settings
@@ -8162,7 +8202,7 @@ def check_accounts_logic(
                             # Strategy 2: Modern path via extensions-manager shadow root.
                             # Strategy 3: Deep shadow walk (Chrome 125+ flattened tree).
                             res = browser.execute_script("""
-                                (function() {
+                                return (function() {
                                     // --- Strategy 1: Privileged chrome.developerPrivate API ---
                                     try {
                                         if (typeof chrome !== 'undefined' && chrome.developerPrivate && chrome.developerPrivate.updateProfileConfiguration) {
