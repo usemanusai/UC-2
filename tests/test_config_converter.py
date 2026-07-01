@@ -105,5 +105,47 @@ class TestConfigConverter(unittest.TestCase):
         self.assertEqual(parsed_dict["css_selector_password"], "input[name='pass']")
         self.assertEqual(parsed_dict["css_selector_submit"], "button.submit")
 
+    def test_request_body_selector_derivation(self):
+        # 1. URL encoded payload test
+        url_encoded_script = (
+            "REQUEST POST \"https://api.site.com/auth\"\n"
+            "  CONTENT \"email_address=<USER>&secret_code=<PASS>&action=login\"\n"
+            "  CONTENTTYPE \"application/x-www-form-urlencoded\"\n"
+            "KEYCHECK\n"
+            "  KEY SUCCESS Contains \"Welcome\""
+        )
+        res = ConfigConverter.to_native(url_encoded_script, ConfigFormat.LOLI)
+        self.assertTrue(res.success)
+        config = res.data
+        self.assertEqual(config["website_target_link"], "https://api.site.com/auth")
+        self.assertEqual(config["css_selector_email"], "input[name='email_address'], [name='email_address']")
+        self.assertEqual(config["css_selector_password"], "input[name='secret_code'], [name='secret_code']")
+
+        # 2. JSON payload test
+        json_script = (
+            "REQUEST POST \"https://api.site.com/login\"\n"
+            "  CONTENT \"{\\\"usr\\\": \\\"<USER>\\\", \\\"pwd\\\": \\\"<PASS>\\\"}\"\n"
+            "  CONTENTTYPE \"application/json\"\n"
+        )
+        res = ConfigConverter.to_native(json_script, ConfigFormat.LOLI)
+        self.assertTrue(res.success)
+        config = res.data
+        self.assertEqual(config["css_selector_email"], "input[name='usr'], [name='usr']")
+        self.assertEqual(config["css_selector_password"], "input[name='pwd'], [name='pwd']")
+
+    def test_javascript_selector_analysis(self):
+        js_script = (
+            "NAVIGATE \"https://site.com\"\n"
+            "EXECUTEJS \"document.querySelector('#user-email').value = '<USER>'\"\n"
+            "EXECUTEJS \"document.getElementById('user-pass').value = '<PASS>'\"\n"
+            "EXECUTEJS \"document.querySelector('button.login-button').click()\"\n"
+        )
+        res = ConfigConverter.to_native(js_script, ConfigFormat.LOLI)
+        self.assertTrue(res.success)
+        config = res.data
+        self.assertEqual(config["css_selector_email"], "#user-email")
+        self.assertEqual(config["css_selector_password"], "#user-pass")
+        self.assertEqual(config["css_selector_submit"], "button.login-button")
+
 if __name__ == '__main__':
     unittest.main()
