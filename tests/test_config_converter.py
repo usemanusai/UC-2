@@ -180,6 +180,9 @@ class TestConfigConverter(unittest.TestCase):
             "css_selector_email": "#usr",
             "css_selector_password": "#pwd",
             "css_selector_submit": "#login",
+            "jitter_enabled": "False",
+            "hwid_spoof_enabled": "False",
+            "isolation_enabled": "False",
             "fields_sequence": [
                 {"id": "website_target_link", "type": "default"},
                 {"id": "css_selector_email", "type": "default"},
@@ -205,6 +208,47 @@ class TestConfigConverter(unittest.TestCase):
         idx_submit = next(i for i, l in enumerate(lines) if "Click" in l and "#login" in l)
         
         self.assertTrue(idx_nav < idx_email < idx_click < idx_delay < idx_pass < idx_submit)
+
+    def test_advanced_stealth_proxy_and_captcha_conversions(self):
+        # 1. Parse config with captcha solver and proxies enabled
+        script_content = (
+            "[SETTINGS]\n"
+            "{\n"
+            "  \"NeedsProxies\": true\n"
+            "}\n"
+            "[SCRIPT]\n"
+            "NAVIGATE \"https://testsite.com\"\n"
+            "SOLVECAPTCHA ReCaptchaV2 \"key\" \"url\" -> VAR \"token\"\n"
+            "KEYCHECK\n"
+            "  KEY SUCCESS Contains \"Dashboard\""
+        )
+        res = ConfigConverter.to_native(script_content, ConfigFormat.LOLI)
+        self.assertTrue(res.success)
+        config = res.data
+        self.assertEqual(config["proxy_enabled"], "True")
+        self.assertEqual(config["rektcaptcha_enabled"], "True")
+        self.assertEqual(config["hwid_spoof_enabled"], "True")
+        self.assertEqual(config["isolation_enabled"], "True")
+
+        # 2. Serialize config with proxy, captcha solver, and HWID fingerprinting enabled
+        sample_config = {
+            "website_target_link": "https://example.com/register",
+            "proxy_enabled": "True",
+            "rektcaptcha_enabled": "True",
+            "hwid_spoof_enabled": "True",
+            "isolation_enabled": "True",
+            "jitter_enabled": "True"
+        }
+        res_ext = ConfigConverter.to_external(sample_config, ConfigFormat.LOLI)
+        self.assertTrue(res_ext.success)
+        script = res_ext.data
+        
+        self.assertIn('"NeedsProxies": true', script)
+        self.assertIn("USEPROXY TRUE", script)
+        self.assertIn("SOLVECAPTCHA ReCaptchaV2", script)
+        self.assertIn("WebGLRenderingContext.prototype.getParameter", script)
+        self.assertIn("AudioBuffer.prototype.getChannelData", script)
+        self.assertIn("window.localStorage.clear()", script)
 
 if __name__ == '__main__':
     unittest.main()

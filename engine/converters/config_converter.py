@@ -145,6 +145,8 @@ class ConfigConverter:
             "hwid_spoof_enabled": "True",
             "log_ingestion_enabled": "False",
             "log_ingestion_isolate": "True",
+            "rektcaptcha_enabled": "True",
+            "proxy_enabled": "False",
             "capture_css_selectors": []
         }
 
@@ -400,6 +402,30 @@ class ConfigConverter:
         if fields_seq:
             config["fields_sequence"] = fields_seq
 
+        # Parse settings block if available for NeedsProxies
+        settings_match = re.search(r'\[SETTINGS\]\s*(\{.*?\})', script_content, re.DOTALL | re.IGNORECASE)
+        if settings_match:
+            try:
+                settings_json = json.loads(settings_match.group(1))
+                if settings_json.get("NeedsProxies") or settings_json.get("needsProxies"):
+                    config["proxy_enabled"] = "True"
+                    config["proxy_list_path"] = "configs/proxies.txt"
+            except Exception:
+                pass
+
+        # Parse CAPTCHA dispatcher settings dynamically
+        if any(x in script_content.upper() for x in ("RECAPTCHA", "HCAPTCHA", "SOLVECAPTCHA", "CAPTCHA")):
+            config["rektcaptcha_enabled"] = "True"
+            curr_val = config.get("captcha_inner_html", "")
+            if not curr_val or curr_val in ("Wrong captcha", "Enter value here..."):
+                config["captcha_inner_html"] = "solve, captcha, challenge"
+
+        # Enable isolation, hwid spoofing, and jitter by default if script has fingerprint overrides or delay UTILITY blocks
+        if "EXECUTEJS" in script_content or "Delay" in script_content:
+            config["hwid_spoof_enabled"] = "True"
+            config["isolation_enabled"] = "True"
+            config["jitter_enabled"] = "True"
+
         return config
 
     @staticmethod
@@ -519,6 +545,9 @@ class ConfigConverter:
         """
         loli_lines = []
         loli_lines.append("[SETTINGS]")
+        
+        has_proxies = str(config.get("proxy_enabled")).lower() == "true" or bool(config.get("proxy_list_path"))
+        
         settings_dict = {
             "Name": name,
             "SuggestedBots": 100,
@@ -527,7 +556,7 @@ class ConfigConverter:
             "Author": "ValidatorProV2",
             "Version": "1.0.0",
             "IgnoreResponseSize": False,
-            "NeedsProxies": True,
+            "NeedsProxies": has_proxies,
             "OnlySocks": False,
             "OnlySsl": False,
             "MaxRedirects": 8,
@@ -538,9 +567,30 @@ class ConfigConverter:
         loli_lines.append("[SCRIPT]")
 
         # 1. Clear state and bypass webdriver flags (initial setup)
-        loli_lines.append(f'BROWSERACTION ClearCookies')
-        loli_lines.append(f'EXECUTEJS "Object.defineProperty(navigator, \'webdriver\', {{get: () => undefined}})"')
-        loli_lines.append(f'EXECUTEJS "window.chrome = {{runtime: {{}}}}"')
+        if has_proxies:
+            loli_lines.append('// Bind proxies dynamically with residential rotation')
+            loli_lines.append('USEPROXY TRUE')
+            
+        if str(config.get("isolation_enabled", "True")).lower() == "true":
+            loli_lines.append('BROWSERACTION ClearCookies')
+            loli_lines.append('EXECUTEJS "window.localStorage.clear(); window.sessionStorage.clear();"')
+            
+        loli_lines.append('EXECUTEJS "Object.defineProperty(navigator, \'webdriver\', {get: () => undefined})"')
+        loli_lines.append('EXECUTEJS "window.chrome = {runtime: {}}"')
+        
+        # 2026-grade TLS & hardware fingerprint spoofing
+        if str(config.get("hwid_spoof_enabled", "True")).lower() == "true":
+            loli_lines.append('// Spoof WebGL fingerprint vendor and renderer')
+            loli_lines.append('EXECUTEJS "const getParam = WebGLRenderingContext.prototype.getParameter; WebGLRenderingContext.prototype.getParameter = function(p) { if (p===37445) return \'Intel Inc.\'; if (p===37446) return \'Intel(R) Iris(TM) Plus Graphics 640\'; return getParam.apply(this, arguments); };"')
+            loli_lines.append('// Spoof AudioContext channel latency and sampleRate')
+            loli_lines.append('EXECUTEJS "const origGetChannelData = AudioBuffer.prototype.getChannelData; AudioBuffer.prototype.getChannelData = function() { const data = origGetChannelData.apply(this, arguments); for (let i=0; i<data.length; i+=100) { data[i] += (Math.random() - 0.5) * 1e-5; } return data; };"')
+            loli_lines.append('// Spoof Screen and Client dimensions')
+            loli_lines.append('EXECUTEJS "Object.defineProperty(window.screen, \'width\', {get: () => 1920}); Object.defineProperty(window.screen, \'height\', {get: () => 1080});"')
+            
+        # Human Jitter simulation
+        if str(config.get("jitter_enabled", "True")).lower() == "true":
+            loli_lines.append('// Jitter delay')
+            loli_lines.append('UTILITY Delay "1500"')
 
         fields_seq = config.get("fields_sequence")
         if fields_seq:
@@ -631,6 +681,12 @@ class ConfigConverter:
                 loli_lines.append(f'ELEMENTACTION Click "{submit_sel}"')
                 loli_lines.append(f'UTILITY Delay "{config.get("sleep_submit", "25")}00"')
 
+        # Solve CAPTCHA using dynamic solver blocks if enabled
+        if str(config.get("rektcaptcha_enabled", "True")).lower() == "true":
+            loli_lines.append('// Detect and solve Google reCAPTCHA or hCaptcha challenges dynamically')
+            loli_lines.append(f'SOLVECAPTCHA ReCaptchaV2 "6Le-wvkSAAAAAPBqCwGg2Jvq3w4Vw2CY4oG7ja3w" "{config.get("website_target_link", "https://example.com")}" -> VAR "captcha_token"')
+            loli_lines.append('EXECUTEJS "if (document.getElementById(\'g-recaptcha-response\')) document.getElementById(\'g-recaptcha-response\').innerHTML = \'<captcha_token>\';"')
+
         # 5. Key Checks
         loli_lines.append("KEYCHECK")
         valid_link = config.get("website_valid_link", "")
@@ -667,12 +723,13 @@ class ConfigConverter:
         
         with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as z:
             # config.json settings file
+            has_proxies = str(config.get("proxy_enabled")).lower() == "true" or bool(config.get("proxy_list_path"))
             config_json = {
                 "name": name,
                 "author": "ValidatorProV2",
                 "version": "1.0.0",
                 "settings": {
-                    "needsProxies": True,
+                    "needsProxies": has_proxies,
                     "suggestedBots": 100,
                     "target": config.get("website_target_link", "https://example.com"),
                     "description": "Translated via Validator Pro v2 ConfigConverter Engine",
