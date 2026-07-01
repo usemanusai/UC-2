@@ -83,7 +83,7 @@ _chromedriver_cache_lock = threading.Lock()
 # SECTION 1: Chrome Version Detection (File metadata, NOT folder/registry)
 # =============================================================================
 
-def _find_chrome_binary() -> Optional[str]:
+def _find_chrome_binary(prefer_chromium: bool = False) -> Optional[str]:
     """
     Locates the actual Chrome binary on the system.
     Scans all known installation directories on Windows, Linux, and macOS.
@@ -95,10 +95,25 @@ def _find_chrome_binary() -> Optional[str]:
          typically far behind the user's real Chrome, causing
          chromedriver mismatches and session-not-created errors.
     
+    If prefer_chromium is True, prioritize Playwright Chromium first so we can
+    use unbranded Chromium for loading extensions.
+    
     Returns the absolute path to the Chrome executable, or None.
     """
     if platform.system() == "Windows":
-        # Strategy 1 (PRIMARY): Search for REAL Google Chrome installations
+        # Strategy A: Playwright Chromium
+        playwright_exe = None
+        user_profile = os.environ.get("USERPROFILE")
+        if user_profile:
+            import glob as _glob
+            playwright_pattern = os.path.join(user_profile, "AppData", "Local", "ms-playwright", "chromium-*", "chrome-win64", "chrome.exe")
+            matches = _glob.glob(playwright_pattern)
+            if matches:
+                matches.sort(reverse=True)
+                playwright_exe = matches[0]
+
+        # Strategy B: REAL Google Chrome installations
+        chrome_exe = None
         candidate_dirs = []
         for env_var in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"]:
             base = os.environ.get(env_var)
@@ -116,20 +131,23 @@ def _find_chrome_binary() -> Optional[str]:
         for d in candidate_dirs:
             exe_path = os.path.join(d, "chrome.exe")
             if os.path.isfile(exe_path):
-                logger.info(f"[BrowserFactory] Found REAL Chrome binary: {exe_path}")
-                return exe_path
+                chrome_exe = exe_path
+                break
 
-        # Strategy 2 (FALLBACK): Playwright Chromium — only if no real Chrome found
-        user_profile = os.environ.get("USERPROFILE")
-        if user_profile:
-            import glob as _glob
-            playwright_pattern = os.path.join(user_profile, "AppData", "Local", "ms-playwright", "chromium-*", "chrome-win64", "chrome.exe")
-            matches = _glob.glob(playwright_pattern)
-            if matches:
-                matches.sort(reverse=True)
-                exe_path = matches[0]
-                logger.warning(f"[BrowserFactory] No real Chrome found — falling back to Playwright Chromium: {exe_path}")
-                return exe_path
+        if prefer_chromium:
+            if playwright_exe:
+                logger.info(f"[BrowserFactory] Preferring Playwright Chromium (extension friendly): {playwright_exe}")
+                return playwright_exe
+            if chrome_exe:
+                logger.info(f"[BrowserFactory] Fallback to Google Chrome: {chrome_exe}")
+                return chrome_exe
+        else:
+            if chrome_exe:
+                logger.info(f"[BrowserFactory] Found REAL Chrome binary: {chrome_exe}")
+                return chrome_exe
+            if playwright_exe:
+                logger.warning(f"[BrowserFactory] No real Chrome found — falling back to Playwright Chromium: {playwright_exe}")
+                return playwright_exe
     else:
         for name in ["google-chrome", "google-chrome-stable", "chromium-browser", "chromium"]:
             try:
@@ -141,7 +159,7 @@ def _find_chrome_binary() -> Optional[str]:
     return None
 
 
-def detect_chrome_version() -> Optional[int]:
+def detect_chrome_version(prefer_chromium: bool = False) -> Optional[int]:
     """
     Detects the installed Chrome major version from the ACTUAL BINARY FILE.
     
@@ -151,12 +169,12 @@ def detect_chrome_version() -> Optional[int]:
     Windows priority:
       1. PowerShell FileVersionInfo (reads the actual PE header of chrome.exe)
       2. Folder structure fallback (less reliable, kept as last resort)
-    Linux/Mac:
+     Linux/Mac:
       1. chrome --version CLI
     
     Returns the major version as int (e.g. 138) or None.
     """
-    chrome_path = _find_chrome_binary()
+    chrome_path = _find_chrome_binary(prefer_chromium=prefer_chromium)
 
     if platform.system() == "Windows" and chrome_path:
         # Strategy 1: PowerShell FileVersionInfo (THE ground truth)
@@ -706,7 +724,7 @@ def _launch_physical_chrome(chrome_path: str, user_data_dir: str, profile_direct
         return None, None
 
 
-def _launch_chrome_with_timeout(fresh_options, headless, use_subprocess, version_to_use, user_data_dir=None, profile_directory=None, chrome_path=None, timeout_seconds=45, start_url=None):
+def _launch_chrome_with_timeout(fresh_options, headless, use_subprocess, version_to_use, user_data_dir=None, profile_directory=None, chrome_path=None, timeout_seconds=45, start_url=None, prefer_chromium=False):
     """
     Launches uc.Chrome() in a separate thread with a hard timeout.
     """
@@ -849,50 +867,44 @@ def _launch_chrome_with_timeout(fresh_options, headless, use_subprocess, version
                         # to control a newer Chrome version → session-not-created.
                         if _cached_chromedriver_path and os.path.isfile(_cached_chromedriver_path):
                             driver_exe = _cached_chromedriver_path
-                            _print_log(f"Using cached chromedriver: {driver_exe}")
+                            _print_log(f"Found cached driver matching Chrome: {driver_exe}")
                         else:
-                            _local_driver = os.path.join(os.getcwd(), "chromedriver.exe")
-                            if not os.path.isfile(_local_driver):
-                                _sib_driver = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "chromedriver.exe"))
-                                if os.path.isfile(_sib_driver):
-                                    _local_driver = _sib_driver
-                            
+                            # 1. First attempt: verify if local workspace chromedriver matches version.
+                            # On Windows, we look for chromedriver.exe in the workspace root.
+                            _local_driver = os.path.normpath(
+                                os.path.join(
+                                    os.path.dirname(os.path.abspath(__file__)),
+                                    "..", "..", "chromedriver.exe"
+                                )
+                            )
                             _is_valid_win = False
                             _local_cd_version_ok = False
-                            if os.path.isfile(_local_driver):
+                            if platform.system() == "Windows" and os.path.isfile(_local_driver):
                                 try:
-                                    with open(_local_driver, "rb") as _df:
-                                        _magic = _df.read(2)
-                                        if _magic == b"MZ":
-                                            # Try executing to ensure it is a valid Win32 application
-                                            # NOTE: subprocess already imported at module level — no local import needed
-                                            creationflags = 0
-                                            if platform.system() == "Windows":
-                                                creationflags = subprocess.CREATE_NO_WINDOW
-                                            # Run with a short timeout and check for WinError 193/OSError
-                                            res = subprocess.run(
-                                                [_local_driver, "--version"],
-                                                capture_output=True,
-                                                text=True,
-                                                timeout=5,
-                                                creationflags=creationflags
-                                            )
-                                            _is_valid_win = True
-                                            # 2026-06-04 FIX: Also verify major version matches Chrome.
-                                            # A workspace older chromedriver version cannot control a newer Chrome version.
-                                            if res.returncode == 0 and res.stdout.strip():
-                                                _cd_ver_match = re.search(r'(\d+)\.', res.stdout.strip())
-                                                if _cd_ver_match:
-                                                    _cd_major = int(_cd_ver_match.group(1))
-                                                    _chrome_major = detect_chrome_version()
-                                                    if _chrome_major and _cd_major == _chrome_major:
-                                                        _local_cd_version_ok = True
-                                                        _print_log(f"Local chromedriver v{_cd_major} matches Chrome v{_chrome_major}.")
+                                    res = subprocess.run(
+                                        [_local_driver, "--version"],
+                                        capture_output=True,
+                                        text=True,
+                                        timeout=4,
+                                        creationflags=subprocess.CREATE_NO_WINDOW,
+                                    )
+                                    if res.returncode == 0:
+                                        _is_valid_win = True
+                                        # 2026-06-04 FIX: Also verify major version matches Chrome.
+                                        # A workspace older chromedriver version cannot control a newer Chrome version.
+                                        if res.returncode == 0 and res.stdout.strip():
+                                            _cd_ver_match = re.search(r'(\d+)\.', res.stdout.strip())
+                                            if _cd_ver_match:
+                                                _cd_major = int(_cd_ver_match.group(1))
+                                                _chrome_major = detect_chrome_version(prefer_chromium=prefer_chromium)
+                                                if _chrome_major and _cd_major == _chrome_major:
+                                                    _local_cd_version_ok = True
+                                                    _print_log(f"Local chromedriver v{_cd_major} matches Chrome v{_chrome_major}.")
+                                                else:
+                                                    if _chrome_major is None:
+                                                        _print_log(f"Local chromedriver v{_cd_major} does NOT match (Chrome version undetected). Skipping.", "WARNING")
                                                     else:
-                                                        if _chrome_major is None:
-                                                            _print_log(f"Local chromedriver v{_cd_major} does NOT match (Chrome version undetected). Skipping.", "WARNING")
-                                                        else:
-                                                            _print_log(f"Local chromedriver v{_cd_major} does NOT match Chrome v{_chrome_major}. Skipping.", "WARNING")
+                                                        _print_log(f"Local chromedriver v{_cd_major} does NOT match Chrome v{_chrome_major}. Skipping.", "WARNING")
                                 except Exception as test_e:
                                     _print_log(f"Verification of local chromedriver failed: {test_e}. Bypassing.", "WARNING")
 
@@ -911,6 +923,8 @@ def _launch_chrome_with_timeout(fresh_options, headless, use_subprocess, version
                                     # Set socket timeout to prevent autoinstaller from hanging indefinitely
                                     import socket
                                     socket.setdefaulttimeout(15)
+                                    # Set environment variable to force Selenium Manager to use the exact Chrome path
+                                    os.environ["SE_CHROMEDRIVER"] = ""
                                 except Exception:
                                     pass
 
@@ -919,7 +933,7 @@ def _launch_chrome_with_timeout(fresh_options, headless, use_subprocess, version
                                 
                                 # Check user cache directory first for already resolved driver matching the version
                                 try:
-                                    major_ver = detect_chrome_version()
+                                    major_ver = detect_chrome_version(prefer_chromium=prefer_chromium)
                                     user_profile = os.environ.get("USERPROFILE")
                                     if user_profile and major_ver:
                                         import glob as _glob
@@ -1326,6 +1340,22 @@ def create_chrome(
                           binary is spawned; Chrome is controlled via raw WebSocket
                           CDP.  Requires: pip install selenium-driverless
     """
+    # Detect if we need to load extensions
+    prefer_chromium = False
+    _opts_args = []
+    if options:
+        if hasattr(options, '_arguments'):
+            _opts_args = list(options._arguments)
+        elif hasattr(options, 'arguments'):
+            _opts_args = list(options.arguments)
+        if any("load-extension" in str(a) for a in _opts_args):
+            prefer_chromium = True
+        elif getattr(options, "_extensions", None) or getattr(options, "_extension_files", None):
+            prefer_chromium = True
+    if extra_arguments:
+        if any("load-extension" in str(a) for a in extra_arguments):
+            prefer_chromium = True
+
     # ── ENGINE BRANCH: selenium-driverless (CDP-native, no chromedriver) ──────
     if driver_mode == "driverless":
         _print_log("[DriverMode] driverless selected — launching via selenium-driverless CDP engine.")
@@ -1356,7 +1386,7 @@ def create_chrome(
     global _factory_initialized
 
     # Step 1: Detect Chrome version from the actual binary PE header
-    detected_version = detect_chrome_version()
+    detected_version = detect_chrome_version(prefer_chromium=prefer_chromium)
     if detected_version:
         _print_log(f"Detected Chrome version: {detected_version}")
     else:
@@ -1441,7 +1471,7 @@ def create_chrome(
         _print_log(f"Init attempt {attempt}/{max_retries} (version_main={version_label})...")
 
         # Step 4: Launch with hard timeout protection (45 seconds)
-        chrome_path = _find_chrome_binary()
+        chrome_path = _find_chrome_binary(prefer_chromium=prefer_chromium)
         
         current_version = version_to_use
         if attempt == 1 and version_to_use and version_to_use >= 140:
@@ -1458,6 +1488,7 @@ def create_chrome(
             chrome_path=chrome_path,
             timeout_seconds=75,
             start_url=start_url,
+            prefer_chromium=prefer_chromium,
         )
 
         if driver:
