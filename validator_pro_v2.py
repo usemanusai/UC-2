@@ -518,6 +518,7 @@ var_jitter = tk.BooleanVar(value=True)
 var_isolation = tk.BooleanVar(value=True)
 var_hwid_spoof = tk.BooleanVar(value=True)
 var_developer_mode = tk.BooleanVar(value=True)  # Auto-enable Chrome Developer Mode for extensions
+var_rektcaptcha_enabled = tk.BooleanVar(value=True)  # rektCaptcha auto-solver (ON by default)
 var_openrouter_keys = tk.StringVar(value="")
 var_openrouter_model = tk.StringVar(value="google/gemini-2.0-flash-lite-preview-02-05:free")
 
@@ -3300,6 +3301,13 @@ def _patch_rektcaptcha_defaults(unpack_dir: str, stem: str) -> None:
     """
     if "rektcaptcha" not in stem.lower():
         return
+    # ── GLOBAL REKTCAPTCHA TOGGLE ─────────────────────────────────────────────
+    try:
+        if not var_rektcaptcha_enabled.get():
+            return  # Globally disabled via GUI toggle — skip all patching
+    except Exception:
+        pass  # pre-GUI startup path — proceed with default ON
+
     bg_js = os.path.join(unpack_dir, "background.js")
     if not os.path.isfile(bg_js):
         return
@@ -3606,6 +3614,22 @@ def load_chrome_extensions(options, return_dirs: bool = False):
         # Inject auto-force-on settings into background.js for rektCaptcha
         is_rekt = "rektcaptcha" in os.path.basename(ext_dir).lower()
         if is_rekt:
+            # ── GLOBAL REKTCAPTCHA TOGGLE ─────────────────────────────────────
+            _rekt_on = True
+            try:
+                _rekt_on = var_rektcaptcha_enabled.get()
+            except Exception:
+                pass  # pre-GUI startup path — default ON
+            if not _rekt_on:
+                # Skip this extension entirely: remove from all_dirs so it never
+                # ends up in --load-extension= and the configurator is never called.
+                print_action(
+                    f"{Fore.YELLOW}[rektCaptcha] Globally disabled via GUI toggle — "
+                    f"skipping extension directory: {os.path.basename(ext_dir)}{Style.RESET_ALL}"
+                )
+                all_dirs = [d for d in all_dirs if "rektcaptcha" not in os.path.basename(d).lower()]
+                continue
+            # ── Toggle is ON — proceed with bg.js injection ───────────────────
             bg_js = os.path.join(ext_dir, "background.js")
             if os.path.isfile(bg_js):
                 try:
@@ -5808,7 +5832,7 @@ def open_workflow_builder(existing_rule=None):
     lf_sec = tk.LabelFrame(left_column, text=" 🛡️ [SECURITY & ANTI-BOT ACTIONS] ", bg=colors["bg"], fg=colors["accent"], font=("Inter", 9, "bold"), padx=10, pady=8)
     lf_sec.pack(fill="x", pady=5)
     
-    r5 = make_row(lf_sec, vars_actions["security_captcha_enabled"], "Solve CAPTCHA")
+    r5 = make_row(lf_sec, vars_actions["security_captcha_enabled"], "Solve CAPTCHA  (🧩 rektCaptcha — requires Global Toggle ON in Advanced Settings)")
     combo_svc = ttk.Combobox(r5, textvariable=vars_actions["security_captcha_service"], values=["ai_captcha", "twocaptcha", "anticaptcha"], width=12, state="readonly")
     combo_svc.pack(side="left", padx=2)
     ent_svc_key = ttk.Entry(r5, textvariable=vars_actions["security_captcha_key"], width=20)
@@ -7441,34 +7465,36 @@ def check_account(
                 print_action(f"Opening website: {website_link}")
 
                 # ── WAIT FOR REKTCAPTCHA TO BE CONFIGURED BEFORE NAVIGATING ──
+                # Only wait if the rektCaptcha auto-solver is globally enabled.
                 # Join the extension configurator thread so Auto-Open=ON /
                 # Auto-Solve=ON are written into chrome.storage BEFORE the page loads.
-                _ext_thread = getattr(browser, "_ext_cfg_thread", None)
-                if _ext_thread is not None and _ext_thread.is_alive():
-                    print_action(
-                        f"{Fore.CYAN}[ExtConfig] Waiting for rektCaptcha configurator to finish "
-                        f"before navigating to target URL...{Style.RESET_ALL}"
-                    )
-                    _ext_thread.join(timeout=35)
-                    if _ext_thread.is_alive():
+                if var_rektcaptcha_enabled.get():
+                    _ext_thread = getattr(browser, "_ext_cfg_thread", None)
+                    if _ext_thread is not None and _ext_thread.is_alive():
                         print_action(
-                            f"{Fore.YELLOW}[ExtConfig] WARNING: configurator did not finish within 35s — "
-                            f"proceeding anyway (rektCaptcha may use default OFF settings).{Style.RESET_ALL}"
+                            f"{Fore.CYAN}[ExtConfig] Waiting for rektCaptcha configurator to finish "
+                            f"before navigating to target URL...{Style.RESET_ALL}"
                         )
-                    else:
-                        # Check the actual result, not just that the thread ended
-                        _cfg_ok = getattr(_ext_thread, "_result", {}).get("ok", False)
-                        if _cfg_ok:
+                        _ext_thread.join(timeout=35)
+                        if _ext_thread.is_alive():
                             print_action(
-                                f"{Fore.GREEN}[ExtConfig] ✓ rektCaptcha configured (Auto-Open=ON, Auto-Solve=ON). "
-                                f"Navigating to target URL now.{Style.RESET_ALL}"
+                                f"{Fore.YELLOW}[ExtConfig] WARNING: configurator did not finish within 35s — "
+                                f"proceeding anyway (rektCaptcha may use default OFF settings).{Style.RESET_ALL}"
                             )
                         else:
-                            print_action(
-                                f"{Fore.YELLOW}[ExtConfig] ✗ rektCaptcha configuration FAILED "
-                                f"(extension target not found or CDP inject error). "
-                                f"rektCaptcha will use DEFAULT settings (Auto-Open=OFF, Auto-Solve=OFF).{Style.RESET_ALL}"
-                            )
+                            # Check the actual result, not just that the thread ended
+                            _cfg_ok = getattr(_ext_thread, "_result", {}).get("ok", False)
+                            if _cfg_ok:
+                                print_action(
+                                    f"{Fore.GREEN}[ExtConfig] ✓ rektCaptcha configured (Auto-Open=ON, Auto-Solve=ON). "
+                                    f"Navigating to target URL now.{Style.RESET_ALL}"
+                                )
+                            else:
+                                print_action(
+                                    f"{Fore.YELLOW}[ExtConfig] ✗ rektCaptcha configuration FAILED "
+                                    f"(extension target not found or CDP inject error). "
+                                    f"rektCaptcha will use DEFAULT settings (Auto-Open=OFF, Auto-Solve=OFF).{Style.RESET_ALL}"
+                                )
 
                 if not _ensure_browser_session(browser, website_link):
                     print_action(f"{Fore.RED}[Account] Aborting check for {email}: browser session could not be established.{Style.RESET_ALL}")
@@ -10293,6 +10319,7 @@ def save_settings():
     settings['var_jitter'] = var_jitter.get()
     settings['var_reinstall'] = var_reinstall.get()
     settings['var_hwid_spoof'] = var_hwid_spoof.get()
+    settings['var_rektcaptcha_enabled'] = var_rektcaptcha_enabled.get()
     settings['var_driver_mode'] = var_driver_mode.get()
     # Log Ingestion Engine settings
     settings['var_log_ingestion_enabled'] = var_log_ingestion_enabled.get()
@@ -10520,6 +10547,7 @@ def load_settings():
         var_jitter.set(settings.get('var_jitter', False))
         var_reinstall.set(settings.get('var_reinstall', False))
         var_hwid_spoof.set(settings.get('var_hwid_spoof', False))
+        var_rektcaptcha_enabled.set(settings.get('var_rektcaptcha_enabled', True))
         var_driver_mode.set(settings.get('var_driver_mode', 'undetected'))
         # Log Ingestion Engine settings
         var_log_ingestion_enabled.set(settings.get('var_log_ingestion_enabled', False))
@@ -12662,24 +12690,39 @@ CreateToolTip(
     "Enable to load Chrome extensions from the chrome_extensions folder.",
 )
 
+# ── rektCaptcha sub-toggle (visible only when Load Chrome Extensions is ON) ──
+chk_rektcaptcha = ttk.Checkbutton(
+    frame_advanced,
+    text="  └ 🧩 rektCaptcha Auto-Solver",
+    variable=var_rektcaptcha_enabled,
+    command=save_settings,
+)
+chk_rektcaptcha.grid(column=0, row=1, padx=(40, 10), pady=(0, 5), sticky="w")
+CreateToolTip(
+    chk_rektcaptcha,
+    "When ON: rektCaptcha Chrome extension is loaded and Auto-Open / Auto-Solve are forced ON.\n"
+    "When OFF: rektCaptcha is completely excluded from every browser launch — extension not\n"
+    "loaded, bg.js not patched, extension configurator skipped. Saved between sessions.",
+)
+
 chk_disable_notifications = ttk.Checkbutton(
     frame_advanced,
     text="Disable Browser Notifications",
     variable=var_disable_notifications,
 )
-chk_disable_notifications.grid(column=0, row=1, padx=10, pady=5, sticky="w")
+chk_disable_notifications.grid(column=0, row=2, padx=10, pady=5, sticky="w")
 CreateToolTip(chk_disable_notifications, "Disable browser notifications.")
 
 chk_disable_infobars = ttk.Checkbutton(
     frame_advanced, text="Disable Infobars", variable=var_disable_infobars
 )
-chk_disable_infobars.grid(column=0, row=2, padx=10, pady=5, sticky="w")
+chk_disable_infobars.grid(column=0, row=3, padx=10, pady=5, sticky="w")
 CreateToolTip(chk_disable_infobars, "Disable infobars in the browser.")
 
 chk_start_maximized = ttk.Checkbutton(
     frame_advanced, text="Start Browser Maximized", variable=var_start_maximized
 )
-chk_start_maximized.grid(column=0, row=3, padx=10, pady=5, sticky="w")
+chk_start_maximized.grid(column=0, row=4, padx=10, pady=5, sticky="w")
 CreateToolTip(chk_start_maximized, "Start the browser in maximized mode.")
 
 chk_disable_extensions_option = ttk.Checkbutton(
@@ -12687,26 +12730,26 @@ chk_disable_extensions_option = ttk.Checkbutton(
     text="Disable Browser Extensions",
     variable=var_disable_extensions_option,
 )
-chk_disable_extensions_option.grid(column=0, row=4, padx=10, pady=5, sticky="w")
+chk_disable_extensions_option.grid(column=0, row=5, padx=10, pady=5, sticky="w")
 CreateToolTip(chk_disable_extensions_option, "Disable all browser extensions.")
 
 chk_headless = ttk.Checkbutton(
     frame_advanced, text="Run Browser in Headless Mode", variable=var_headless
 )
-chk_headless.grid(column=0, row=5, padx=10, pady=5, sticky="w")
+chk_headless.grid(column=0, row=6, padx=10, pady=5, sticky="w")
 CreateToolTip(chk_headless, "Run the browser in headless mode (no GUI).")
 
 chk_custom_user_agents = ttk.Checkbutton(
     frame_advanced, text="Use Custom User Agents", variable=var_custom_user_agents
 )
-chk_custom_user_agents.grid(column=0, row=6, padx=10, pady=5, sticky="w")
+chk_custom_user_agents.grid(column=0, row=7, padx=10, pady=5, sticky="w")
 CreateToolTip(
     chk_custom_user_agents, "Enable to use custom user agents from a file."
 )
 
 ttk.Button(
     frame_advanced, text="Select User Agents File", command=select_user_agents_file
-).grid(column=0, row=7, padx=10, pady=5, sticky="w")
+).grid(column=0, row=8, padx=10, pady=5, sticky="w")
 CreateToolTip(
     frame_advanced.children["!button"], "Select a text file containing custom user agents."
 )
@@ -12715,7 +12758,7 @@ CreateToolTip(
 chk_use_database = ttk.Checkbutton(
     frame_advanced, text="Use Databases", variable=var_use_database
 )
-chk_use_database.grid(column=0, row=8, padx=10, pady=5, sticky="w")
+chk_use_database.grid(column=0, row=9, padx=10, pady=5, sticky="w")
 CreateToolTip(
     chk_use_database,
     "Enable to use databases for tracking checked accounts.",
