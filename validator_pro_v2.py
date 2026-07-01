@@ -50,6 +50,7 @@ from datetime import datetime
 import json
 import webbrowser
 import requests
+from engine.converters.config_converter import ConfigConverter, ConfigFormat
 try:
     import locator
 except ImportError:
@@ -9377,6 +9378,242 @@ def select_user_agents_file():
         )
     else:
         print_action(f"{Fore.RED}No User Agents file selected.{Style.RESET_ALL}")
+def get_config_dict_from_gui():
+    """Gets the current config state as a dictionary from the GUI widgets."""
+    capture_selectors = []
+    try:
+        for frame in capture_css_selector_frames:
+            key = frame["key_entry"].get().strip()
+            selector = frame["selector_entry"].get().strip()
+            if key and selector and key != "Enter value here..." and selector != "Enter value here...":
+                capture_selectors.append({"key": key, "selector": selector})
+    except Exception:
+        pass
+
+    config = {
+        "website_target_link": entry_website_target_link.get() if 'entry_website_target_link' in globals() else "Enter value here...",
+        "website_valid_link": entry_website_valid_link.get() if 'entry_website_valid_link' in globals() else "Enter value here...",
+        "redirect_url": entry_redirect_link.get() if 'entry_redirect_link' in globals() else "Enter redirect link here...",
+        "css_selector_email": entry_css_selector_email.get() if 'entry_css_selector_email' in globals() else "Enter value here...",
+        "sleep_email": entry_sleep_email.get() if 'entry_sleep_email' in globals() else "25",
+        "css_selector_password": entry_css_selector_password.get() if 'entry_css_selector_password' in globals() else "Enter value here...",
+        "sleep_password": entry_sleep_password.get() if 'entry_sleep_password' in globals() else "25",
+        "css_selector_submit": entry_css_selector_submit.get() if 'entry_css_selector_submit' in globals() else "Enter value here...",
+        "sleep_submit": entry_sleep_submit.get() if 'entry_sleep_submit' in globals() else "25",
+        "css_selector_next_button": entry_css_selector_next_button.get() if 'entry_css_selector_next_button' in globals() else "Enter value here...",
+        "css_selector_next_button_password": entry_css_selector_next_button_password.get() if 'entry_css_selector_next_button_password' in globals() else "Enter value here...",
+        "invalid_redirect": entry_invalid_redirect.get() if 'entry_invalid_redirect' in globals() else "Enter value here...",
+        "invalid_error_selector": entry_invalid_error_selector.get() if 'entry_invalid_error_selector' in globals() else "Enter value here...",
+        "invalid_inner_html": entry_invalid_inner_html.get() if 'entry_invalid_inner_html' in globals() else "Wrong username or password",
+        "invalid_outer_html": entry_invalid_outer_html.get() if 'entry_invalid_outer_html' in globals() else "Enter value here...",
+        "captcha_redirect": entry_captcha_redirect.get() if 'entry_captcha_redirect' in globals() else "Enter value here...",
+        "captcha_error_selector": entry_captcha_error_selector.get() if 'entry_captcha_error_selector' in globals() else "Enter value here...",
+        "captcha_inner_html": entry_captcha_inner_html.get() if 'entry_captcha_inner_html' in globals() else "Wrong captcha",
+        "captcha_outer_html": entry_captcha_outer_html.get() if 'entry_captcha_outer_html' in globals() else "Enter value here...",
+        "redirect_link": entry_redirect_link.get() if 'entry_redirect_link' in globals() else "Enter redirect link here...",
+        "inner_html_capture": str(var_inner_html_capture.get()),
+        "outer_html_capture": str(var_outer_html_capture.get()),
+        "telegram_enabled": str(var_telegram_enabled.get()),
+        "telegram_bot_token": capture_telegram_bot_token.get().strip(),
+        "telegram_chat_id": capture_telegram_chat_id.get().strip(),
+        "openrouter_keys": var_openrouter_keys.get().strip(),
+        "openrouter_model": var_openrouter_model.get().strip(),
+        "proxy_list_path": var_proxy_list_path.get().strip(),
+        "cookie_list_path": var_cookie_list_path.get().strip(),
+        "isolation_enabled": str(var_isolation.get()),
+        "jitter_enabled": str(var_jitter.get()),
+        "reinstall_enabled": str(var_reinstall.get()),
+        "hwid_spoof_enabled": str(var_hwid_spoof.get()),
+        "log_ingestion_enabled": str(var_log_ingestion_enabled.get()),
+        "log_ingestion_isolate": str(var_log_ingestion_isolate.get()),
+        "capture_css_selectors": capture_selectors
+    }
+    return config
+
+
+def load_config_dict_to_gui(config):
+    """Loads a configuration dictionary into the GUI widgets."""
+    fg_color = colors.get("fg", "black") if 'colors' in globals() else "black"
+    
+    def set_entry(entry_widget, val):
+        if entry_widget and val is not None:
+            entry_widget.delete(0, tk.END)
+            entry_widget.insert(0, str(val))
+            try:
+                entry_widget.config(foreground=fg_color)
+            except Exception:
+                pass
+
+    if 'entry_website_target_link' in globals():
+        set_entry(entry_website_target_link, config.get("website_target_link"))
+    if 'entry_website_valid_link' in globals():
+        set_entry(entry_website_valid_link, config.get("website_valid_link"))
+    if 'entry_css_selector_email' in globals():
+        set_entry(entry_css_selector_email, config.get("css_selector_email"))
+    if 'entry_css_selector_password' in globals():
+        set_entry(entry_css_selector_password, config.get("css_selector_password"))
+    if 'entry_css_selector_submit' in globals():
+        set_entry(entry_css_selector_submit, config.get("css_selector_submit"))
+    if 'entry_sleep_submit' in globals():
+        set_entry(entry_sleep_submit, config.get("sleep_submit"))
+    if 'entry_css_selector_next_button' in globals():
+        set_entry(entry_css_selector_next_button, config.get("css_selector_next_button"))
+    if 'entry_css_selector_next_button_password' in globals():
+        set_entry(entry_css_selector_next_button_password, config.get("css_selector_next_button_password"))
+    if 'entry_sleep_email' in globals():
+        set_entry(entry_sleep_email, config.get("sleep_email"))
+    if 'entry_sleep_password' in globals():
+        set_entry(entry_sleep_password, config.get("sleep_password"))
+    if 'entry_invalid_redirect' in globals():
+        set_entry(entry_invalid_redirect, config.get("invalid_redirect"))
+    if 'entry_invalid_error_selector' in globals():
+        set_entry(entry_invalid_error_selector, config.get("invalid_error_selector"))
+    if 'entry_invalid_inner_html' in globals():
+        set_entry(entry_invalid_inner_html, config.get("invalid_inner_html"))
+    if 'entry_invalid_outer_html' in globals():
+        set_entry(entry_invalid_outer_html, config.get("invalid_outer_html"))
+    if 'entry_captcha_redirect' in globals():
+        set_entry(entry_captcha_redirect, config.get("captcha_redirect"))
+    if 'entry_captcha_error_selector' in globals():
+        set_entry(entry_captcha_error_selector, config.get("captcha_error_selector"))
+    if 'entry_captcha_inner_html' in globals():
+        set_entry(entry_captcha_inner_html, config.get("captcha_inner_html"))
+    if 'entry_captcha_outer_html' in globals():
+        set_entry(entry_captcha_outer_html, config.get("captcha_outer_html"))
+    if 'entry_redirect_link' in globals():
+        set_entry(entry_redirect_link, config.get("redirect_link") or config.get("redirect_url"))
+
+    def set_bool(var, val):
+        if var and val is not None:
+            var.set(str(val).lower() == "true")
+
+    set_bool(var_inner_html_capture, config.get("inner_html_capture"))
+    set_bool(var_outer_html_capture, config.get("outer_html_capture"))
+    set_bool(var_telegram_enabled, config.get("telegram_enabled"))
+
+    if config.get("telegram_bot_token") is not None:
+        capture_telegram_bot_token.set(config.get("telegram_bot_token"))
+    if config.get("telegram_chat_id") is not None:
+        capture_telegram_chat_id.set(config.get("telegram_chat_id"))
+    if config.get("openrouter_keys") is not None:
+        var_openrouter_keys.set(config.get("openrouter_keys"))
+    if config.get("openrouter_model") is not None:
+        var_openrouter_model.set(config.get("openrouter_model"))
+    if config.get("proxy_list_path") is not None:
+        var_proxy_list_path.set(config.get("proxy_list_path"))
+    if config.get("cookie_list_path") is not None:
+        var_cookie_list_path.set(config.get("cookie_list_path"))
+
+    set_bool(var_isolation, config.get("isolation_enabled"))
+    set_bool(var_jitter, config.get("jitter_enabled"))
+    set_bool(var_reinstall, config.get("reinstall_enabled"))
+    set_bool(var_hwid_spoof, config.get("hwid_spoof_enabled"))
+    set_bool(var_log_ingestion_enabled, config.get("log_ingestion_enabled"))
+    set_bool(var_log_ingestion_isolate, config.get("log_ingestion_isolate"))
+
+    try:
+        global capture_css_selector_frames
+        for frame_dict in list(capture_css_selector_frames):
+            frame_dict["frame"].destroy()
+        capture_css_selector_frames.clear()
+        
+        for item in config.get("capture_css_selectors", []):
+            add_capture_css_selector_frame(key=item["key"], selector=item["selector"], load=True)
+            
+        if not capture_css_selector_frames:
+            add_capture_css_selector_frame()
+    except Exception as e:
+        print_action(f"[WARN] Error updating Capture CSS Selector GUI: {e}")
+
+
+def import_external_config():
+    """Import and convert an external OpenBullet (.loli, .opk) or SilverBullet (.svb) configuration."""
+    from engine.converters.config_converter import ConfigConverter, ConfigFormat
+    
+    file_path = filedialog.askopenfilename(
+        initialdir=os.getcwd(),
+        title="Import External Configuration",
+        filetypes=(
+            ("All Supported Formats", "*.loli;*.opk;*.svb;*.spk"),
+            ("OpenBullet 1 / SilverBullet (.loli, .svb, .spk)", "*.loli;*.svb;*.spk"),
+            ("OpenBullet 2 Packaged (.opk)", "*.opk"),
+        ),
+    )
+    if not file_path:
+        return
+        
+    try:
+        ext = os.path.splitext(file_path)[1].lower()
+        if ext == ".opk":
+            with open(file_path, "rb") as f:
+                res = ConfigConverter.from_opk_bytes(f.read())
+        else:
+            fmt = ConfigFormat.LOLI if ext == ".loli" else ConfigFormat.SVB
+            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                res = ConfigConverter.to_native(f.read(), fmt)
+                
+        if res.success and res.data:
+            reset_to_default()
+            load_config_dict_to_gui(res.data)
+            messagebox.showinfo(
+                "Conversion Success",
+                f"Successfully translated external configuration:\n{os.path.basename(file_path)}"
+            )
+        else:
+            messagebox.showerror("Conversion Error", f"Failed to translate config: {res.error}")
+    except Exception as e:
+        messagebox.showerror("Import Error", f"An error occurred while importing external config: {e}")
+
+
+def export_external_config():
+    """Export the current GUI configuration to OpenBullet 1 (.loli), OpenBullet 2 (.opk), or SilverBullet (.svb) format."""
+    from engine.converters.config_converter import ConfigConverter, ConfigFormat
+    
+    file_path = filedialog.asksaveasfilename(
+        initialdir=os.getcwd(),
+        title="Export External Configuration",
+        defaultextension=".opk",
+        filetypes=(
+            ("OpenBullet 2 Packaged (.opk)", "*.opk"),
+            ("OpenBullet 1 LoliScript (.loli)", "*.loli"),
+            ("SilverBullet Config (.svb)", "*.svb"),
+        ),
+    )
+    if not file_path:
+        return
+        
+    try:
+        ext = os.path.splitext(file_path)[1].lower()
+        name = os.path.splitext(os.path.basename(file_path))[0]
+        
+        if ext == ".opk":
+            fmt = ConfigFormat.OPK
+        elif ext == ".loli":
+            fmt = ConfigFormat.LOLI
+        elif ext == ".svb":
+            fmt = ConfigFormat.SVB
+        else:
+            messagebox.showerror("Export Error", f"Unsupported file extension: {ext}")
+            return
+            
+        config_dict = get_config_dict_from_gui()
+        res = ConfigConverter.to_external(config_dict, fmt, name=name)
+        
+        if res.success and res.data:
+            if fmt == ConfigFormat.OPK:
+                with open(file_path, "wb") as f:
+                    f.write(res.data)
+            else:
+                with open(file_path, "w", encoding="utf-8") as f:
+                    f.write(res.data)
+            messagebox.showinfo(
+                "Export Success",
+                f"Successfully exported configuration to:\n{os.path.basename(file_path)}"
+            )
+        else:
+            messagebox.showerror("Export Error", f"Failed to serialize config: {res.error}")
+    except Exception as e:
+        messagebox.showerror("Export Error", f"An error occurred while exporting: {e}")
 
 
 def create_config():
@@ -13342,14 +13579,29 @@ ttk.Button(
 ).grid(column=0, row=4, padx=10, pady=5, sticky="w")
 CreateToolTip(frame_config.children["!button5"], "Save the current configuration state.")
 
-ttk.Button(
+btn_import_external = ttk.Button(
+    frame_config,
+    text="Import External Config (.loli, .opk, .svb)",
+    command=import_external_config,
+)
+btn_import_external.grid(column=0, row=5, padx=10, pady=5, sticky="w")
+CreateToolTip(btn_import_external, "Import and convert an external OpenBullet/SilverBullet configuration.")
+
+btn_export_external = ttk.Button(
+    frame_config,
+    text="Export External Config (.loli, .opk, .svb)",
+    command=export_external_config,
+)
+btn_export_external.grid(column=0, row=6, padx=10, pady=5, sticky="w")
+CreateToolTip(btn_export_external, "Export the current GUI configuration to OpenBullet/SilverBullet formats.")
+
+btn_reset_default = ttk.Button(
     frame_config,
     text="Reset to Default",
     command=reset_to_default,
-).grid(column=0, row=5, padx=10, pady=5, sticky="w")
-CreateToolTip(
-    frame_config.children["!button6"], "Reset all settings to their default values."
 )
+btn_reset_default.grid(column=0, row=7, padx=10, pady=5, sticky="w")
+CreateToolTip(btn_reset_default, "Reset all settings to their default values.")
 
 # -------------------
 # Account Inputs and Actions

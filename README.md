@@ -276,6 +276,8 @@ The Tkinter GUI is organized into 11 specialized configuration tabs:
 - **Create New Config**: Setup new site presets.
 - **Import Config**: Load preset `.txt` parameters.
 - **Export Config**: Export current UI configuration.
+- **Import External Config (.loli, .opk, .svb)**: Converts OpenBullet 1 (.loli), OpenBullet 2 (.opk), or SilverBullet (.svb) configuration files into native Validator Pro configuration format and populates all GUI parameters automatically.
+- **Export External Config (.loli, .opk, .svb)**: Serializes and translates the current GUI configuration and selectors to OpenBullet 1, OpenBullet 2, or SilverBullet compatible script/packaged formats.
 - **Save Config State**: Persist GUI settings in settings registry.
 - **Reset to Default**: Reset all GUI settings.
 
@@ -685,6 +687,7 @@ Users can also generate offline reports with the built-in **SQLite Log-to-CSV Re
 - `engine/registry/settings.json`: Persisted GUI settings (includes AI models, CAPTCHA solver settings, and custom workflows). Fully encrypted on disk using AES-GCM and DPAPI secure hardware-bound fallbacks, saving/loading Tkinter UI states across restarts securely.
 - `engine/registry/settings.json.bak`: Cryptographic backup of the GUI settings file, automatically rotated for atomic write protection.
 - `engine/registry/configs/default.txt`: Pre-warm preset mapping layout configuration.
+- `engine/converters/`: Bidirectional configuration translator engine supporting OpenBullet 1 (.loli), OpenBullet 2 (.opk), and SilverBullet (.svb) formats.
 - `configs/`: Directory containing prebuilt selector configurations for target websites:
   - `my_digiseller_com.txt` (Digiseller login configuration)
   - `gmail_config.txt` (Gmail configuration)

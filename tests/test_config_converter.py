@@ -1,0 +1,109 @@
+import unittest
+import os
+import json
+import zipfile
+from engine.converters.config_converter import ConfigConverter, ConfigFormat, ConversionResult
+
+class TestConfigConverter(unittest.TestCase):
+    def test_native_serialization_and_parsing(self):
+        sample_config = {
+            "website_target_link": "https://test.com/login",
+            "website_valid_link": "https://test.com/dashboard",
+            "css_selector_email": "#username",
+            "css_selector_password": "#password",
+            "css_selector_submit": ".btn-submit",
+            "invalid_inner_html": "Invalid login details",
+            "capture_css_selectors": [
+                {"key": "Balance", "selector": ".balance-value"},
+                {"key": "Expiry", "selector": "#exp-date"}
+            ]
+        }
+        
+        # Serialize to native config text
+        res = ConfigConverter.to_external(sample_config, ConfigFormat.NATIVE)
+        self.assertTrue(res.success)
+        native_text = res.data
+        self.assertIn("website_target_link=https://test.com/login", native_text)
+        self.assertIn("css_selector_key_1=Balance", native_text)
+        self.assertIn("css_selector_1=.balance-value", native_text)
+
+        # Parse back to native dict
+        parse_res = ConfigConverter.to_native(native_text, ConfigFormat.NATIVE)
+        self.assertTrue(parse_res.success)
+        parsed_dict = parse_res.data
+        
+        self.assertEqual(parsed_dict["website_target_link"], "https://test.com/login")
+        self.assertEqual(parsed_dict["css_selector_email"], "#username")
+        self.assertEqual(parsed_dict["invalid_inner_html"], "Invalid login details")
+        self.assertEqual(len(parsed_dict["capture_css_selectors"]), 2)
+        self.assertEqual(parsed_dict["capture_css_selectors"][0]["key"], "Balance")
+        self.assertEqual(parsed_dict["capture_css_selectors"][0]["selector"], ".balance-value")
+
+    def test_loli_serialization_and_parsing(self):
+        sample_config = {
+            "website_target_link": "https://example.com/signin",
+            "website_valid_link": "Welcome, User",
+            "css_selector_email": "#email_input",
+            "css_selector_password": "#password_input",
+            "css_selector_submit": "#submit_btn",
+            "invalid_inner_html": "Password is incorrect",
+            "captcha_inner_html": "Please solve CAPTCHA",
+            "capture_css_selectors": [
+                {"key": "Points", "selector": ".points-span"}
+            ]
+        }
+        
+        # Serialize to LoliScript
+        res = ConfigConverter.to_external(sample_config, ConfigFormat.LOLI, name="TestLoli")
+        self.assertTrue(res.success)
+        loli_script = res.data
+        
+        self.assertIn('NAVIGATE "https://example.com/signin"', loli_script)
+        self.assertIn('ELEMENTACTION SendKeys "#email_input" "<USER>"', loli_script)
+        self.assertIn('ELEMENTACTION Click "#submit_btn"', loli_script)
+        self.assertIn('KEY SUCCESS Contains "Welcome, User"', loli_script)
+        self.assertIn('KEY FAIL Contains "Password is incorrect"', loli_script)
+        self.assertIn('KEY RETRY Contains "Please solve CAPTCHA"', loli_script)
+        self.assertIn('PARSE "<SOURCE>" CSS ".points-span" "textContent" -> CAP "Points"', loli_script)
+
+        # Parse back LoliScript
+        parse_res = ConfigConverter.to_native(loli_script, ConfigFormat.LOLI)
+        self.assertTrue(parse_res.success)
+        parsed_dict = parse_res.data
+        
+        self.assertEqual(parsed_dict["website_target_link"], "https://example.com/signin")
+        self.assertEqual(parsed_dict["css_selector_email"], "#email_input")
+        self.assertEqual(parsed_dict["css_selector_password"], "#password_input")
+        self.assertEqual(parsed_dict["css_selector_submit"], "#submit_btn")
+        self.assertEqual(parsed_dict["invalid_inner_html"], "Password is incorrect")
+        self.assertEqual(parsed_dict["captcha_inner_html"], "Please solve CAPTCHA")
+        self.assertEqual(len(parsed_dict["capture_css_selectors"]), 1)
+        self.assertEqual(parsed_dict["capture_css_selectors"][0]["key"], "Points")
+        self.assertEqual(parsed_dict["capture_css_selectors"][0]["selector"], ".points-span")
+
+    def test_opk_serialization_and_parsing(self):
+        sample_config = {
+            "website_target_link": "https://opk-target.com/login",
+            "css_selector_email": "input[name='login']",
+            "css_selector_password": "input[name='pass']",
+            "css_selector_submit": "button.submit"
+        }
+        
+        # Serialize to OPK bytes
+        res = ConfigConverter.to_external(sample_config, ConfigFormat.OPK, name="TestOPK")
+        self.assertTrue(res.success)
+        opk_bytes = res.data
+        self.assertIsInstance(opk_bytes, bytes)
+
+        # Parse from OPK bytes
+        parse_res = ConfigConverter.from_opk_bytes(opk_bytes)
+        self.assertTrue(parse_res.success)
+        parsed_dict = parse_res.data
+        
+        self.assertEqual(parsed_dict["website_target_link"], "https://opk-target.com/login")
+        self.assertEqual(parsed_dict["css_selector_email"], "input[name='login']")
+        self.assertEqual(parsed_dict["css_selector_password"], "input[name='pass']")
+        self.assertEqual(parsed_dict["css_selector_submit"], "button.submit")
+
+if __name__ == '__main__':
+    unittest.main()
