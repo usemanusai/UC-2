@@ -275,6 +275,131 @@ class ConfigConverter:
         if capture_selectors:
             config["capture_css_selectors"] = capture_selectors
 
+        # 7. Reconstruct dynamic fields sequence for GUI DND compatibility
+        fields_seq = []
+        import time
+        custom_idx = 1
+        
+        # We start with the target url block if URLs were extracted
+        if urls:
+            fields_seq.append({
+                "id": "website_target_link",
+                "type": "default",
+                "label": "Website Target Link (Required):",
+                "var_name": "website_target_link"
+            })
+            
+        # Parse commands in order
+        for line in lines:
+            line_str = line.strip()
+            if not line_str or line_str.startswith("#") or line_str.startswith("["):
+                continue
+                
+            # Match NAVIGATE (if url is different or multiple NAVIGATEs)
+            nav_match = re.match(r'^NAVIGATE\s+"([^"]+)"', line_str, re.IGNORECASE)
+            if nav_match:
+                if not any(f["id"] == "website_target_link" for f in fields_seq):
+                    fields_seq.append({
+                        "id": "website_target_link",
+                        "type": "default",
+                        "label": "Website Target Link (Required):",
+                        "var_name": "website_target_link"
+                    })
+                continue
+                
+            # Match ELEMENTACTION
+            el_match = re.match(r'^ELEMENTACTION\s+([A-Za-z]+)\s+"([^"]+)"(?:\s+"([^"]+)")?', line_str, re.IGNORECASE)
+            if el_match:
+                action_type, selector, value = el_match.groups()
+                action_type = action_type.upper()
+                value = value or ""
+                
+                if action_type == "SENDKEYS" or action_type == "TYPE":
+                    if "<USER>" in value or "<USERNAME>" in value:
+                        fields_seq.append({
+                            "id": "css_selector_email",
+                            "type": "default",
+                            "label": "CSS Selector for Email / Username (Required):",
+                            "var_name": "css_selector_email",
+                            "selector": selector
+                        })
+                    elif "<PASS>" in value or "<PASSWORD>" in value:
+                        fields_seq.append({
+                            "id": "css_selector_password",
+                            "type": "default",
+                            "label": "CSS Selector for Password (Required):",
+                            "var_name": "css_selector_password",
+                            "selector": selector
+                        })
+                    else:
+                        fields_seq.append({
+                            "id": f"custom_field_{int(time.time())}_{custom_idx}",
+                            "type": "custom_text",
+                            "label": f"Custom Text {custom_idx}",
+                            "var_name": f"custom_field_{int(time.time())}_{custom_idx}",
+                            "selector": selector,
+                            "value": value
+                        })
+                        custom_idx += 1
+                elif action_type == "CLICK":
+                    if "next" in selector.lower():
+                        if "pass" in selector.lower() or "pwd" in selector.lower():
+                            fields_seq.append({
+                                "id": "css_selector_next_button_password",
+                                "type": "default",
+                                "label": "CSS Selector for Next Button (Optional):",
+                                "var_name": "css_selector_next_button_password",
+                                "selector": selector
+                            })
+                        else:
+                            fields_seq.append({
+                                "id": "css_selector_next_button",
+                                "type": "default",
+                                "label": "CSS Selector for Next Button (Optional):",
+                                "var_name": "css_selector_next_button",
+                                "selector": selector
+                            })
+                    elif "submit" in selector.lower() or "login" in selector.lower() or "signin" in selector.lower() or not any(f["id"] == "css_selector_submit" for f in fields_seq):
+                        fields_seq.append({
+                            "id": "css_selector_submit",
+                            "type": "default",
+                            "label": "CSS Selector for Submit / Login Button (Required):",
+                            "var_name": "css_selector_submit",
+                            "selector": selector
+                        })
+                    else:
+                        fields_seq.append({
+                            "id": f"custom_field_{int(time.time())}_{custom_idx}",
+                            "type": "custom_click",
+                            "label": f"Custom Click {custom_idx}",
+                            "var_name": f"custom_field_{int(time.time())}_{custom_idx}",
+                            "selector": selector
+                        })
+                        custom_idx += 1
+                continue
+                
+            # Match UTILITY Delay
+            delay_match = re.match(r'^UTILITY\s+Delay\s+"([^"]+)"', line_str, re.IGNORECASE)
+            if delay_match:
+                val = delay_match.group(1)
+                try:
+                    seconds = str(float(val) / 1000.0)
+                except Exception:
+                    seconds = val
+                fields_seq.append({
+                    "id": f"custom_field_{int(time.time())}_{custom_idx}",
+                    "type": "custom_sleep",
+                    "label": f"Custom Sleep {custom_idx}",
+                    "var_name": f"custom_field_{int(time.time())}_{custom_idx}",
+                    "value": seconds
+                })
+                custom_idx += 1
+                continue
+
+        # If we reconstructed fields, set it in the configuration
+        if fields_seq:
+            config["fields_sequence"] = fields_seq
+
         return config
 
     @staticmethod
@@ -412,42 +537,99 @@ class ConfigConverter:
         loli_lines.append("")
         loli_lines.append("[SCRIPT]")
 
-        # 1. Clear state and bypass webdriver flags
-        loli_lines.append(f'NAVIGATE "{config.get("website_target_link", "https://example.com")}"')
+        # 1. Clear state and bypass webdriver flags (initial setup)
         loli_lines.append(f'BROWSERACTION ClearCookies')
         loli_lines.append(f'EXECUTEJS "Object.defineProperty(navigator, \'webdriver\', {{get: () => undefined}})"')
         loli_lines.append(f'EXECUTEJS "window.chrome = {{runtime: {{}}}}"')
-        
-        # 2. Email input with element wait
-        email_sel = config.get("css_selector_email", "")
-        if email_sel and email_sel != "Enter value here...":
-            loli_lines.append(f'ELEMENTACTION WaitForElement "{email_sel}"')
-            loli_lines.append(f'ELEMENTACTION SendKeys "{email_sel}" "<USER>"')
-            
-        # Email Transition Button
-        next_sel = config.get("css_selector_next_button", "")
-        if next_sel and next_sel != "Enter value here...":
-            loli_lines.append(f'ELEMENTACTION Click "{next_sel}"')
-            loli_lines.append(f'UTILITY Delay "{config.get("sleep_email", "25")}00"')
-            
-        # 3. Password input with element wait
-        pass_sel = config.get("css_selector_password", "")
-        if pass_sel and pass_sel != "Enter value here...":
-            loli_lines.append(f'ELEMENTACTION WaitForElement "{pass_sel}"')
-            loli_lines.append(f'ELEMENTACTION SendKeys "{pass_sel}" "<PASS>"')
 
-        # Password Transition Button
-        next_pass_sel = config.get("css_selector_next_button_password", "")
-        if next_pass_sel and next_pass_sel != "Enter value here...":
-            loli_lines.append(f'ELEMENTACTION Click "{next_pass_sel}"')
-            loli_lines.append(f'UTILITY Delay "{config.get("sleep_password", "25")}00"')
+        fields_seq = config.get("fields_sequence")
+        if fields_seq:
+            # Reorder-preserving serialization based on the active GUI fields sequence
+            for field in fields_seq:
+                f_id = field.get("id")
+                f_type = field.get("type", "default")
+                
+                if f_id == "website_target_link":
+                    url = config.get("website_target_link", "https://example.com")
+                    loli_lines.append(f'NAVIGATE "{url}"')
+                elif f_id == "css_selector_email":
+                    sel = config.get("css_selector_email", "")
+                    if sel and sel != "Enter value here...":
+                        loli_lines.append(f'ELEMENTACTION WaitForElement "{sel}"')
+                        loli_lines.append(f'ELEMENTACTION SendKeys "{sel}" "<USER>"')
+                elif f_id == "css_selector_next_button":
+                    sel = config.get("css_selector_next_button", "")
+                    if sel and sel != "Enter value here...":
+                        loli_lines.append(f'ELEMENTACTION Click "{sel}"')
+                        loli_lines.append(f'UTILITY Delay "{config.get("sleep_email", "25")}00"')
+                elif f_id == "css_selector_password":
+                    sel = config.get("css_selector_password", "")
+                    if sel and sel != "Enter value here...":
+                        loli_lines.append(f'ELEMENTACTION WaitForElement "{sel}"')
+                        loli_lines.append(f'ELEMENTACTION SendKeys "{sel}" "<PASS>"')
+                elif f_id == "css_selector_next_button_password":
+                    sel = config.get("css_selector_next_button_password", "")
+                    if sel and sel != "Enter value here...":
+                        loli_lines.append(f'ELEMENTACTION Click "{sel}"')
+                        loli_lines.append(f'UTILITY Delay "{config.get("sleep_password", "25")}00"')
+                elif f_id == "css_selector_submit":
+                    sel = config.get("css_selector_submit", "")
+                    if sel and sel != "Enter value here...":
+                        loli_lines.append(f'ELEMENTACTION WaitForElement "{sel}"')
+                        loli_lines.append(f'ELEMENTACTION Click "{sel}"')
+                        loli_lines.append(f'UTILITY Delay "{config.get("sleep_submit", "25")}00"')
+                elif f_type == "custom_text":
+                    sel = field.get("selector", "")
+                    val = field.get("value", "")
+                    if sel and val:
+                        loli_lines.append(f'ELEMENTACTION WaitForElement "{sel}"')
+                        loli_lines.append(f'ELEMENTACTION SendKeys "{sel}" "{val}"')
+                elif f_type == "custom_click":
+                    sel = field.get("selector", "")
+                    if sel:
+                        loli_lines.append(f'ELEMENTACTION WaitForElement "{sel}"')
+                        loli_lines.append(f'ELEMENTACTION Click "{sel}"')
+                elif f_type == "custom_sleep":
+                    val = field.get("value", "5")
+                    try:
+                        val_ms = int(float(val) * 1000)
+                        loli_lines.append(f'UTILITY Delay "{val_ms}"')
+                    except Exception:
+                        loli_lines.append(f'UTILITY Delay "{val}"')
+        else:
+            # Fallback to standard sequence
+            loli_lines.append(f'NAVIGATE "{config.get("website_target_link", "https://example.com")}"')
+            
+            # Email input with element wait
+            email_sel = config.get("css_selector_email", "")
+            if email_sel and email_sel != "Enter value here...":
+                loli_lines.append(f'ELEMENTACTION WaitForElement "{email_sel}"')
+                loli_lines.append(f'ELEMENTACTION SendKeys "{email_sel}" "<USER>"')
+                
+            # Email Transition Button
+            next_sel = config.get("css_selector_next_button", "")
+            if next_sel and next_sel != "Enter value here...":
+                loli_lines.append(f'ELEMENTACTION Click "{next_sel}"')
+                loli_lines.append(f'UTILITY Delay "{config.get("sleep_email", "25")}00"')
+                
+            # Password input with element wait
+            pass_sel = config.get("css_selector_password", "")
+            if pass_sel and pass_sel != "Enter value here...":
+                loli_lines.append(f'ELEMENTACTION WaitForElement "{pass_sel}"')
+                loli_lines.append(f'ELEMENTACTION SendKeys "{pass_sel}" "<PASS>"')
 
-        # 4. Final Submit Button click and wait state
-        submit_sel = config.get("css_selector_submit", "")
-        if submit_sel and submit_sel != "Enter value here...":
-            loli_lines.append(f'ELEMENTACTION WaitForElement "{submit_sel}"')
-            loli_lines.append(f'ELEMENTACTION Click "{submit_sel}"')
-            loli_lines.append(f'UTILITY Delay "{config.get("sleep_submit", "25")}00"')
+            # Password Transition Button
+            next_pass_sel = config.get("css_selector_next_button_password", "")
+            if next_pass_sel and next_pass_sel != "Enter value here...":
+                loli_lines.append(f'ELEMENTACTION Click "{next_pass_sel}"')
+                loli_lines.append(f'UTILITY Delay "{config.get("sleep_password", "25")}00"')
+
+            # Final Submit Button click and wait state
+            submit_sel = config.get("css_selector_submit", "")
+            if submit_sel and submit_sel != "Enter value here...":
+                loli_lines.append(f'ELEMENTACTION WaitForElement "{submit_sel}"')
+                loli_lines.append(f'ELEMENTACTION Click "{submit_sel}"')
+                loli_lines.append(f'UTILITY Delay "{config.get("sleep_submit", "25")}00"')
 
         # 5. Key Checks
         loli_lines.append("KEYCHECK")

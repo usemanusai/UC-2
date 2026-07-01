@@ -9390,6 +9390,18 @@ def get_config_dict_from_gui():
     except Exception:
         pass
 
+    # Sync Draggable Steps entry values first
+    global fields_sequence
+    if 'field_manager' in globals() and field_manager:
+        for block in field_manager.blocks:
+            field_id = block.field_id
+            for f in fields_sequence:
+                if f["id"] == field_id:
+                    if hasattr(block, "sel_entry"):
+                        f["selector"] = block.sel_entry.get().strip()
+                    if hasattr(block, "val_entry"):
+                        f["value"] = block.val_entry.get().strip()
+
     config = {
         "website_target_link": entry_website_target_link.get() if 'entry_website_target_link' in globals() else "Enter value here...",
         "website_valid_link": entry_website_valid_link.get() if 'entry_website_valid_link' in globals() else "Enter value here...",
@@ -9426,7 +9438,8 @@ def get_config_dict_from_gui():
         "hwid_spoof_enabled": str(var_hwid_spoof.get()),
         "log_ingestion_enabled": str(var_log_ingestion_enabled.get()),
         "log_ingestion_isolate": str(var_log_ingestion_isolate.get()),
-        "capture_css_selectors": capture_selectors
+        "capture_css_selectors": capture_selectors,
+        "fields_sequence": fields_sequence
     }
     return config
 
@@ -9524,6 +9537,19 @@ def load_config_dict_to_gui(config):
             add_capture_css_selector_frame()
     except Exception as e:
         print_action(f"[WARN] Error updating Capture CSS Selector GUI: {e}")
+
+    # Rebuild dynamic DND fields sequence if present
+    loaded_seq = config.get("fields_sequence")
+    if loaded_seq:
+        try:
+            global fields_sequence
+            fields_sequence = loaded_seq
+            if 'field_manager' in globals() and field_manager:
+                field_manager.fields_data = fields_sequence
+                field_manager.rebuild_ui()
+                toggle_lock_ui(False) # Keep it unlocked to allow editing
+        except Exception as e:
+            print_action(f"[WARN] Error rebuilding Drag-and-Drop sequence GUI: {e}")
 
 
 def import_external_config():

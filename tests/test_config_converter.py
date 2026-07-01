@@ -147,5 +147,64 @@ class TestConfigConverter(unittest.TestCase):
         self.assertEqual(config["css_selector_password"], "#user-pass")
         self.assertEqual(config["css_selector_submit"], "button.login-button")
 
+    def test_fields_sequence_bidirectional_conversion(self):
+        # 1. Test parsing complex sequence with custom sleep/clicks
+        custom_script = (
+            "NAVIGATE \"https://myportal.com/login\"\n"
+            "ELEMENTACTION SendKeys \"#user\" \"<USER>\"\n"
+            "ELEMENTACTION Click \"button.next-btn\"\n"
+            "UTILITY Delay \"2500\"\n"
+            "ELEMENTACTION SendKeys \"#pass\" \"<PASS>\"\n"
+            "ELEMENTACTION Click \"button.submit-btn\"\n"
+            "UTILITY Delay \"5000\"\n"
+        )
+        res = ConfigConverter.to_native(custom_script, ConfigFormat.LOLI)
+        self.assertTrue(res.success)
+        config = res.data
+        
+        self.assertIn("fields_sequence", config)
+        seq = config["fields_sequence"]
+        self.assertEqual(seq[0]["id"], "website_target_link")
+        self.assertEqual(seq[1]["id"], "css_selector_email")
+        self.assertEqual(seq[2]["id"], "css_selector_next_button")
+        self.assertEqual(seq[3]["type"], "custom_sleep")
+        self.assertEqual(seq[3]["value"], "2.5")
+        self.assertEqual(seq[4]["id"], "css_selector_password")
+        self.assertEqual(seq[5]["id"], "css_selector_submit")
+        self.assertEqual(seq[6]["type"], "custom_sleep")
+        self.assertEqual(seq[6]["value"], "5.0")
+
+        # 2. Test serializing custom sequence
+        sample_config = {
+            "website_target_link": "https://custom-auth.org",
+            "css_selector_email": "#usr",
+            "css_selector_password": "#pwd",
+            "css_selector_submit": "#login",
+            "fields_sequence": [
+                {"id": "website_target_link", "type": "default"},
+                {"id": "css_selector_email", "type": "default"},
+                {"id": "custom1", "type": "custom_click", "selector": "#terms-checkbox"},
+                {"id": "custom2", "type": "custom_sleep", "value": "1.5"},
+                {"id": "css_selector_password", "type": "default"},
+                {"id": "css_selector_submit", "type": "default"}
+            ]
+        }
+        res_ext = ConfigConverter.to_external(sample_config, ConfigFormat.LOLI)
+        self.assertTrue(res_ext.success)
+        script = res_ext.data
+        
+        # Verify the order of output script blocks
+        lines = [line.strip() for line in script.splitlines() if line.strip() and not line.strip().startswith("#")]
+        
+        # Extract indices of key actions to verify ordering
+        idx_nav = next(i for i, l in enumerate(lines) if "NAVIGATE" in l)
+        idx_email = next(i for i, l in enumerate(lines) if "SendKeys" in l and "<USER>" in l)
+        idx_click = next(i for i, l in enumerate(lines) if "Click" in l and "#terms-checkbox" in l)
+        idx_delay = next(i for i, l in enumerate(lines) if "Delay" in l and "1500" in l)
+        idx_pass = next(i for i, l in enumerate(lines) if "SendKeys" in l and "<PASS>" in l)
+        idx_submit = next(i for i, l in enumerate(lines) if "Click" in l and "#login" in l)
+        
+        self.assertTrue(idx_nav < idx_email < idx_click < idx_delay < idx_pass < idx_submit)
+
 if __name__ == '__main__':
     unittest.main()
