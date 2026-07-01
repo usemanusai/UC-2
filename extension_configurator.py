@@ -547,13 +547,34 @@ def _configure_extensions(driver, ext_dirs: Optional[list[str]], timeout: float)
 
 
 
-# ─── Helper: derive ext ID from manifest key ─────────────────────────────────
-
 def collect_ext_ids_from_dirs(ext_dirs: list[str]) -> dict[str, str]:
     """
     Returns a mapping of {extension_id: canonical_name} for all valid unpacked
     extension directories.
+
+    Extension ID derivation priority:
+    1. manifest 'key' field  (CRX-style, most reliable)
+    2. _metadata/verified_contents.json  (Web Store unpacked)
+    3. SHA256 of the absolute directory path (Windows: UTF-16LE, other: UTF-8)
+       This matches exactly how Chrome computes IDs for --load-extension dirs.
     """
+    import hashlib
+    import platform
+
+    def _path_to_ext_id(abs_path: str) -> str:
+        """Compute Chrome's extension ID from an unpacked extension directory path."""
+        # Chrome on Windows encodes the path as UTF-16LE (no BOM) before hashing.
+        # On other platforms it uses UTF-8.
+        if platform.system() == "Windows":
+            path_bytes = abs_path.encode("utf-16-le")
+        else:
+            path_bytes = abs_path.encode("utf-8")
+        digest = hashlib.sha256(path_bytes).digest()
+        return "".join(
+            chr(ord("a") + ((b >> 4) & 0xF)) + chr(ord("a") + (b & 0xF))
+            for b in digest[:16]
+        )
+
     result: dict[str, str] = {}
     for ext_path in ext_dirs:
         manifest_path = os.path.join(ext_path, "manifest.json")
@@ -572,7 +593,7 @@ def collect_ext_ids_from_dirs(ext_dirs: list[str]) -> dict[str, str]:
         key = manifest.get("key")
         if key:
             try:
-                import base64, hashlib
+                import base64
                 raw = base64.b64decode(key)
                 digest = hashlib.sha256(raw).digest()
                 ext_id = "".join(
@@ -601,7 +622,19 @@ def collect_ext_ids_from_dirs(ext_dirs: list[str]) -> dict[str, str]:
                 except Exception:
                     pass
 
+        # Method 3: SHA256 of absolute path (matches Chrome's --load-extension ID generation)
+        if not ext_id:
+            try:
+                abs_path = os.path.realpath(os.path.abspath(ext_path))
+                ext_id = _path_to_ext_id(abs_path)
+                logger.debug(
+                    f"[ExtConfig] Derived ext ID from path for '{name}': {ext_id}"
+                )
+            except Exception as pe:
+                logger.debug(f"[ExtConfig] Path-based ID derivation failed for {ext_path}: {pe}")
+
         if ext_id:
             result[ext_id] = name
 
     return result
+

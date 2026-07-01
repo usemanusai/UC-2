@@ -3801,8 +3801,9 @@ def open_undetected_browser_with_options(
                         _prefs_sh.rmtree(_meta, ignore_errors=True)
                         print_action(f"{Fore.CYAN}[Extensions] Removed stale _metadata from {_ed}{Style.RESET_ALL}")
 
-            # Collect ext IDs for toolbar pinning
+            # Collect ext IDs (Method 3: path-based SHA256 now included as fallback)
             _toolbar_ids = []
+            _ext_id_to_name: dict = {}
             try:
                 from extension_configurator import collect_ext_ids_from_dirs as _collect_ids
                 if _prefs_os.path.isdir(_unpack_root_v):
@@ -3811,7 +3812,8 @@ def open_undetected_browser_with_options(
                         for _d in _prefs_os.listdir(_unpack_root_v)
                         if _prefs_os.path.isfile(_prefs_os.path.join(_unpack_root_v, _d, "manifest.json"))
                     ]
-                    _toolbar_ids = list(_collect_ids(_all_ext_dirs).keys())
+                    _ext_id_to_name = _collect_ids(_all_ext_dirs)
+                    _toolbar_ids = list(_ext_id_to_name.keys())
             except Exception:
                 pass
 
@@ -3829,6 +3831,23 @@ def open_undetected_browser_with_options(
             _prefs_data["extensions"].setdefault("ui", {})
             _prefs_data["extensions"]["ui"]["developer_mode"] = True
 
+            # ── CRITICAL: Seed each extension as ENABLED (state=1) in Preferences ──
+            # Without this Chrome loads the extension via --load-extension but marks
+            # it DISABLED in the UI.  location=4 = COMMAND_LINE (unpacked/sideloaded).
+            if _ext_id_to_name:
+                _prefs_data["extensions"].setdefault("settings", {})
+                for _eid, _ename in _ext_id_to_name.items():
+                    _existing_entry = _prefs_data["extensions"]["settings"].get(_eid, {})
+                    # Only force state/location — preserve any Chrome-managed sub-keys
+                    _existing_entry["state"] = 1          # 1 = ENABLED
+                    _existing_entry["location"] = 4       # 4 = COMMAND_LINE (unpacked)
+                    _existing_entry.setdefault("disable_reasons", {})
+                    _prefs_data["extensions"]["settings"][_eid] = _existing_entry
+                    print_action(
+                        f"{Fore.GREEN}[Extensions] Pre-seeded state=ENABLED for '{_ename}' "
+                        f"({_eid}){Style.RESET_ALL}"
+                    )
+
             # Seed toolbar pin list (merges with any existing IDs)
             if _toolbar_ids:
                 _existing_toolbar = _prefs_data["extensions"].get("toolbar", [])
@@ -3840,8 +3859,8 @@ def open_undetected_browser_with_options(
             with open(_prefs_path, "w", encoding="utf-8") as _pf:
                 _prefs_json.dump(_prefs_data, _pf, indent=2)
             print_action(
-                f"{Fore.GREEN}[Extensions] Pre-seeded Developer Mode=ON into Preferences "
-                f"(toolbar_ids={len(_toolbar_ids)}).{Style.RESET_ALL}"
+                f"{Fore.GREEN}[Extensions] Pre-seeded Developer Mode=ON + {len(_toolbar_ids)} ext(s) ENABLED "
+                f"into Preferences.{Style.RESET_ALL}"
             )
         except Exception as _prefs_e:
             print_action(
