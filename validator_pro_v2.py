@@ -7749,12 +7749,12 @@ def check_account(
                             except Exception:
                                 pass
                             _logged_in_detected = False
-                            for _lis in ["button.m-logout", "[at-attr='logout']", ".l-sidebar__avatar"]:
+                            for _lis in ["button.m-logout", "[at-attr='logout']", ".l-sidebar__avatar", "a[href*='/my/settings']", "a[href*='/my/payments']", "a[href*='/posts/create']"]:
                                 try:
                                     _lis_el = _find_element_in_frames(browser, By.CSS_SELECTOR, _lis)
-                                    if _lis_el and _run_sync(_lis_el.is_displayed()):
+                                    if _lis_el:
                                         _logged_in_detected = True
-                                        print_action(f"{Fore.GREEN}[Static Link Validation] Active logged-in indicator '{_lis}' found.{Style.RESET_ALL}")
+                                        print_action(f"{Fore.GREEN}[Static Link Validation] Active logged-in indicator '{_lis}' found in DOM.{Style.RESET_ALL}")
                                         break
                                 except Exception:
                                     pass
@@ -7902,12 +7902,12 @@ def check_account(
                             except Exception:
                                 pass
                             _logged_in_detected = False
-                            for _lis in ["button.m-logout", "[at-attr='logout']", ".l-sidebar__avatar"]:
+                            for _lis in ["button.m-logout", "[at-attr='logout']", ".l-sidebar__avatar", "a[href*='/my/settings']", "a[href*='/my/payments']", "a[href*='/posts/create']"]:
                                 try:
                                     _lis_el = _find_element_in_frames(browser, By.CSS_SELECTOR, _lis)
-                                    if _lis_el and _run_sync(_lis_el.is_displayed()):
+                                    if _lis_el:
                                         _logged_in_detected = True
-                                        print_action(f"{Fore.GREEN}[Static Link Validation] Active logged-in indicator '{_lis}' found.{Style.RESET_ALL}")
+                                        print_action(f"{Fore.GREEN}[Static Link Validation] Active logged-in indicator '{_lis}' found in DOM.{Style.RESET_ALL}")
                                         break
                                 except Exception:
                                     pass
