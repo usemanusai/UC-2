@@ -3737,16 +3737,31 @@ def open_undetected_browser_with_options(
                 f"{Fore.GREEN}[Browser] Applying Chrome flag: {arg_stripped}{Style.RESET_ALL}"
             )
 
-    # Optional Chrome Options
+    # Optional Chrome Options — merge all prefs into ONE dict to avoid
+    # the second add_experimental_option("prefs") silently overwriting the first.
+    _merged_prefs: dict = {}
     if disable_notifications:
-        prefs = {"profile.default_content_setting_values.notifications": 2}
-        options.add_experimental_option("prefs", prefs)
+        _merged_prefs["profile.default_content_setting_values.notifications"] = 2
     if load_extensions:
-        options.add_experimental_option("prefs", {
-            "extensions.ui.developer_mode": True
-        })
+        # Tell Chrome to honour Developer Mode so extensions are visible/enabled
+        _merged_prefs["extensions.ui.developer_mode"] = True
+    if _merged_prefs:
+        options.add_experimental_option("prefs", _merged_prefs)
+    if load_extensions:
+        # Chrome 149 security hardening: without these two flags, extensions
+        # loaded via --load-extension are silently disabled / invisible in the
+        # chrome://extensions UI even though the process is running.
+        # --enable-easy-off-store-extension-install  → trust non-store extensions
+        # --extensions-on-chrome-urls               → allow ext content scripts on chrome:// pages
+        for _ext_flag in (
+            "--enable-easy-off-store-extension-install",
+            "--extensions-on-chrome-urls",
+        ):
+            _args_list = getattr(options, "_arguments", None) or getattr(options, "arguments", [])
+            if _ext_flag not in _args_list:
+                options.add_argument(_ext_flag)
         print_action("Pre-configured Developer Mode in Selenium options.")
-        print_action("Disabled browser notifications.")
+
     if disable_infobars:
         options.add_argument("--disable-infobars")
         print_action("Disabled infobars.")
@@ -4126,80 +4141,112 @@ def _start_cdp_tab_sweeper(browser, website_link, interval=0.3):
 
 def verify_and_configure_rektcaptcha(browser):
     """
-    Finds rektCaptcha extension ID from chrome://extensions/ page,
-    navigates to its popup.html page, and forces auto-open and auto-solve
-    switches to be enabled via chrome.storage.local.set() in the extension context.
+    Finds rektCaptcha extension via chrome.management.getAll() (works even when
+    the extension is loaded via --load-extension but not yet visible in the
+    chrome://extensions/ UI), force-enables it, navigates to its popup.html,
+    and sets Auto-Open + Auto-Solve ON via chrome.storage.local.set().
     """
     import time as _t
     print_action("[Extensions] Starting rektCaptcha verification & activation...")
-    
-    # 1. Open chrome://extensions/
+
+    # 1. Navigate to chrome://extensions/ (required context for chrome.management API)
     try:
         browser.get("chrome://extensions/")
-        _t.sleep(2.5) # Wait for DOM to render
+        _t.sleep(3.0)
     except Exception as e:
         print_action(f"[Extensions] Error opening chrome://extensions/: {e}")
         return False
-    
-    # 2. Extract extension list and locate rektCaptcha ID
-    js_get_exts = """
+
+    # 2. Use chrome.management.getAll() — finds extensions even if not yet
+    #    visible in the UI (e.g. loaded via --load-extension in Chrome 149).
+    js_mgmt_all = """
+        var cb = arguments[arguments.length - 1];
         try {
-            var mgr = document.querySelector('extensions-manager');
-            if (mgr && mgr.shadowRoot) {
-                var list = mgr.shadowRoot.querySelector('extensions-item-list');
-                if (list && list.shadowRoot) {
-                    var items = list.shadowRoot.querySelectorAll('extensions-item');
-                    var results = [];
-                    items.forEach(item => {
-                        if (item.shadowRoot) {
-                            var nameEl = item.shadowRoot.querySelector('#name');
-                            var idEl = item.shadowRoot.querySelector('#extension-id');
-                            if (nameEl && idEl) {
-                                results.push({
-                                    name: nameEl.textContent.trim(),
-                                    id: idEl.textContent.replace('ID:', '').replace('Id:', '').replace('ID: ', '').replace('Id: ', '').trim()
-                                });
-                            }
-                        }
-                    });
-                    return results;
-                }
-            }
-        } catch(e) {}
-        return [];
+            chrome.management.getAll(function(exts) {
+                cb(exts.map(function(e) {
+                    return {id: e.id, name: e.name, enabled: e.enabled,
+                            type: e.type, installType: e.installType};
+                }));
+            });
+        } catch(err) {
+            cb([]);
+        }
     """
-    
     rekt_id = None
-    for attempt in range(5):
+    rekt_enabled = False
+    for attempt in range(6):
         try:
-            exts = browser.execute_script(js_get_exts)
-            print_action(f"[Extensions] Found loaded extensions: {exts}")
-            for ext in exts:
-                if "rektcaptcha" in ext["name"].lower():
-                    rekt_id = ext["id"]
-                    print_action(f"[Extensions] Found rektCaptcha ID: {rekt_id}")
-                    break
+            browser.set_script_timeout(10)
+            exts = browser.execute_async_script(js_mgmt_all)
+            if exts:
+                print_action(f"[Extensions] chrome.management.getAll() returned {len(exts)} extension(s): "
+                             f"{[e.get('name') for e in exts]}")
+                for ext in exts:
+                    if "rektcaptcha" in ext.get("name", "").lower():
+                        rekt_id = ext["id"]
+                        rekt_enabled = ext.get("enabled", False)
+                        print_action(f"[Extensions] Found rektCaptcha: id={rekt_id}, enabled={rekt_enabled}")
+                        break
             if rekt_id:
                 break
         except Exception as e:
-            print_action(f"[Extensions] Error querying extensions list: {e}")
-        _t.sleep(1.0)
-        
+            print_action(f"[Extensions] management.getAll attempt {attempt+1} error: {e}")
+        _t.sleep(1.5)
+
+    # Fallback: use the known computed ID from the extension path
     if not rekt_id:
-        print_action(f"{Fore.RED}[Extensions] CRITICAL: Could not find rektCaptcha extension in chrome://extensions/!{Style.RESET_ALL}")
+        import hashlib, os, platform
+        _ext_root = os.path.normpath(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "_ext_unpacked"
+        ))
+        for _ed in os.listdir(_ext_root) if os.path.isdir(_ext_root) else []:
+            _ep = os.path.join(_ext_root, _ed)
+            if os.path.isfile(os.path.join(_ep, "manifest.json")):
+                _abs = os.path.realpath(os.path.abspath(_ep))
+                _enc = _abs.encode("utf-16-le") if platform.system() == "Windows" else _abs.encode("utf-8")
+                _dig = hashlib.sha256(_enc).digest()
+                _cid = "".join(
+                    chr(ord("a") + ((b >> 4) & 0xF)) + chr(ord("a") + (b & 0xF))
+                    for b in _dig[:16]
+                )
+                print_action(f"[Extensions] Fallback: computed rektCaptcha ID from path: {_cid}")
+                rekt_id = _cid
+                break
+
+    if not rekt_id:
+        print_action(f"\033[31m[Extensions] CRITICAL: Could not find rektCaptcha extension!\033[0m")
         return False
-        
-    # 3. Open chrome-extension://<id>/popup.html
+
+    # 3. Force-enable via chrome.management.setEnabled() if currently disabled
+    if not rekt_enabled:
+        js_enable = """
+            var cb = arguments[arguments.length - 1];
+            try {
+                chrome.management.setEnabled(arguments[0], true, function() {
+                    cb({ok: true, err: chrome.runtime.lastError ? chrome.runtime.lastError.message : null});
+                });
+            } catch(e) {
+                cb({ok: false, err: e.toString()});
+            }
+        """
+        try:
+            res = browser.execute_async_script(js_enable, rekt_id)
+            print_action(f"[Extensions] setEnabled({rekt_id}, true) result: {res}")
+            _t.sleep(2.0)  # Give Chrome time to enable and init service worker
+        except Exception as e:
+            print_action(f"[Extensions] setEnabled error (non-fatal): {e}")
+
+    # 4. Open the extension popup in a background tab and inject storage values
     popup_url = f"chrome-extension://{rekt_id}/popup.html"
-    print_action(f"[Extensions] Navigating to rektCaptcha popup to force-configure settings: {popup_url}")
+    print_action(f"[Extensions] Opening rektCaptcha popup context: {popup_url}")
     try:
         browser.get(popup_url)
-        _t.sleep(2.0)
+        _t.sleep(2.5)
     except Exception as e:
         print_action(f"[Extensions] Error navigating to popup URL: {e}")
         return False
-    
-    # 4. Set storage values in the extension context
+
+    # 5. Set storage values in the extension context
     js_set_storage = """
         var callback = arguments[arguments.length - 1];
         try {
@@ -4209,35 +4256,38 @@ def verify_and_configure_rektcaptcha(browser):
                 recaptcha_click_delay_time: 300,
                 recaptcha_solve_delay_time: 1000
             }, function() {
-                // Verify it was set
-                chrome.storage.local.get(['recaptcha_auto_open', 'recaptcha_auto_solve'], function(items) {
-                    callback({
-                        success: true,
-                        auto_open: items.recaptcha_auto_open,
-                        auto_solve: items.recaptcha_auto_solve
-                    });
-                });
+                chrome.storage.local.get(
+                    ['recaptcha_auto_open', 'recaptcha_auto_solve'],
+                    function(items) {
+                        callback({
+                            success: true,
+                            auto_open: items.recaptcha_auto_open,
+                            auto_solve: items.recaptcha_auto_solve
+                        });
+                    }
+                );
             });
         } catch(e) {
             callback({success: false, error: e.toString()});
         }
     """
-    
     configured = False
     for attempt in range(3):
         try:
-            # Execute async script to wait for chrome.storage callback
+            browser.set_script_timeout(10)
             res = browser.execute_async_script(js_set_storage)
             print_action(f"[Extensions] storage.local.set result: {res}")
             if res and res.get("success") and res.get("auto_open") and res.get("auto_solve"):
                 configured = True
-                print_action(f"{Fore.GREEN}[Extensions] rektCaptcha successfully activated & verified!{Style.RESET_ALL}")
+                print_action(f"\033[32m[Extensions] rektCaptcha successfully activated & verified!\033[0m")
                 break
         except Exception as e:
             print_action(f"[Extensions] Error configuring storage in popup context: {e}")
         _t.sleep(1.0)
-        
+
     return configured
+
+
 
 
 def _prune_extra_tabs(browser, website_link=None):
