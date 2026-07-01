@@ -22,6 +22,31 @@ import time
 from typing import Optional
 
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.DEBUG)
+
+if not logger.handlers:
+    # 1. Console stream handler
+    try:
+        import sys
+        sh = logging.StreamHandler(sys.stdout)
+        sh.setLevel(logging.INFO)
+        sh.setFormatter(logging.Formatter("[ExtConfig] [%(levelname)s] %(message)s"))
+        logger.addHandler(sh)
+    except Exception:
+        pass
+
+    # 2. File handler in project root
+    try:
+        log_file = os.path.normpath(
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "extension_configurator.log")
+        )
+        fh = logging.FileHandler(log_file, encoding="utf-8")
+        fh.setLevel(logging.DEBUG)
+        fh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+        logger.addHandler(fh)
+    except Exception:
+        pass
+
 
 # ─── Extension-specific storage configuration registry ────────────────────────
 # Key   = canonical name fragment (matched against extension manifest 'name',
@@ -333,6 +358,7 @@ def _configure_extensions(driver, ext_dirs: Optional[list[str]], timeout: float)
     """
     cdp_port = _get_chrome_debug_port(driver)
     if not cdp_port:
+        logger.warning("[ExtConfig] Could not resolve Chrome debug port — extension config disabled")
         return False
 
     base_url = f"http://127.0.0.1:{cdp_port}"
@@ -350,6 +376,20 @@ def _configure_extensions(driver, ext_dirs: Optional[list[str]], timeout: float)
         "pkedcjkdefgpdelpbcmbmeomcjbeemog",  # Cast
         "neomcjblgonhookdggmefgniidhaiapc",  # Web Store
     }
+
+    # Pre-map extension IDs using collect_ext_ids_from_dirs if ext_dirs is provided
+    ext_id_to_config = {}
+    if ext_dirs:
+        try:
+            id_to_name = collect_ext_ids_from_dirs(ext_dirs)
+            for eid, name in id_to_name.items():
+                name_lower = name.lower()
+                for key_frag, storage_vals in EXT_CONFIGS.items():
+                    if key_frag.lower() in name_lower:
+                        ext_id_to_config[eid] = (storage_vals, key_frag)
+            logger.info(f"[ExtConfig] Pre-mapped extension IDs from directories: {ext_id_to_config}")
+        except Exception as pe:
+            logger.warning(f"[ExtConfig] Pre-matching by directory paths failed: {pe}")
 
     configured: set[str] = set()
     deadline = time.time() + timeout
@@ -443,46 +483,51 @@ def _configure_extensions(driver, ext_dirs: Optional[list[str]], timeout: float)
                 t_ws.send(json.dumps({"id": 20, "method": "Runtime.enable"}))
                 t_ws.recv()
 
-                # Evaluate manifest name
-                t_ws.send(json.dumps({
-                    "id": 21,
-                    "method": "Runtime.evaluate",
-                    "params": {
-                        "expression": "chrome.runtime.getManifest().name",
-                        "returnByValue": True
-                    }
-                }))
-                eval_res = json.loads(t_ws.recv())
-                manifest_name = eval_res.get("result", {}).get("result", {}).get("value", "").lower()
-                manifest_desc = ""
-
-                # Try to evaluate description as well just in case
-                try:
+                # Try pre-matched config by ID first
+                matched_config = None
+                matched_name = None
+                if ext_id in ext_id_to_config:
+                    matched_config, matched_name = ext_id_to_config[ext_id]
+                    logger.info(f"[ExtConfig] Matched target ID '{ext_id}' via ext_dirs -> '{matched_name}' storage config")
+                else:
+                    # Fallback: Evaluate manifest name
                     t_ws.send(json.dumps({
-                        "id": 22,
+                        "id": 21,
                         "method": "Runtime.evaluate",
                         "params": {
-                            "expression": "chrome.runtime.getManifest().description",
+                            "expression": "chrome.runtime.getManifest().name",
                             "returnByValue": True
                         }
                     }))
-                    eval_desc_res = json.loads(t_ws.recv())
-                    manifest_desc = eval_desc_res.get("result", {}).get("result", {}).get("value", "").lower()
-                except Exception:
-                    pass
+                    eval_res = json.loads(t_ws.recv())
+                    manifest_name = eval_res.get("result", {}).get("result", {}).get("value", "").lower()
+                    manifest_desc = ""
 
-                # Match against configs
-                matched_config = None
-                matched_name = None
-                for key_frag, storage_vals in EXT_CONFIGS.items():
-                    key_frag_lower = key_frag.lower()
-                    if key_frag_lower in manifest_name or key_frag_lower in manifest_desc:
-                        matched_config = storage_vals
-                        matched_name = key_frag
-                        break
+                    # Try to evaluate description as well just in case
+                    try:
+                        t_ws.send(json.dumps({
+                            "id": 22,
+                            "method": "Runtime.evaluate",
+                            "params": {
+                                "expression": "chrome.runtime.getManifest().description",
+                                "returnByValue": True
+                            }
+                        }))
+                        eval_desc_res = json.loads(t_ws.recv())
+                        manifest_desc = eval_desc_res.get("result", {}).get("result", {}).get("value", "").lower()
+                    except Exception:
+                        pass
+
+                    # Match against configs
+                    for key_frag, storage_vals in EXT_CONFIGS.items():
+                        key_frag_lower = key_frag.lower()
+                        if key_frag_lower in manifest_name or key_frag_lower in manifest_desc:
+                            matched_config = storage_vals
+                            matched_name = key_frag
+                            break
 
                 if matched_config:
-                    logger.info(f"[ExtConfig] Matched target '{manifest_name}' -> '{matched_name}' storage config")
+                    logger.info(f"[ExtConfig] Injecting settings for '{matched_name}'...")
                     storage_json = json.dumps(matched_config)
                     script = (
                         "new Promise((resolve) => {"
@@ -505,7 +550,7 @@ def _configure_extensions(driver, ext_dirs: Optional[list[str]], timeout: float)
                     if exc:
                         logger.warning(f"[ExtConfig] Inject exception for {matched_name}: {exc}")
                     else:
-                        logger.info(f"[ExtConfig] ✓ {matched_name} configured successfully!")
+                        logger.info(f"[ExtConfig] [OK] {matched_name} configured successfully!")
                         success = True
                 else:
                     logger.debug(f"[ExtConfig] Extension target '{manifest_name}' did not match any config rule")
@@ -537,7 +582,7 @@ def _configure_extensions(driver, ext_dirs: Optional[list[str]], timeout: float)
 
     success = len(configured) >= len(EXT_CONFIGS)
     if configured:
-        logger.info(f"[ExtConfig] ✓ Done — configured {len(configured)} extension(s): {configured}")
+        logger.info(f"[ExtConfig] [SUCCESS] Done — configured {len(configured)} extension(s): {configured}")
     else:
         logger.warning(
             f"[ExtConfig] ✗ No extensions configured within {timeout}s (debug port={cdp_port}). "
