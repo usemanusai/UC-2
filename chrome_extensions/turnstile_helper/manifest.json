@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Turnstile Auto-Solver Helper",
+  "version": "1.0",
+  "description": "Automatically solves Turnstile challenges natively inside the frame context.",
+  "permissions": [],
+  "content_scripts": [
+    {
+      "matches": ["*://challenges.cloudflare.com/*"],
+      "js": ["patch.js"],
+      "all_frames": true,
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["*://challenges.cloudflare.com/*"],
+      "js": ["content.js"],
+      "all_frames": true,
+      "run_at": "document_start"
+    }
+  ]
+}
