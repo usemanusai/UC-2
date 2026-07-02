@@ -52,12 +52,47 @@ def _detect_challenge(browser: Any, driver_mode: str) -> Optional[str]:
         if "cf-challenge-running" in source_lower or "cf-challenge" in source_lower:
             return "interstitial"
             
-        # Check if Turnstile iframe is present
+        # Check if Turnstile iframe is present (Playwright has native shadow DOM piercing)
         if driver_mode in ("camoufox", "patchright"):
             page = browser._page
             if page.locator('iframe[src*="challenges.cloudflare.com"]').count() > 0:
                 return "turnstile"
         else:
+            # Selenium-based: search for iframe recursively through shadow DOM
+            has_iframe = False
+            try:
+                has_iframe = browser.execute_script("""
+                    var found = false;
+                    function collect(node) {
+                        if (!node || found) return;
+                        if (node.tagName === 'IFRAME') {
+                            var src = node.getAttribute('src') || '';
+                            if (src.includes('challenges.cloudflare.com')) {
+                                found = true;
+                                return;
+                            }
+                        }
+                        var shadow = node.shadowRoot;
+                        if (shadow) collect(shadow);
+                        var children = node.children || [];
+                        for (var i = 0; i < children.length; i++) collect(children[i]);
+                        if (node.querySelectorAll) {
+                            var all = node.querySelectorAll('*');
+                            for (var i = 0; i < all.length; i++) {
+                                if (all[i].shadowRoot) collect(all[i].shadowRoot);
+                            }
+                        }
+                    }
+                    collect(document);
+                    return found;
+                """)
+            except Exception:
+                pass
+                
+            if has_iframe:
+                return "turnstile"
+            
+            # Fallback to standard elements lookup
             iframes = browser.find_elements("xpath", "//iframe[contains(@src, 'challenges.cloudflare.com')]")
             if iframes:
                 return "turnstile"
@@ -131,8 +166,13 @@ def _solve_playwright_turnstile(page: Any, max_attempts: int, attempt_delay: int
                         _print_log(f"Found Turnstile element inside frame with selector: {selector}. Clicking...", "INFO")
                         loc.hover(timeout=3000)
                         time.sleep(0.5)
-                        loc.click(timeout=3000, delay=150)
-                        clicked = True
+                        try:
+                            loc.click(timeout=3000, delay=150)
+                            clicked = True
+                        except Exception:
+                            # Playwright JS click fallback
+                            loc.evaluate("el => el.click()")
+                            clicked = True
                         break
                 except Exception as sel_exc:
                     logger.debug(f"Selector '{selector}' click failed: {sel_exc}")
@@ -181,15 +221,49 @@ def _solve_selenium_turnstile(driver: Any, max_attempts: int, attempt_delay: int
     for attempt in range(1, max_attempts + 1):
         _print_log(f"Selenium Turnstile solve attempt {attempt}/{max_attempts}...", "INFO")
         try:
-            iframes = driver.find_elements("xpath", "//iframe[contains(@src, 'challenges.cloudflare.com')]")
-            if not iframes:
+            # Search for Turnstile iframe, traversing Shadow DOM
+            iframe = None
+            try:
+                iframe = driver.execute_script("""
+                    var found = null;
+                    function collect(node) {
+                        if (!node || found) return;
+                        if (node.tagName === 'IFRAME') {
+                            var src = node.getAttribute('src') || '';
+                            if (src.includes('challenges.cloudflare.com')) {
+                                found = node;
+                                return;
+                            }
+                        }
+                        var shadow = node.shadowRoot;
+                        if (shadow) collect(shadow);
+                        var children = node.children || [];
+                        for (var i = 0; i < children.length; i++) collect(children[i]);
+                        if (node.querySelectorAll) {
+                            var all = node.querySelectorAll('*');
+                            for (var i = 0; i < all.length; i++) {
+                                if (all[i].shadowRoot) collect(all[i].shadowRoot);
+                            }
+                        }
+                    }
+                    collect(document);
+                    return found;
+                """)
+            except Exception as e:
+                logger.debug(f"JS iframe lookup failed: {e}")
+                
+            if not iframe:
+                # Fallback to standard XPath
+                iframes = driver.find_elements("xpath", "//iframe[contains(@src, 'challenges.cloudflare.com')]")
+                if iframes:
+                    iframe = iframes[0]
+            
+            if not iframe:
                 _print_log("Turnstile iframe not found.", "WARNING")
                 time.sleep(attempt_delay)
                 continue
             
-            iframe = iframes[0]
-            
-            # Inject isTrusted patch
+            # Inject isTrusted patch at top level
             try:
                 from engine.kernel.hid_spoof import isTrustedPatcher
                 isTrustedPatcher.inject(driver)
@@ -199,23 +273,52 @@ def _solve_selenium_turnstile(driver: Any, max_attempts: int, attempt_delay: int
             # Try frame-based click first
             frame_switched = False
             clicked = False
+            checkbox_element = None
+            
             try:
                 driver.switch_to.frame(iframe)
                 frame_switched = True
                 
-                # Try injecting isTrusted inside frame context too
+                # Inject isTrusted inside frame context too
                 try:
                     isTrustedPatcher.inject(driver)
                 except Exception:
                     pass
                 
+                # Query element piercing shadow DOM inside the iframe
                 selectors = ['input[type="checkbox"]', 'span.mark', '.mark', '.cb-lb', '#challenge-stage']
                 for selector in selectors:
                     try:
-                        elements = driver.find_elements("css selector", selector)
+                        elements = driver.execute_script("""
+                            var selector = arguments[0];
+                            var found = [];
+                            function collect(node) {
+                                if (!node) return;
+                                if (node.matches && node.matches(selector)) {
+                                    found.push(node);
+                                }
+                                var shadow = node.shadowRoot;
+                                if (shadow) collect(shadow);
+                                var children = node.children || [];
+                                for (var i = 0; i < children.length; i++) collect(children[i]);
+                                if (node.querySelectorAll) {
+                                    var all = node.querySelectorAll('*');
+                                    for (var i = 0; i < all.length; i++) {
+                                        if (all[i].shadowRoot) collect(all[i].shadowRoot);
+                                    }
+                                }
+                            }
+                            collect(document);
+                            return found;
+                        """, selector)
                         if elements:
-                            _print_log(f"Found element inside iframe with selector: {selector}. Clicking...", "INFO")
-                            elements[0].click()
+                            _print_log(f"Found element inside iframe with selector: {selector} (Shadow DOM). Clicking...", "INFO")
+                            checkbox_element = elements[0]
+                            try:
+                                checkbox_element.click()
+                            except Exception:
+                                # JS click fallback
+                                driver.execute_script("arguments[0].click();", checkbox_element)
                             clicked = True
                             break
                     except Exception:
@@ -234,21 +337,46 @@ def _solve_selenium_turnstile(driver: Any, max_attempts: int, attempt_delay: int
             # Fall back to coordinate-based click if frame-based click failed
             if not clicked:
                 _print_log("Frame-based click failed. Trying coordinate click...", "WARNING")
+                
+                # Calculate parent page coordinate of the iframe
+                rect = None
                 try:
                     rect = driver.execute_script("""
-                        var iframe = document.querySelector('iframe[src*="challenges.cloudflare.com"]');
-                        if (!iframe) return null;
+                        var iframe = arguments[0];
                         var r = iframe.getBoundingClientRect();
                         return {x: r.left, y: r.top, width: r.width, height: r.height};
-                    """)
-                    if rect:
-                        click_x = rect["x"] + 35
-                        click_y = rect["y"] + (rect["height"] / 2)
-                        _print_log(f"CDP Click at center-left offset: ({click_x}, {click_y})", "INFO")
-                        _cdp_click(driver, click_x, click_y)
-                        clicked = True
-                except Exception as cdp_exc:
-                    logger.debug(f"CDP coordinate click failed: {cdp_exc}")
+                    """, iframe)
+                except Exception:
+                    pass
+                
+                if rect:
+                    click_x = rect["x"] + 35
+                    click_y = rect["y"] + (rect["height"] / 2)
+                    
+                    # If we have checkbox element, try to calculate its exact viewport position
+                    if checkbox_element:
+                        try:
+                            # Switch back to calculate element relative position
+                            driver.switch_to.frame(iframe)
+                            cb_rect = driver.execute_script("""
+                                var cb = arguments[0];
+                                var r = cb.getBoundingClientRect();
+                                return {x: r.left, y: r.top, width: r.width, height: r.height};
+                            """, checkbox_element)
+                            driver.switch_to.default_content()
+                            
+                            if cb_rect:
+                                click_x = rect["x"] + cb_rect["x"] + (cb_rect["width"] / 2)
+                                click_y = rect["y"] + cb_rect["y"] + (cb_rect["height"] / 2)
+                        except Exception:
+                            try:
+                                driver.switch_to.default_content()
+                            except Exception:
+                                pass
+                                
+                    _print_log(f"CDP Click at coordinates: ({click_x}, {click_y})", "INFO")
+                    _cdp_click(driver, click_x, click_y)
+                    clicked = True
                     
                 # ActionChains fallback if CDP fails
                 if not clicked:
@@ -273,7 +401,28 @@ def _solve_selenium_turnstile(driver: Any, max_attempts: int, attempt_delay: int
                 # Check if checked
                 try:
                     driver.switch_to.frame(remaining[0])
-                    inputs = driver.find_elements("css selector", 'input[type="checkbox"]')
+                    # Query checkbox via JS shadow DOM traversal
+                    inputs = driver.execute_script("""
+                        var found = [];
+                        function collect(node) {
+                            if (!node) return;
+                            if (node.tagName === 'INPUT' && node.getAttribute('type') === 'checkbox') {
+                                found.push(node);
+                            }
+                            var shadow = node.shadowRoot;
+                            if (shadow) collect(shadow);
+                            var children = node.children || [];
+                            for (var i = 0; i < children.length; i++) collect(children[i]);
+                            if (node.querySelectorAll) {
+                                var all = node.querySelectorAll('*');
+                                for (var i = 0; i < all.length; i++) {
+                                    if (all[i].shadowRoot) collect(all[i].shadowRoot);
+                                }
+                            }
+                        }
+                        collect(document);
+                        return found;
+                    """)
                     if inputs and inputs[0].is_selected():
                         driver.switch_to.default_content()
                         _print_log("Turnstile challenge resolved (checkbox checked)!", "SUCCESS")
@@ -333,8 +482,38 @@ def _solve_selenium_interstitial(driver: Any, max_attempts: int, attempt_delay: 
     for attempt in range(1, max_attempts + 1):
         _print_log(f"Selenium Interstitial solve attempt {attempt}/{max_attempts}...", "INFO")
         try:
-            iframes = driver.find_elements("xpath", "//iframe[contains(@src, 'challenges.cloudflare.com')]")
-            if iframes:
+            # Check if Turnstile iframe is present
+            iframe = None
+            try:
+                iframe = driver.execute_script("""
+                    var found = null;
+                    function collect(node) {
+                        if (!node || found) return;
+                        if (node.tagName === 'IFRAME') {
+                            var src = node.getAttribute('src') || '';
+                            if (src.includes('challenges.cloudflare.com')) {
+                                found = node;
+                                return;
+                            }
+                        }
+                        var shadow = node.shadowRoot;
+                        if (shadow) collect(shadow);
+                        var children = node.children || [];
+                        for (var i = 0; i < children.length; i++) collect(children[i]);
+                        if (node.querySelectorAll) {
+                            var all = node.querySelectorAll('*');
+                            for (var i = 0; i < all.length; i++) {
+                                if (all[i].shadowRoot) collect(all[i].shadowRoot);
+                            }
+                        }
+                    }
+                    collect(document);
+                    return found;
+                """)
+            except Exception:
+                pass
+                
+            if iframe:
                 _print_log("Turnstile iframe found inside Interstitial. Solving Turnstile first...", "INFO")
                 _solve_selenium_turnstile(driver, max_attempts=1, attempt_delay=1)
             
