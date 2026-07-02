@@ -147,15 +147,32 @@ class ConfigConverter:
             "log_ingestion_isolate": "True",
             "rektcaptcha_enabled": "True",
             "proxy_enabled": "False",
-            "capture_css_selectors": []
+            "capture_css_selectors": [],
+            # --- Extended keys populated by advanced parsing ---
+            "captcha_type": "recaptcha_v2",           # recaptcha_v2|hcaptcha|geetest|funcaptcha|image_select|math_captcha|audio_captcha
+            "captcha_sitekey": "",                    # Site key extracted from SOLVECAPTCHA commands
+            "captcha_pageurl": "",                    # Page URL passed to solver
+            "captcha_enterprise": "False",            # Enterprise reCAPTCHA flag
+            "captcha_response_field": "g-recaptcha-response",  # DOM field name to inject token into
+            "proxy_protocol": "http",                 # http | socks4 | socks5
+            "proxy_username": "",                     # Inline proxy auth credentials
+            "proxy_password": "",
+            "ban_patterns": [],                       # KEY BAN/RETRY pattern strings
+            "custom_headers": {},                     # HEADER name->value dict
+            "pre_auth_transforms": [],                # FUNCTION block ops [{op, input_var, output_var, params}]
         }
 
     @staticmethod
     def _parse_native(raw_data: str) -> Dict[str, Any]:
         config = ConfigConverter._default_native_dict()
         lines = raw_data.splitlines()
-        current_css_selector_key = None
-        selectors_dict = {}
+
+        # Collectors for indexed sub-keys
+        capture_raw: Dict[str, Dict] = {}   # idx -> item dict
+        ban_raw:     Dict[str, str]  = {}   # idx -> value
+        hdr_key_raw: Dict[str, str]  = {}   # idx -> header name
+        hdr_val_raw: Dict[str, str]  = {}   # idx -> header value
+        tfm_raw:     Dict[str, Dict] = {}   # idx -> transform dict
 
         for line in lines:
             line = line.strip()
@@ -165,17 +182,89 @@ class ConfigConverter:
             if len(parts) != 2:
                 continue
             key, value = parts[0].strip(), parts[1].strip()
-            if key in config:
-                config[key] = value
-            elif key.startswith("css_selector_key_"):
-                current_css_selector_key = value
-            elif key.startswith("css_selector_"):
-                if current_css_selector_key:
-                    selectors_dict[current_css_selector_key] = value
-                    current_css_selector_key = None
 
-        config["capture_css_selectors"] = [{"key": k, "selector": v} for k, v in selectors_dict.items()]
+            # ── scalar keys that exist in the default dict ────────────────
+            if key in config and not isinstance(config[key], (list, dict)):
+                config[key] = value
+                continue
+
+            # ── ban_patterns: ban_pattern_N=value ─────────────────────────
+            if key.startswith("ban_pattern_"):
+                idx = key[len("ban_pattern_"):]
+                ban_raw[idx] = value
+                continue
+
+            # ── custom_headers: custom_header_key_N / custom_header_val_N ──
+            if key.startswith("custom_header_key_"):
+                idx = key[len("custom_header_key_"):]
+                hdr_key_raw[idx] = value
+                continue
+            if key.startswith("custom_header_val_"):
+                idx = key[len("custom_header_val_"):]
+                hdr_val_raw[idx] = value
+                continue
+
+            # ── pre_auth_transforms: transform_N_<field>=value ────────────
+            tfm_m = re.match(r'^transform_(\d+)_(.+)$', key)
+            if tfm_m:
+                idx, field = tfm_m.group(1), tfm_m.group(2)
+                tfm_raw.setdefault(idx, {})[field] = value
+                continue
+
+            # ── rich captures: cap_N_<field>=value ───────────────────────
+            cap_m = re.match(r'^cap_(\d+)_(.+)$', key)
+            if cap_m:
+                idx, field = cap_m.group(1), cap_m.group(2)
+                capture_raw.setdefault(idx, {})[field] = value
+                continue
+
+            # ── legacy bare css_selector_key_N / css_selector_N ──────────
+            # (kept for backward compatibility with old native files)
+            bare_key_m = re.match(r'^css_selector_key_(\d+)$', key)
+            if bare_key_m:
+                idx = bare_key_m.group(1)
+                capture_raw.setdefault(idx, {})["key"] = value
+                if "type" not in capture_raw[idx]:
+                    capture_raw[idx]["type"] = "css"
+                continue
+            bare_sel_m = re.match(r'^css_selector_(\d+)$', key)
+            if bare_sel_m:
+                idx = bare_sel_m.group(1)
+                capture_raw.setdefault(idx, {})["selector"] = value
+                if "type" not in capture_raw[idx]:
+                    capture_raw[idx]["type"] = "css"
+                continue
+
+        # ── Rebuild structured lists/dicts ────────────────────────────────
+        if ban_raw:
+            config["ban_patterns"] = [ban_raw[k] for k in sorted(ban_raw, key=int)]
+
+        if hdr_key_raw or hdr_val_raw:
+            headers: Dict[str, str] = {}
+            for idx in sorted(set(list(hdr_key_raw) + list(hdr_val_raw)), key=int):
+                hname = hdr_key_raw.get(idx, "")
+                hval  = hdr_val_raw.get(idx, "")
+                if hname:
+                    headers[hname] = hval
+            config["custom_headers"] = headers
+
+        if tfm_raw:
+            config["pre_auth_transforms"] = [
+                tfm_raw[k] for k in sorted(tfm_raw, key=int)
+            ]
+
+        if capture_raw:
+            captures = []
+            for idx in sorted(capture_raw, key=int):
+                item = capture_raw[idx]
+                # normalise boolean fields
+                item["is_capture"] = str(item.get("is_capture", "True")).lower() == "true"
+                item["recursive"]  = str(item.get("recursive",  "False")).lower() == "true"
+                captures.append(item)
+            config["capture_css_selectors"] = captures
+
         return config
+
 
     @staticmethod
     def _parse_loli_or_svb(script_content: str) -> Dict[str, Any]:
@@ -248,32 +337,156 @@ class ConfigConverter:
             if js_click_sel and (not config["css_selector_submit"] or config["css_selector_submit"] == "Enter value here..."):
                 config["css_selector_submit"] = js_click_sel
 
-        # 5. Parse KEYCHECK lines for states (Success, Fail, Ban, Retry)
-        for line in lines:
-            line_str = line.strip()
-            if line_str.startswith("KEY "):
-                match = re.match(r'^KEY\s+([A-Za-z]+)\s+(?:[A-Za-z]+\s+)?"([^"]+)"', line_str, re.IGNORECASE)
-                if match:
-                    status, key_value = match.groups()
-                    action = status.upper()
-                    if action in ("FAIL", "BAN", "RETRY"):
-                        if action == "RETRY" or "captcha" in key_value.lower() or "bot" in key_value.lower() or "challenge" in key_value.lower():
-                            config["captcha_inner_html"] = key_value
-                        else:
-                            config["invalid_inner_html"] = key_value
-                    elif action == "SUCCESS":
-                        config["website_valid_link"] = key_value
+        # 5. Parse KEYCHECK block — full bidirectional mapping
+        # Handles: URL redirects, CSS-targeted selectors, source-scoped checks
+        # KEY <STATUS> <SCOPE?> <PARAM1?> <CONDITION> "<VALUE>"
+        # Examples:
+        #   KEY FAIL URL Contains "error=true"          -> invalid_redirect
+        #   KEY FAIL CSS "#err" Contains "Wrong pass"   -> invalid_error_selector + invalid_inner_html
+        #   KEY FAIL CSS "#err" OuterHTML "<div..."     -> invalid_error_selector + invalid_outer_html
+        #   KEY SUCCESS URL Contains "/dashboard"       -> redirect_url
+        #   KEY SUCCESS Contains "Welcome"              -> website_valid_link
+        #   KEY RETRY URL Contains "/captcha"           -> captcha_redirect
+        #   KEY RETRY CSS ".cap" Contains "solve"       -> captcha_error_selector + captcha_inner_html
+        # KEY line regex: handles URL scope, CSS-selector scope, and plain body scope.
+        # Forms handled:
+        #   KEY STATUS Contains "value"
+        #   KEY STATUS URL Contains "value"
+        #   KEY STATUS CSS "selector" Contains "value"
+        #   KEY STATUS CSS "selector" OuterHTML Contains "value"
+        _KEY_URL_RE  = re.compile(
+            r'^KEY\s+(?P<status>[A-Za-z]+)\s+URL\s+\w+\s+"(?P<value>[^"]+)"', re.IGNORECASE)
+        _KEY_CSS_RE  = re.compile(
+            r'^KEY\s+(?P<status>[A-Za-z]+)\s+CSS\s+"(?P<sel>[^"]+)"\s+(?P<cond>\w+(?:\s+\w+)?)\s+"(?P<value>[^"]+)"',
+            re.IGNORECASE)
+        _KEY_PLAIN_RE = re.compile(
+            r'^KEY\s+(?P<status>[A-Za-z]+)\s+(?:Contains|Matches|Equals)\s+"(?P<value>[^"]+)"', re.IGNORECASE)
 
-        # 6. Parse Capture css selectors
-        parses = re.findall(
-            r'PARSE\s+"([^"]+)"\s+(CSS|LR|JSON|REGEX)\s+"([^"]+)"(?:\s+"([^"]+)")?\s+->\s+CAP\s+"([^"]+)"',
-            script_content,
+        # Collect ban_patterns separately — BAN never maps to invalid_inner_html
+        ban_patterns = list(config.get("ban_patterns", []))
+
+        for line in lines:
+            ls = line.strip()
+            if not ls.upper().startswith("KEY "):
+                continue
+
+            # URL-scoped check
+            m = _KEY_URL_RE.match(ls)
+            if m:
+                status = m.group("status").upper()
+                value  = m.group("value")
+                if status == "SUCCESS":
+                    config["redirect_url"]  = value
+                    config["redirect_link"] = value
+                elif status in ("FAIL",):
+                    config["invalid_redirect"] = value
+                elif status == "RETRY":
+                    config["captcha_redirect"] = value
+                elif status == "BAN":
+                    if value not in ban_patterns:
+                        ban_patterns.append(value)
+                continue
+
+            # CSS-selector-scoped check
+            m = _KEY_CSS_RE.match(ls)
+            if m:
+                status = m.group("status").upper()
+                sel    = m.group("sel")
+                cond   = m.group("cond").upper().replace(" ", "")
+                value  = m.group("value")
+                if status == "SUCCESS":
+                    if not config["website_valid_link"] or config["website_valid_link"] in ("Enter value here...", ""):
+                        config["website_valid_link"] = value
+                elif status in ("FAIL",):
+                    config["invalid_error_selector"] = sel
+                    if "OUTERHTML" in cond:
+                        config["invalid_outer_html"] = value
+                    else:
+                        config["invalid_inner_html"] = value
+                elif status == "RETRY":
+                    config["captcha_error_selector"] = sel
+                    if "OUTERHTML" in cond:
+                        config["captcha_outer_html"] = value
+                    else:
+                        config["captcha_inner_html"] = value
+                elif status == "BAN":
+                    if value not in ban_patterns:
+                        ban_patterns.append(value)
+                continue
+
+            # Plain body-text check (no scope keyword)
+            m = _KEY_PLAIN_RE.match(ls)
+            if m:
+                status = m.group("status").upper()
+                value  = m.group("value")
+                if status == "SUCCESS":
+                    config["website_valid_link"] = value
+                elif status == "FAIL":
+                    config["invalid_inner_html"] = value
+                elif status == "RETRY":
+                    config["captcha_inner_html"] = value
+                elif status == "BAN":
+                    if value not in ban_patterns:
+                        ban_patterns.append(value)
+
+        if ban_patterns:
+            config["ban_patterns"] = ban_patterns
+
+        # 6. Parse PARSE blocks — full multi-source, multi-type, multi-flag, VAR/CAP
+        # Canonical form:
+        #   PARSE "<source>" <TYPE> "<param1>" "<param2>" [Recursive=TRUE] [Prefix="x"] [Suffix="y"]
+        #   -> CAP "<label>"  |  -> VAR "<label>"
+        _PARSE_RE = re.compile(
+            r'PARSE\s+"(?P<source>[^"]*)"\s+'
+            r'(?P<ptype>CSS|LR|JSON|REGEX)\s+'
+            r'"(?P<param1>[^"]+)"'
+            r'(?:\s+"(?P<param2>[^"]+)")?'
+            r'(?P<flags>(?:\s+\w+=(?:TRUE|FALSE|"[^"]*"))*)'
+            r'\s+->\s+(?P<dest>CAP|VAR)\s+"(?P<label>[^"]+)"',
             re.IGNORECASE
         )
         capture_selectors = []
-        for src, parse_type, param1, param2, cap_label in parses:
-            if parse_type.upper() == "CSS":
-                capture_selectors.append({"key": cap_label, "selector": param1})
+        for pm in _PARSE_RE.finditer(script_content):
+            source   = pm.group("source")   or "<SOURCE>"
+            ptype    = pm.group("ptype").upper()
+            param1   = pm.group("param1")   or ""
+            param2   = pm.group("param2")   or ""
+            flags_raw = pm.group("flags")   or ""
+            dest     = pm.group("dest").upper()
+            label    = pm.group("label")    or ""
+
+            # Parse inline flags
+            recursive = bool(re.search(r'Recursive=TRUE', flags_raw, re.IGNORECASE))
+            prefix_m  = re.search(r'Prefix="([^"]*)"', flags_raw, re.IGNORECASE)
+            suffix_m  = re.search(r'Suffix="([^"]*)"', flags_raw, re.IGNORECASE)
+            cap_prefix = prefix_m.group(1) if prefix_m else ""
+            cap_suffix = suffix_m.group(1) if suffix_m else ""
+
+            item: dict = {
+                "key":        label,
+                "type":       ptype.lower(),
+                "source":     source,
+                "is_capture": dest == "CAP",
+                "recursive":  recursive,
+            }
+            if cap_prefix:
+                item["prefix"] = cap_prefix
+            if cap_suffix:
+                item["suffix"] = cap_suffix
+
+            if ptype == "CSS":
+                item["selector"]  = param1
+                item["attribute"] = param2 if param2 else "textContent"
+            elif ptype == "LR":
+                item["left"]  = param1
+                item["right"] = param2
+            elif ptype == "JSON":
+                item["path"] = param1
+            elif ptype == "REGEX":
+                item["pattern"] = param1
+
+            capture_selectors.append(item)
+
         if capture_selectors:
             config["capture_css_selectors"] = capture_selectors
 
@@ -402,31 +615,153 @@ class ConfigConverter:
         if fields_seq:
             config["fields_sequence"] = fields_seq
 
-        # Parse settings block if available for NeedsProxies
+        # Parse settings block — proxy type, auth, and proxy enable flags
         settings_match = re.search(r'\[SETTINGS\]\s*(\{.*?\})', script_content, re.DOTALL | re.IGNORECASE)
         if settings_match:
             try:
                 settings_json = json.loads(settings_match.group(1))
                 if settings_json.get("NeedsProxies") or settings_json.get("needsProxies"):
                     config["proxy_enabled"] = "True"
-                    config["proxy_list_path"] = "configs/proxies.txt"
+                    if not config["proxy_list_path"]:
+                        config["proxy_list_path"] = "configs/proxies.txt"
+                if settings_json.get("OnlySocks") or settings_json.get("onlySocks"):
+                    config["proxy_protocol"] = "socks5"
             except Exception:
                 pass
 
-        # Parse CAPTCHA dispatcher settings dynamically
-        if any(x in script_content.upper() for x in ("RECAPTCHA", "HCAPTCHA", "SOLVECAPTCHA", "CAPTCHA")):
-            config["rektcaptcha_enabled"] = "True"
+        # Parse inline proxy credentials from USEPROXY / PROXY commands
+        # Format: PROXY socks5://user:pass@host:port  OR  USEPROXY host:port:user:pass
+        proxy_cred_match = re.search(
+            r'(?:USEPROXY|PROXY)\s+(?:(socks[45]|http)://)?(?:([^:]+):([^@]+)@)?([^:\s]+):(\d+)',
+            script_content, re.IGNORECASE
+        )
+        if proxy_cred_match:
+            proto, usr, pwd, host, port = proxy_cred_match.groups()
+            if proto:
+                config["proxy_protocol"] = proto.lower()
+            if usr:
+                config["proxy_username"] = usr
+            if pwd:
+                config["proxy_password"] = pwd
+            config["proxy_enabled"] = "True"
+
+        # Parse KEY BAN and RETRY patterns as ban_patterns for retry heuristics
+        ban_patterns = []
+        for line in lines:
+            ls = line.strip()
+            ban_match = re.match(r'^KEY\s+(BAN|RETRY)\s+(?:[A-Za-z]+\s+)?"([^"]+)"', ls, re.IGNORECASE)
+            if ban_match:
+                ban_patterns.append(ban_match.group(2))
+        if ban_patterns:
+            config["ban_patterns"] = ban_patterns
+            # Map first ban pattern to captcha_error_selector if it smells like a captcha
+            captcha_terms = ("captcha", "challenge", "robot", "bot", "verify", "blocked", "rate")
+            for bp in ban_patterns:
+                if any(t in bp.lower() for t in captcha_terms):
+                    config["captcha_error_selector"] = bp
+                    break
+
+        # Parse custom HEADER / SETHEADER blocks
+        header_matches = re.findall(
+            r'(?:SETHEADER|HEADER)\s+"([^"]+)"\s+"([^"]+)"',
+            script_content, re.IGNORECASE
+        )
+        if header_matches:
+            config["custom_headers"] = {hname: hval for hname, hval in header_matches}
+
+        # Parse COOKIEJAR / SETCOOKIE / BROWSERACTION SetCookie -> cookie_list_path hint
+        if re.search(r'(COOKIEJAR|SETCOOKIE|BROWSERACTION\s+SetCookie)', script_content, re.IGNORECASE):
+            if not config.get("cookie_list_path"):
+                config["cookie_list_path"] = "configs/cookies.txt"
+
+        # Parse multi-type CAPTCHA via unified SOLVECAPTCHA regex
+        # Matches: SOLVECAPTCHA <TypeWord> "sitekey" "pageurl" -> VAR "name"
+        _SOLVECAP_PAT = re.compile(
+            r'SOLVECAPTCHA\s+(\S+)\s+"([^"]*)"\s+"([^"]*)"',
+            re.IGNORECASE
+        )
+        solvecap_match = _SOLVECAP_PAT.search(script_content)
+        _BARE_TYPE_MAP = {
+            "HCAPTCHA":    ("hcaptcha",    "h-captcha-response"),
+            "GEETEST":     ("geetest",     ""),
+            "FUNCAPTCHA":  ("funcaptcha",  ""),
+            "RECAPTCHAV3": ("recaptcha_v3","g-recaptcha-response"),
+        }
+        _WORD_TYPE = {
+            "recaptchav2": ("recaptcha_v2", "g-recaptcha-response"),
+            "recaptchav3": ("recaptcha_v3", "g-recaptcha-response"),
+            "hcaptcha":    ("hcaptcha",     "h-captcha-response"),
+            "geetest":     ("geetest",      ""),
+            "funcaptcha":  ("funcaptcha",   ""),
+            "imagetotext": ("image_select",  ""),
+            "audiocaptcha":("audio_captcha", ""),
+        }
+        if solvecap_match:
+            type_word  = solvecap_match.group(1).lower().replace("-", "")
+            sitekey    = solvecap_match.group(2)
+            pageurl    = solvecap_match.group(3)
+            ctype, resp_field = _WORD_TYPE.get(type_word, ("recaptcha_v2", "g-recaptcha-response"))
+            config["rektcaptcha_enabled"]  = "True"
+            config["captcha_type"]         = ctype
+            config["captcha_sitekey"]      = sitekey
+            config["captcha_pageurl"]      = pageurl
+            if resp_field:
+                config["captcha_response_field"] = resp_field
+            if not config.get("website_target_link") or config["website_target_link"] == "Enter value here...":
+                config["website_target_link"] = pageurl
             curr_val = config.get("captcha_inner_html", "")
             if not curr_val or curr_val in ("Wrong captcha", "Enter value here..."):
                 config["captcha_inner_html"] = "solve, captcha, challenge"
+        else:
+            for kw, (ctype, resp_field) in _BARE_TYPE_MAP.items():
+                if kw in script_content.upper():
+                    config["rektcaptcha_enabled"] = "True"
+                    config["captcha_type"]        = ctype
+                    if resp_field:
+                        config["captcha_response_field"] = resp_field
+                    curr_val = config.get("captcha_inner_html", "")
+                    if not curr_val or curr_val in ("Wrong captcha", "Enter value here..."):
+                        config["captcha_inner_html"] = "solve, captcha, challenge"
+                    break
+            if "CAPTCHA" in script_content.upper() and config.get("rektcaptcha_enabled") != "True":
+                config["rektcaptcha_enabled"] = "True"
+                curr_val = config.get("captcha_inner_html", "")
+                if not curr_val or curr_val in ("Wrong captcha", "Enter value here..."):
+                    config["captcha_inner_html"] = "solve, captcha, challenge"
 
-        # Enable isolation, hwid spoofing, and jitter by default if script has fingerprint overrides or delay UTILITY blocks
+        # Parse FUNCTION transform blocks (MD5, SHA256, BASE64, URLENCODE, etc.)
+        func_ops = {
+            "MD5": "md5", "SHA256": "sha256", "SHA1": "sha1",
+            "BASE64ENCODE": "base64encode", "BASE64DECODE": "base64decode",
+            "URLENCODE": "urlencode", "URLDECODE": "urldecode",
+            "HMACSHA256": "hmacsha256",
+        }
+        pre_transforms = []
+        for line in lines:
+            ls = line.strip()
+            func_match = re.match(
+                r'^FUNCTION\s+([A-Za-z0-9]+)\s+"([^"]+)"(?:\s+"([^"]+)")?\s+->\s+VAR\s+"([^"]+)"',
+                ls, re.IGNORECASE
+            )
+            if func_match:
+                op_raw, input_val, extra_param, output_var = func_match.groups()
+                op_key = func_ops.get(op_raw.upper(), op_raw.lower())
+                transform = {"op": op_key, "input": input_val, "output": output_var}
+                if extra_param:
+                    transform["param"] = extra_param
+                pre_transforms.append(transform)
+        if pre_transforms:
+            config["pre_auth_transforms"] = pre_transforms
+
+        # Enable isolation, hwid spoofing, and jitter by default if script has fingerprint overrides
         if "EXECUTEJS" in script_content or "Delay" in script_content:
             config["hwid_spoof_enabled"] = "True"
             config["isolation_enabled"] = "True"
             config["jitter_enabled"] = "True"
 
         return config
+
+
 
     @staticmethod
     def _derive_selectors_from_body(body: str) -> Tuple[Optional[str], Optional[str]]:
@@ -528,13 +863,36 @@ class ConfigConverter:
     @staticmethod
     def _serialize_native(config: Dict[str, Any]) -> str:
         lines = []
+
+        # ── scalar/simple keys ────────────────────────────────────────────
+        _SKIP = {"capture_css_selectors", "ban_patterns", "custom_headers", "pre_auth_transforms"}
         for k, v in config.items():
-            if k == "capture_css_selectors":
+            if k in _SKIP:
                 continue
             lines.append(f"{k}={v}")
+
+        # ── ban_patterns ──────────────────────────────────────────────────
+        for idx, bp in enumerate(config.get("ban_patterns", []), start=1):
+            lines.append(f"ban_pattern_{idx}={bp}")
+
+        # ── custom_headers ────────────────────────────────────────────────
+        for idx, (hname, hval) in enumerate(
+            (config.get("custom_headers") or {}).items(), start=1
+        ):
+            lines.append(f"custom_header_key_{idx}={hname}")
+            lines.append(f"custom_header_val_{idx}={hval}")
+
+        # ── pre_auth_transforms ───────────────────────────────────────────
+        for idx, tfm in enumerate(config.get("pre_auth_transforms", []), start=1):
+            for field, val in tfm.items():
+                lines.append(f"transform_{idx}_{field}={val}")
+
+        # ── rich capture_css_selectors ────────────────────────────────────
+        # Stores full metadata so round-trip preserves source, type, attribute, flags.
         for idx, item in enumerate(config.get("capture_css_selectors", []), start=1):
-            lines.append(f"css_selector_key_{idx}={item['key']}")
-            lines.append(f"css_selector_{idx}={item['selector']}")
+            for field, val in item.items():
+                lines.append(f"cap_{idx}_{field}={val}")
+
         return "\n".join(lines) + "\n"
 
     @staticmethod
@@ -545,9 +903,11 @@ class ConfigConverter:
         """
         loli_lines = []
         loli_lines.append("[SETTINGS]")
-        
-        has_proxies = str(config.get("proxy_enabled")).lower() == "true" or bool(config.get("proxy_list_path"))
-        
+
+        has_proxies   = str(config.get("proxy_enabled")).lower() == "true" or bool(config.get("proxy_list_path"))
+        proxy_proto   = config.get("proxy_protocol", "http").lower()
+        only_socks    = proxy_proto in ("socks4", "socks5")
+
         settings_dict = {
             "Name": name,
             "SuggestedBots": 100,
@@ -557,7 +917,7 @@ class ConfigConverter:
             "Version": "1.0.0",
             "IgnoreResponseSize": False,
             "NeedsProxies": has_proxies,
-            "OnlySocks": False,
+            "OnlySocks": only_socks,
             "OnlySsl": False,
             "MaxRedirects": 8,
             "EncodeCredentials": False,
@@ -568,8 +928,15 @@ class ConfigConverter:
 
         # 1. Clear state and bypass webdriver flags (initial setup)
         if has_proxies:
-            loli_lines.append('// Bind proxies dynamically with residential rotation')
-            loli_lines.append('USEPROXY TRUE')
+            # Build full proxy URI with credentials if present
+            proxy_user = config.get("proxy_username", "")
+            proxy_pass = config.get("proxy_password", "")
+            if proxy_user and proxy_pass:
+                loli_lines.append(f'// Bind {proxy_proto} proxies with credentials')
+                loli_lines.append(f'USEPROXY {proxy_proto}://{proxy_user}:{proxy_pass}@<proxy_host>:<proxy_port>')
+            else:
+                loli_lines.append(f'// Bind {proxy_proto} proxies dynamically with residential rotation')
+                loli_lines.append('USEPROXY TRUE')
             
         if str(config.get("isolation_enabled", "True")).lower() == "true":
             loli_lines.append('BROWSERACTION ClearCookies')
@@ -681,32 +1048,148 @@ class ConfigConverter:
                 loli_lines.append(f'ELEMENTACTION Click "{submit_sel}"')
                 loli_lines.append(f'UTILITY Delay "{config.get("sleep_submit", "25")}00"')
 
-        # Solve CAPTCHA using dynamic solver blocks if enabled
+        # --- FUNCTION transform blocks (pre-auth transforms) ---
+        for transform in config.get("pre_auth_transforms", []):
+            op       = transform.get("op", "").upper()
+            inp      = transform.get("input", "")
+            out      = transform.get("output", "")
+            param    = transform.get("param", "")
+            op_loli  = {
+                "MD5": "MD5", "SHA256": "SHA256", "SHA1": "SHA1",
+                "BASE64ENCODE": "Base64Encode", "BASE64DECODE": "Base64Decode",
+                "URLENCODE": "UrlEncode", "URLDECODE": "UrlDecode",
+                "HMACSHA256": "HmacSHA256",
+            }.get(op, op.capitalize())
+            if inp and out:
+                if param:
+                    loli_lines.append(f'FUNCTION {op_loli} "{inp}" "{param}" -> VAR "{out}"')
+                else:
+                    loli_lines.append(f'FUNCTION {op_loli} "{inp}" -> VAR "{out}"')
+
+        # --- Custom request headers ---
+        for hname, hval in config.get("custom_headers", {}).items():
+            loli_lines.append(f'SETHEADER "{hname}" "{hval}"')
+
+        # --- Cookie warmup injection from cookie_list_path ---
+        cookie_path = config.get("cookie_list_path", "")
+        if cookie_path:
+            loli_lines.append(f'// Load cookies from {cookie_path}')
+            loli_lines.append('BROWSERACTION SetCookie "<cookie_name>" "<cookie_value>"')
+
+        # Solve CAPTCHA — type-aware multi-dispatcher
         if str(config.get("rektcaptcha_enabled", "True")).lower() == "true":
-            loli_lines.append('// Detect and solve Google reCAPTCHA or hCaptcha challenges dynamically')
-            loli_lines.append(f'SOLVECAPTCHA ReCaptchaV2 "6Le-wvkSAAAAAPBqCwGg2Jvq3w4Vw2CY4oG7ja3w" "{config.get("website_target_link", "https://example.com")}" -> VAR "captcha_token"')
-            loli_lines.append('EXECUTEJS "if (document.getElementById(\'g-recaptcha-response\')) document.getElementById(\'g-recaptcha-response\').innerHTML = \'<captcha_token>\';"')
+            ctype       = config.get("captcha_type", "recaptcha_v2").lower()
+            sitekey     = config.get("captcha_sitekey", "") or "6Le-wvkSAAAAAPBqCwGg2Jvq3w4Vw2CY4oG7ja3w"
+            pageurl     = config.get("captcha_pageurl", "") or config.get("website_target_link", "https://example.com")
+            resp_field  = config.get("captcha_response_field", "g-recaptcha-response")
 
-        # 5. Key Checks
+            _TYPE_LOLI = {
+                "recaptcha_v2":  f'SOLVECAPTCHA ReCaptchaV2 "{sitekey}" "{pageurl}" -> VAR "captcha_token"',
+                "recaptcha_v3":  f'SOLVECAPTCHA ReCaptchaV3 "{sitekey}" "{pageurl}" -> VAR "captcha_token"',
+                "hcaptcha":      f'SOLVECAPTCHA HCaptcha "{sitekey}" "{pageurl}" -> VAR "captcha_token"',
+                "geetest":       f'SOLVECAPTCHA GeeTest "{sitekey}" "{pageurl}" -> VAR "captcha_token"',
+                "funcaptcha":    f'SOLVECAPTCHA FunCaptcha "{sitekey}" "{pageurl}" -> VAR "captcha_token"',
+                "image_select":  f'SOLVECAPTCHA ImageToText "{pageurl}" -> VAR "captcha_token"',
+                "math_captcha":  f'SOLVECAPTCHA ImageToText "{pageurl}" -> VAR "captcha_token"',
+                "audio_captcha": f'SOLVECAPTCHA AudioCaptcha "{pageurl}" -> VAR "captcha_token"',
+            }
+            loli_lines.append(f'// Solve {ctype} challenge')
+            loli_lines.append(_TYPE_LOLI.get(ctype, _TYPE_LOLI["recaptcha_v2"]))
+            # Inject solved token into the correct DOM response field
+            if resp_field:
+                loli_lines.append(
+                    f'EXECUTEJS "var f=document.getElementById(\'{resp_field}\') || '
+                    f'document.querySelector(\'[name=\\"{resp_field}\\"]\'); '
+                    f'if(f) f.value=\'<captcha_token>\';"'
+                )
+
+        # 5. Key Checks — full bidirectional serialization
         loli_lines.append("KEYCHECK")
-        valid_link = config.get("website_valid_link", "")
-        if valid_link and valid_link != "Enter value here...":
-            loli_lines.append(f'  KEY SUCCESS Contains "{valid_link}"')
-            
-        invalid_html = config.get("invalid_inner_html", "")
-        if invalid_html and invalid_html != "Enter value here...":
-            loli_lines.append(f'  KEY FAIL Contains "{invalid_html}"')
-            
-        captcha_html = config.get("captcha_inner_html", "")
-        if captcha_html and captcha_html != "Enter value here...":
-            loli_lines.append(f'  KEY RETRY Contains "{captcha_html}"')
 
-        # 6. Parse custom captures
+        # SUCCESS conditions
+        redirect_url = config.get("redirect_url", "")
+        valid_link   = config.get("website_valid_link", "")
+        _PLACEHOLDER = ("Enter value here...", "Enter redirect link here...", "")
+
+        if redirect_url and redirect_url not in _PLACEHOLDER:
+            loli_lines.append(f'  KEY SUCCESS URL Contains "{redirect_url}"')
+        if valid_link and valid_link not in _PLACEHOLDER:
+            loli_lines.append(f'  KEY SUCCESS Contains "{valid_link}"')
+
+        # FAIL conditions
+        invalid_redirect = config.get("invalid_redirect", "")
+        invalid_sel      = config.get("invalid_error_selector", "")
+        invalid_inner    = config.get("invalid_inner_html", "")
+        invalid_outer    = config.get("invalid_outer_html", "")
+
+        if invalid_redirect and invalid_redirect not in _PLACEHOLDER:
+            loli_lines.append(f'  KEY FAIL URL Contains "{invalid_redirect}"')
+        if invalid_sel and invalid_sel not in _PLACEHOLDER:
+            if invalid_outer and invalid_outer not in _PLACEHOLDER:
+                loli_lines.append(f'  KEY FAIL CSS "{invalid_sel}" OuterHTML Contains "{invalid_outer}"')
+            if invalid_inner and invalid_inner not in _PLACEHOLDER:
+                loli_lines.append(f'  KEY FAIL CSS "{invalid_sel}" Contains "{invalid_inner}"')
+        elif invalid_inner and invalid_inner not in _PLACEHOLDER:
+            loli_lines.append(f'  KEY FAIL Contains "{invalid_inner}"')
+
+        # RETRY conditions (captcha)
+        captcha_redirect = config.get("captcha_redirect", "")
+        captcha_sel      = config.get("captcha_error_selector", "")
+        captcha_inner    = config.get("captcha_inner_html", "")
+        captcha_outer    = config.get("captcha_outer_html", "")
+
+        if captcha_redirect and captcha_redirect not in _PLACEHOLDER:
+            loli_lines.append(f'  KEY RETRY URL Contains "{captcha_redirect}"')
+        if captcha_sel and captcha_sel not in _PLACEHOLDER:
+            if captcha_outer and captcha_outer not in _PLACEHOLDER:
+                loli_lines.append(f'  KEY RETRY CSS "{captcha_sel}" OuterHTML Contains "{captcha_outer}"')
+            if captcha_inner and captcha_inner not in _PLACEHOLDER:
+                loli_lines.append(f'  KEY RETRY CSS "{captcha_sel}" Contains "{captcha_inner}"')
+        elif captcha_inner and captcha_inner not in _PLACEHOLDER:
+            loli_lines.append(f'  KEY RETRY Contains "{captcha_inner}"')
+
+        # BAN patterns
+        for bp in config.get("ban_patterns", []):
+            loli_lines.append(f'  KEY BAN Contains "{bp}"')
+
+        # 6. Captures — full multi-source, multi-type, multi-flag, VAR/CAP serialization
         for item in config.get("capture_css_selectors", []):
-            key = item.get("key")
-            sel = item.get("selector")
-            if key and sel:
-                loli_lines.append(f'PARSE "<SOURCE>" CSS "{sel}" "textContent" -> CAP "{key}"')
+            key      = item.get("key", "")
+            ptype    = item.get("type", "css").lower()
+            source   = item.get("source", "<SOURCE>") or "<SOURCE>"
+            is_cap   = item.get("is_capture", True)
+            recursive = item.get("recursive", False)
+            prefix   = item.get("prefix", "")
+            suffix   = item.get("suffix", "")
+            dest_kw  = "CAP" if is_cap else "VAR"
+
+            if not key:
+                continue
+
+            # Build optional inline flags
+            flags = ""
+            if recursive:
+                flags += " Recursive=TRUE"
+            if prefix:
+                flags += f' Prefix="{prefix}"'
+            if suffix:
+                flags += f' Suffix="{suffix}"'
+
+            if ptype == "css":
+                sel   = item.get("selector", "")
+                attr  = item.get("attribute", "textContent") or "textContent"
+                if sel:
+                    loli_lines.append(f'PARSE "{source}" CSS "{sel}" "{attr}"{flags} -> {dest_kw} "{key}"')
+            elif ptype == "lr":
+                left  = item.get("left", "")
+                right = item.get("right", "")
+                loli_lines.append(f'PARSE "{source}" LR "{left}" "{right}"{flags} -> {dest_kw} "{key}"')
+            elif ptype == "json":
+                path = item.get("path", "")
+                loli_lines.append(f'PARSE "{source}" JSON "{path}"{flags} -> {dest_kw} "{key}"')
+            elif ptype == "regex":
+                pattern = item.get("pattern", "")
+                loli_lines.append(f'PARSE "{source}" REGEX "{pattern}"{flags} -> {dest_kw} "{key}"')
 
         return "\n".join(loli_lines)
 

@@ -18,6 +18,7 @@ if sys.platform == "win32":
             pass
 
 import subprocess
+from engine.core.proxy_worker import ProxySourceWorker
 import sys
 import platform
 import logging
@@ -547,6 +548,32 @@ var_driver_mode = tk.StringVar(value="undetected")
 # normal element-interaction methods have failed (e.g. unknown cookie banner).
 var_tab_nav_enabled    = tk.BooleanVar(value=False)  # master switch
 var_tab_nav_max_tabs   = tk.IntVar(value=15)          # max TAB presses per cycle
+# --- Global Variable Declarations for Static Analysis Parity ---
+entry_website_target_link = None
+entry_website_valid_link = None
+entry_css_selector_email = None
+entry_css_selector_password = None
+entry_css_selector_submit = None
+entry_css_selector_next_button = None
+entry_css_selector_next_button_password = None
+entry_sleep_email = None
+entry_sleep_password = None
+entry_sleep_submit = None
+entry_invalid_redirect = None
+entry_invalid_error_selector = None
+entry_invalid_inner_html = None
+entry_invalid_outer_html = None
+entry_captcha_redirect = None
+entry_captcha_error_selector = None
+entry_captcha_inner_html = None
+entry_captcha_outer_html = None
+entry_redirect_link = None
+combo_step_type = None
+entry_custom_label = None
+vars_actions = None
+selected_proxy = None
+selected_ua = None
+
 var_tab_nav_pause_ms   = tk.IntVar(value=120)         # pause between TABs (ms)
 var_tab_nav_arrow_keys = tk.BooleanVar(value=False)   # send arrow keys after TABs
 var_tab_nav_esc_first  = tk.BooleanVar(value=True)    # try ESC before TABbing
@@ -1076,6 +1103,9 @@ _PACKAGE_IMPORT_NAMES = {
     # Optional Stealth Engines
     "selenium-stealth":            "selenium_stealth",
     "selenium-driverless":         "selenium_driverless",
+    "camoufox":                    "camoufox",
+    "patchright":                  "patchright",
+    "playwright-captcha":          "playwright_captcha",
 }
 
 
@@ -3993,9 +4023,12 @@ def open_undetected_browser_with_options(
             start_url=start_url,
             driver_mode=driver_mode,
         )
-
         if browser:
             print_action("Browser (Undetected) launched successfully.")
+            try:
+                browser.driver_mode = driver_mode
+            except Exception:
+                pass
             return browser
         else:
             print_action(
@@ -4460,13 +4493,20 @@ def _ensure_browser_session(browser, website_link, max_nav_retries=3):
                 lambda d: d.execute_script("return document.readyState;") in ("interactive", "complete")
             )
             print_action(f"Navigation to {website_link} succeeded (attempt {attempt}).")
-
             # ── RUNTIME TAB PRUNING ───────────────────────────────────────────────
             # Extensions (rektCaptcha, anti-captcha) asynchronously open welcome/helper
             # tabs every time Chrome navigates to the target domain.  Prune them NOW
             # before handing control back to check_account so automation always
             # runs in exactly ONE tab.
             _prune_extra_tabs(browser, website_link)
+
+            # ── CLOUDFLARE AUTOMATED CLICK SOLVER ─────────────────────────────────
+            try:
+                from engine.kernel.cloudflare_solver import solve_cloudflare_challenge
+                active_mode = getattr(browser, "driver_mode", "undetected")
+                solve_cloudflare_challenge(browser, active_mode)
+            except Exception as cf_err:
+                print_action(f"{Fore.YELLOW}[Session] Cloudflare solver non-fatal error: {cf_err}{Style.RESET_ALL}")
 
             return True
         except WebDriverException as wde:
@@ -5581,6 +5621,7 @@ def open_workflow_builder(existing_rule=None):
     Left Column: ACTIONS TO DEFINE
     Right Column: EXECUTION TIMING
     """
+    global vars_actions
     dialog = tk.Toplevel(window)
     dialog.title("Advanced Workflow Rule Builder")
     dialog.geometry("1100x820")
@@ -7226,7 +7267,14 @@ def _fast_heuristic_detect_error(browser, error_type, invalid_account_settings=N
     return False
 
 
-def _ai_self_discover_and_interact(browser, field_type, value=None):
+def _ai_self_discover_and_interact(
+    browser,
+    field_type,
+    value=None,
+    capture_settings=None,
+    invalid_account_settings=None,
+    captcha_wrong_settings=None
+):
     """
     CDP-Connected AI Self-Discovery Fallback.
     Connects to the live Selenium Chrome session, fetches frame-aware accessibility tree,
@@ -7575,7 +7623,7 @@ def check_account(
                 # ── Tier 3: AI agent fallback (30-60s) ──
                 if email_field is None:
                     print_action(f"{Fore.YELLOW}[Account] Heuristic also failed. Triggering AI self-discovery fallback...{Style.RESET_ALL}")
-                    success = _ai_self_discover_and_interact(browser, "email", email)
+                    success = _ai_self_discover_and_interact(browser, "email", email, capture_settings, invalid_account_settings, captcha_wrong_settings)
                     if not success:
                         # ── Tier 4: Tab+Enter Last-Resort ──────────────────────────────────────
                         _tab_nav_cfg = capture_settings.get("tab_nav", {})
@@ -7758,7 +7806,7 @@ def check_account(
                 # ── Tier 3: AI agent fallback (30-60s) ──
                 if password_field is None:
                     print_action(f"{Fore.YELLOW}[Account] Heuristic also failed. Triggering AI self-discovery fallback...{Style.RESET_ALL}")
-                    success = _ai_self_discover_and_interact(browser, "password", password)
+                    success = _ai_self_discover_and_interact(browser, "password", password, capture_settings, invalid_account_settings, captcha_wrong_settings)
                     if not success:
                         # ── Tier 4: Tab+Enter Last-Resort ──────────────────────────────────────
                         _tab_nav_cfg = capture_settings.get("tab_nav", {})
@@ -7839,11 +7887,11 @@ def check_account(
                         browser.execute_script("arguments[0].click();", submit_button)
                     except Exception as e:
                         print_action(f"{Fore.YELLOW}Submit button click failed: {e}. Trying AI fallback...{Style.RESET_ALL}")
-                        _ai_self_discover_and_interact(browser, "submit")
+                        _ai_self_discover_and_interact(browser, "submit", None, capture_settings, invalid_account_settings, captcha_wrong_settings)
                 else:
                     # ── Tier 3: AI agent fallback ──
                     print_action(f"{Fore.YELLOW}[Account] Heuristic also failed for Submit. Triggering AI fallback...{Style.RESET_ALL}")
-                    success = _ai_self_discover_and_interact(browser, "submit")
+                    success = _ai_self_discover_and_interact(browser, "submit", None, capture_settings, invalid_account_settings, captcha_wrong_settings)
                     if not success:
                         # ── Tier 4: Tab+Enter Last-Resort ──────────────────────────────────────
                         _tab_nav_cfg = capture_settings.get("tab_nav", {})
@@ -7934,7 +7982,7 @@ def check_account(
         if not invalid_detected and not captcha_detected:
             if invalid_account_settings["enable"] or captcha_wrong_settings["enable"]:
                 if not invalid_account_settings.get("error_alert_css_selector") and not captcha_wrong_settings.get("error_alert_css_selector"):
-                    _ai_self_discover_and_interact(browser, "errors")
+                    _ai_self_discover_and_interact(browser, "errors", None, capture_settings, invalid_account_settings, captcha_wrong_settings)
 
 
         time.sleep(2)
@@ -8563,6 +8611,7 @@ def check_accounts_logic(
                             ]
                             if valid_proxies:
                                 print_action(f"{Fore.CYAN}[Stealth] Validating residential proxies via network_stealth...{Style.RESET_ALL}")
+                                global selected_proxy
                                 selected_proxy = apply_network_stealth(None, valid_proxies)
                                 if selected_proxy:
                                     proxy_argument = selected_proxy
@@ -9383,12 +9432,45 @@ def get_config_dict_from_gui():
     capture_selectors = []
     try:
         for frame in capture_css_selector_frames:
-            key = frame["key_entry"].get().strip()
-            selector = frame["selector_entry"].get().strip()
-            if key and selector and key != "Enter value here..." and selector != "Enter value here...":
-                capture_selectors.append({"key": key, "selector": selector})
+            key      = frame["key_entry"].get().strip()
+            param1   = frame["selector_entry"].get().strip()
+            if not key or key in ("Enter value here...",):
+                continue
+            ptype    = frame["type_var"].get() if "type_var" in frame else "css"
+            source   = frame["source_var"].get() if "source_var" in frame else "<SOURCE>"
+            is_cap   = (frame["dest_var"].get() if "dest_var" in frame else "CAP") == "CAP"
+            attr     = frame["attr_entry"].get().strip() if "attr_entry" in frame else "textContent"
+            recursive = bool(frame["recursive_var"].get()) if "recursive_var" in frame else False
+            prefix   = frame["prefix_entry"].get().strip() if "prefix_entry" in frame else ""
+            suffix   = frame["suffix_entry"].get().strip() if "suffix_entry" in frame else ""
+
+            item: dict = {
+                "key":        key,
+                "type":       ptype,
+                "source":     source or "<SOURCE>",
+                "is_capture": is_cap,
+                "recursive":  recursive,
+            }
+            if prefix:
+                item["prefix"] = prefix
+            if suffix:
+                item["suffix"] = suffix
+
+            if ptype == "css":
+                item["selector"]  = param1
+                item["attribute"] = attr or "textContent"
+            elif ptype == "lr":
+                item["left"]  = param1
+                item["right"] = attr  # Param 2 field holds right boundary for LR
+            elif ptype == "json":
+                item["path"] = param1
+            elif ptype == "regex":
+                item["pattern"] = param1
+
+            capture_selectors.append(item)
     except Exception:
         pass
+
 
     # Sync Draggable Steps entry values first
     global fields_sequence
@@ -9441,6 +9523,32 @@ def get_config_dict_from_gui():
         "capture_css_selectors": capture_selectors,
         "fields_sequence": fields_sequence
     }
+
+    # Collect ban_patterns from the Ban Patterns tab
+    try:
+        ban_patterns = []
+        for bp_frame in (ban_pattern_frames if 'ban_pattern_frames' in globals() else []):
+            val = bp_frame["entry"].get().strip()
+            if val:
+                ban_patterns.append(val)
+        if ban_patterns:
+            config["ban_patterns"] = ban_patterns
+    except Exception:
+        pass
+
+    # Collect custom_headers from the Custom Headers tab
+    try:
+        custom_headers = {}
+        for hdr_frame in (custom_header_frames if 'custom_header_frames' in globals() else []):
+            hname = hdr_frame["name_entry"].get().strip()
+            hval  = hdr_frame["val_entry"].get().strip()
+            if hname:
+                custom_headers[hname] = hval
+        if custom_headers:
+            config["custom_headers"] = custom_headers
+    except Exception:
+        pass
+
     return config
 
 
@@ -9529,14 +9637,24 @@ def load_config_dict_to_gui(config):
         for frame_dict in list(capture_css_selector_frames):
             frame_dict["frame"].destroy()
         capture_css_selector_frames.clear()
-        
+
         for item in config.get("capture_css_selectors", []):
-            add_capture_css_selector_frame(key=item["key"], selector=item["selector"], load=True)
-            
+            # Use rich item= path if the item has type/source metadata,
+            # fall back to legacy key+selector for bare dicts.
+            if "type" in item or "source" in item:
+                add_capture_css_selector_frame(item=item)
+            else:
+                add_capture_css_selector_frame(
+                    key=item.get("key", ""),
+                    selector=item.get("selector", ""),
+                    load=True
+                )
+
         if not capture_css_selector_frames:
             add_capture_css_selector_frame()
     except Exception as e:
         print_action(f"[WARN] Error updating Capture CSS Selector GUI: {e}")
+
 
     # Rebuild dynamic DND fields sequence if present
     loaded_seq = config.get("fields_sequence")
@@ -9550,6 +9668,28 @@ def load_config_dict_to_gui(config):
                 toggle_lock_ui(False) # Keep it unlocked to allow editing
         except Exception as e:
             print_action(f"[WARN] Error rebuilding Drag-and-Drop sequence GUI: {e}")
+
+    # Load ban_patterns into Ban Patterns tab
+    try:
+        if 'ban_pattern_frames' in globals() and 'frame_ban_list' in globals():
+            for bp in list(ban_pattern_frames):
+                bp["row"].destroy()
+            ban_pattern_frames.clear()
+            for pattern in config.get("ban_patterns", []):
+                add_ban_pattern_row(value=pattern)
+    except Exception as e:
+        print_action(f"[WARN] Error loading ban_patterns to GUI: {e}")
+
+    # Load custom_headers into Custom Headers tab
+    try:
+        if 'custom_header_frames' in globals() and 'frame_header_list' in globals():
+            for hf in list(custom_header_frames):
+                hf["row"].destroy()
+            custom_header_frames.clear()
+            for hname, hval in config.get("custom_headers", {}).items():
+                add_custom_header_row(name=hname, value=hval)
+    except Exception as e:
+        print_action(f"[WARN] Error loading custom_headers to GUI: {e}")
 
 
 def import_external_config():
@@ -10193,55 +10333,135 @@ def reset_to_default():
 capture_css_selector_frames = []
 
 
-def add_capture_css_selector_frame(key="", selector="", load=False):
-    """Adds a new CSS selector frame in Capture Settings."""
+def add_capture_css_selector_frame(key="", selector="", load=False, item=None):
+    """Adds a rich capture row in Capture Settings.
+
+    Supports PARSE types: css | lr | json | regex
+    Sources: <SOURCE> | <HEADERS> | <COOKIES> | <RESPONSECODE> | <ADDRESS> | custom
+    Destination: CAP (captured output) | VAR (working variable)
+    Optional: attribute/right boundary, recursive flag, prefix, suffix.
+    """
     frame = ttk.Frame(frame_capture_css_selectors)
     frame.pack(padx=10, pady=5, fill="x")
 
-    ttk.Label(frame, text="Key Name:").grid(
-        column=0, row=0, padx=5, pady=2, sticky="e"
-    )
-    key_entry = ttk.Entry(frame, width=20)
-    key_entry.grid(column=1, row=0, padx=5, pady=2, sticky="w")
-    CreateToolTip(
-        key_entry, "Enter a unique key name for the CSS selector (e.g., Username)."
-    )
+    # ── Row 0: Key · Type · Source · Destination · Remove ────────────────────
+    ttk.Label(frame, text="Key:").grid(column=0, row=0, padx=4, pady=2, sticky="e")
+    key_entry = ttk.Entry(frame, width=18)
+    key_entry.grid(column=1, row=0, padx=4, pady=2, sticky="w")
+    CreateToolTip(key_entry, "Unique variable name for this capture (e.g. 'balance', 'token').")
 
-    ttk.Label(frame, text="CSS Selector:").grid(
-        column=2, row=0, padx=5, pady=2, sticky="e"
-    )
-    selector_entry = ttk.Entry(frame, width=50)
-    selector_entry.grid(column=3, row=0, padx=5, pady=2, sticky="w")
-    CreateToolTip(selector_entry, "Enter the CSS selector for the element.")
+    ttk.Label(frame, text="Type:").grid(column=2, row=0, padx=4, pady=2, sticky="e")
+    type_var = tk.StringVar(value="css")
+    type_combo = ttk.Combobox(frame, textvariable=type_var,
+        values=["css", "lr", "json", "regex"], width=7, state="readonly")
+    type_combo.grid(column=3, row=0, padx=4, pady=2, sticky="w")
+    CreateToolTip(type_combo,
+        "PARSE type:\n  css   - CSS selector + attribute\n"
+        "  lr    - Left/Right boundary extraction\n"
+        "  json  - JSONPath expression\n  regex - Regular expression")
+
+    ttk.Label(frame, text="Source:").grid(column=4, row=0, padx=4, pady=2, sticky="e")
+    source_var = tk.StringVar(value="<SOURCE>")
+    source_combo = ttk.Combobox(frame, textvariable=source_var,
+        values=["<SOURCE>", "<HEADERS>", "<COOKIES>", "<RESPONSECODE>", "<ADDRESS>", "custom"],
+        width=14, state="normal")
+    source_combo.grid(column=5, row=0, padx=4, pady=2, sticky="w")
+    CreateToolTip(source_combo,
+        "Data source:\n  <SOURCE>       - full response body\n"
+        "  <HEADERS>      - response headers\n  <COOKIES>      - response cookies\n"
+        "  <RESPONSECODE> - HTTP status code\n  <ADDRESS>      - final URL\n"
+        "  custom         - type your own variable name")
+
+    ttk.Label(frame, text="Dest:").grid(column=6, row=0, padx=4, pady=2, sticky="e")
+    dest_var = tk.StringVar(value="CAP")
+    dest_combo = ttk.Combobox(frame, textvariable=dest_var,
+        values=["CAP", "VAR"], width=5, state="readonly")
+    dest_combo.grid(column=7, row=0, padx=4, pady=2, sticky="w")
+    CreateToolTip(dest_combo,
+        "Destination:\n  CAP - captured output (exported in results)\n"
+        "  VAR - working variable (internal only)")
 
     remove_button = ttk.Button(
-        frame, text="-", command=lambda f=frame: remove_capture_css_selector_frame(f)
-    )
-    remove_button.grid(column=4, row=0, padx=5, pady=2, sticky="w")
-    CreateToolTip(
-        remove_button,
-        "Remove this CSS selector entry.",
-    )
+        frame, text="X", width=3,
+        command=lambda f=frame: remove_capture_css_selector_frame(f))
+    remove_button.grid(column=8, row=0, padx=6, pady=2, sticky="w")
+    CreateToolTip(remove_button, "Remove this capture row.")
 
-    if load:
+    # ── Row 1: Param 1 (selector/left/path/pattern) · Param 2 (attr/right) ───
+    ttk.Label(frame, text="Param 1:").grid(column=0, row=1, padx=4, pady=2, sticky="e")
+    selector_entry = ttk.Entry(frame, width=40)
+    selector_entry.grid(column=1, row=1, padx=4, pady=2, sticky="w", columnspan=3)
+    CreateToolTip(selector_entry,
+        "Primary parameter:\n  css   - CSS selector (e.g. '.balance-value')\n"
+        "  lr    - Left boundary string\n"
+        "  json  - JSONPath (e.g. '$.user.id')\n"
+        "  regex - Regex pattern with capture group")
+
+    ttk.Label(frame, text="Param 2:").grid(column=4, row=1, padx=4, pady=2, sticky="e")
+    attr_entry = ttk.Entry(frame, width=22)
+    attr_entry.grid(column=5, row=1, padx=4, pady=2, sticky="w", columnspan=2)
+    attr_entry.insert(0, "textContent")
+    CreateToolTip(attr_entry,
+        "Secondary parameter:\n  css  - HTML attribute (e.g. 'textContent', 'href', 'src')\n"
+        "  lr   - Right boundary string\n  json/regex - leave blank")
+
+    # ── Row 2: Recursive · Prefix · Suffix ───────────────────────────────────
+    recursive_var = tk.BooleanVar(value=False)
+    chk_recursive = ttk.Checkbutton(frame, text="Recursive", variable=recursive_var)
+    chk_recursive.grid(column=0, row=2, padx=4, pady=2, sticky="w", columnspan=2)
+    CreateToolTip(chk_recursive, "Recursive=TRUE: match all occurrences, not just the first.")
+
+    ttk.Label(frame, text="Prefix:").grid(column=2, row=2, padx=4, pady=2, sticky="e")
+    prefix_entry = ttk.Entry(frame, width=14)
+    prefix_entry.grid(column=3, row=2, padx=4, pady=2, sticky="w")
+    CreateToolTip(prefix_entry, "Optional prefix prepended to the captured value.")
+
+    ttk.Label(frame, text="Suffix:").grid(column=4, row=2, padx=4, pady=2, sticky="e")
+    suffix_entry = ttk.Entry(frame, width=14)
+    suffix_entry.grid(column=5, row=2, padx=4, pady=2, sticky="w")
+    CreateToolTip(suffix_entry, "Optional suffix appended to the captured value.")
+
+    # ── Populate from item dict (rich load) or legacy bare key/selector args ──
+    if item:
+        key_entry.insert(0, item.get("key", ""))
+        type_var.set(item.get("type", "css"))
+        source_var.set(item.get("source", "<SOURCE>") or "<SOURCE>")
+        dest_var.set("CAP" if item.get("is_capture", True) else "VAR")
+        selector_entry.delete(0, tk.END)
+        selector_entry.insert(0,
+            item.get("selector") or item.get("left") or
+            item.get("path") or item.get("pattern") or "")
+        attr_entry.delete(0, tk.END)
+        attr_entry.insert(0, item.get("attribute") or item.get("right") or "textContent")
+        recursive_var.set(bool(item.get("recursive", False)))
+        prefix_entry.insert(0, item.get("prefix", ""))
+        suffix_entry.insert(0, item.get("suffix", ""))
+    elif load:
         key_entry.insert(0, key)
+        selector_entry.delete(0, tk.END)
         selector_entry.insert(0, selector)
 
-    capture_css_selector_frames.append(
-        {
-            "frame": frame,
-            "key_entry": key_entry,
-            "selector_entry": selector_entry,
-        }
-    )
+    capture_css_selector_frames.append({
+        "frame":          frame,
+        "key_entry":      key_entry,
+        "selector_entry": selector_entry,
+        "type_var":       type_var,
+        "source_var":     source_var,
+        "dest_var":       dest_var,
+        "attr_entry":     attr_entry,
+        "recursive_var":  recursive_var,
+        "prefix_entry":   prefix_entry,
+        "suffix_entry":   suffix_entry,
+    })
 
 
 def remove_capture_css_selector_frame(frame):
-    """Removes a CSS selector frame from Capture Settings."""
+    """Removes a capture row from Capture Settings."""
     for css_frame in capture_css_selector_frames:
         if css_frame["frame"] == frame:
             css_frame["frame"].destroy()
             capture_css_selector_frames.remove(css_frame)
+            break
     if not capture_css_selector_frames:
         add_capture_css_selector_frame()
 
@@ -10951,6 +11171,7 @@ def handle_auto_discovery():
         return
 
     # Closure variables for run_agent_browser access in discovery
+    global selected_proxy, selected_ua
     selected_proxy = None
     selected_ua = None
 
@@ -12735,6 +12956,74 @@ for idx, (label_text, var_name) in enumerate(captcha_wrong_settings_list):
     # Auto-save on every keystroke so typed values persist across restarts
     entry.bind("<KeyRelease>", lambda e: _schedule_auto_save())
 
+# --- Ban Patterns Tab ---
+frame_ban_patterns = ttk.Frame(notebook)
+notebook.add(frame_ban_patterns, text="OPTIONAL: Ban Patterns")
+
+ttk.Label(frame_ban_patterns, text=(
+    "Ban Patterns — entries that trigger KEY BAN (account permanently blocked).\n"
+    "Each pattern is matched against the page source after login. "
+    "If matched, the account is marked BAN and skipped in future runs."
+), wraplength=780, justify="left").pack(padx=10, pady=8, anchor="w")
+
+ban_pattern_frames = []
+frame_ban_list = ttk.Frame(frame_ban_patterns)
+frame_ban_list.pack(padx=10, pady=5, fill="x")
+
+def add_ban_pattern_row(value=""):
+    row = ttk.Frame(frame_ban_list)
+    row.pack(fill="x", pady=2)
+    entry = ttk.Entry(row, width=80)
+    entry.pack(side="left", padx=4)
+    if value:
+        entry.insert(0, value)
+    CreateToolTip(entry, "Enter a text pattern that indicates a permanent ban (e.g. 'Your account has been suspended').")
+    def remove_row(r=row, e=entry):
+        ban_pattern_frames.remove({"row": r, "entry": e})
+        r.destroy()
+    btn = ttk.Button(row, text="✕", width=3, command=remove_row)
+    btn.pack(side="left", padx=2)
+    ban_pattern_frames.append({"row": row, "entry": entry})
+
+ttk.Button(frame_ban_patterns, text="+ Add Ban Pattern", command=add_ban_pattern_row).pack(padx=10, pady=5, anchor="w")
+
+# --- Custom Headers Tab ---
+frame_custom_headers = ttk.Frame(notebook)
+notebook.add(frame_custom_headers, text="OPTIONAL: Custom Headers")
+
+ttk.Label(frame_custom_headers, text=(
+    "Custom HTTP Headers — injected into every request via SETHEADER commands.\n"
+    "Use to bypass WAF rules, simulate specific clients, or pass auth tokens."
+), wraplength=780, justify="left").pack(padx=10, pady=8, anchor="w")
+
+custom_header_frames = []
+frame_header_list = ttk.Frame(frame_custom_headers)
+frame_header_list.pack(padx=10, pady=5, fill="x")
+
+def add_custom_header_row(name="", value=""):
+    row = ttk.Frame(frame_header_list)
+    row.pack(fill="x", pady=2)
+    ttk.Label(row, text="Name:").pack(side="left", padx=2)
+    name_entry = ttk.Entry(row, width=28)
+    name_entry.pack(side="left", padx=2)
+    if name:
+        name_entry.insert(0, name)
+    CreateToolTip(name_entry, "HTTP header name (e.g. 'X-Request-ID', 'Accept-Language').")
+    ttk.Label(row, text="Value:").pack(side="left", padx=4)
+    val_entry = ttk.Entry(row, width=50)
+    val_entry.pack(side="left", padx=2)
+    if value:
+        val_entry.insert(0, value)
+    CreateToolTip(val_entry, "HTTP header value (e.g. 'en-US,en;q=0.9').")
+    def remove_row(r=row, ne=name_entry, ve=val_entry):
+        custom_header_frames.remove({"row": r, "name_entry": ne, "val_entry": ve})
+        r.destroy()
+    btn = ttk.Button(row, text="✕", width=3, command=remove_row)
+    btn.pack(side="left", padx=2)
+    custom_header_frames.append({"row": row, "name_entry": name_entry, "val_entry": val_entry})
+
+ttk.Button(frame_custom_headers, text="+ Add Header", command=add_custom_header_row).pack(padx=10, pady=5, anchor="w")
+
 # --- Proxy Settings Tab ---
 frame_proxy = ttk.Frame(notebook)
 notebook.add(frame_proxy, text="OPTIONAL: Proxy Settings")
@@ -12929,15 +13218,50 @@ CreateToolTip(
     ),
 )
 
+_rb_camoufox = ttk.Radiobutton(
+    frame_driver_mode,
+    text="Camoufox (Firefox Anti-Detect)  —  custom Firefox with built-in fingerprint spoofing",
+    variable=var_driver_mode,
+    value="camoufox",
+)
+_rb_camoufox.grid(column=0, row=4, padx=20, pady=3, sticky="w")
+CreateToolTip(
+    _rb_camoufox,
+    (
+        "Launches a custom anti-detect Firefox browser via the Playwright API.\n"
+        "Automatically spoofs OS, screen, timezone, locale, WebGL & Canvas fingerprints.\n"
+        "Uses a Playwright-to-Selenium bridge — fully transparent to the check workflow.\n"
+        "Requires: pip install camoufox  +  python -m camoufox fetch  (auto-run on first use)"
+    ),
+)
+
+_rb_patchright = ttk.Radiobutton(
+    frame_driver_mode,
+    text="Patchright (Stealth Playwright Chrome)  —  patched Playwright; removes CDP detection artifacts",
+    variable=var_driver_mode,
+    value="patchright",
+)
+_rb_patchright.grid(column=0, row=5, padx=20, pady=3, sticky="w")
+CreateToolTip(
+    _rb_patchright,
+    (
+        "Drop-in replacement for Playwright with anti-CDP-detection patches applied.\n"
+        "Removes Chrome DevTools Protocol leaks, automation flags & browser fingerprints.\n"
+        "Uses a Playwright-to-Selenium bridge — fully transparent to the check workflow.\n"
+        "Requires: pip install patchright  +  python -m patchright install chromium  (auto-run on first use)"
+    ),
+)
+
 _driver_mode_note = ttk.Label(
     frame_driver_mode,
     text=(
-        "Note: 'Stealth' and 'Driverless' require additional pip packages.\n"
+        "Note: 'Stealth', 'Driverless', 'Camoufox' and 'Patchright' require additional pip packages.\n"
         "If the selected engine fails to import, the launcher auto-falls back to Undetected ChromeDriver."
     ),
     foreground="gray",
 )
-_driver_mode_note.grid(column=0, row=4, padx=10, pady=(8, 2), sticky="w")
+_driver_mode_note.grid(column=0, row=6, padx=10, pady=(8, 2), sticky="w")
+
 
 # --- Advanced Settings Tab ---
 frame_advanced = ttk.Frame(notebook)
@@ -14062,6 +14386,9 @@ def _startup_bg_thread():
             # Optional Stealth Engines (installed silently; no error if PyPI unavailable)
             "selenium-stealth",
             "selenium-driverless",
+            "camoufox",
+            "patchright",
+            "playwright-captcha",
         ]
         import os
         check_updates_flag = os.environ.get("TEST_MODE") != "1"

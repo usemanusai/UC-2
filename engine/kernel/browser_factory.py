@@ -1415,6 +1415,64 @@ def create_chrome(
         if any("load-extension" in str(a) for a in extra_arguments):
             prefer_chromium = True
 
+    # ── ENGINE BRANCH: camoufox (Firefox anti-detect via Playwright bridge) ──────
+    if driver_mode == "camoufox":
+        _print_log("[DriverMode] camoufox selected — launching via Camoufox Firefox anti-detect engine.")
+        try:
+            from engine.kernel.stealth_adapter import create_camoufox_browser
+        except ImportError:
+            _print_log("stealth_adapter module not found. Falling back to undetected mode.", "WARNING")
+            driver_mode = "undetected"
+        else:
+            opts_args = []
+            if options:
+                if hasattr(options, '_arguments'):
+                    opts_args = list(options._arguments)
+                elif hasattr(options, 'arguments'):
+                    opts_args = list(options.arguments)
+            if extra_arguments:
+                opts_args.extend(extra_arguments)
+            cf_driver = create_camoufox_browser(
+                options_args=opts_args,
+                user_data_dir=user_data_dir,
+                headless=headless,
+                start_url=start_url,
+            )
+            if cf_driver:
+                _print_log("[DriverMode] Camoufox Firefox session ready.")
+                return cf_driver
+            _print_log("[DriverMode] Camoufox launch failed — falling back to undetected mode.", "WARNING")
+            driver_mode = "undetected"
+
+    # ── ENGINE BRANCH: patchright (stealth Playwright Chrome) ────────────────────
+    if driver_mode == "patchright":
+        _print_log("[DriverMode] patchright selected — launching via Patchright stealth Chromium engine.")
+        try:
+            from engine.kernel.stealth_adapter import create_patchright_browser
+        except ImportError:
+            _print_log("stealth_adapter module not found. Falling back to undetected mode.", "WARNING")
+            driver_mode = "undetected"
+        else:
+            opts_args = []
+            if options:
+                if hasattr(options, '_arguments'):
+                    opts_args = list(options._arguments)
+                elif hasattr(options, 'arguments'):
+                    opts_args = list(options.arguments)
+            if extra_arguments:
+                opts_args.extend(extra_arguments)
+            pr_driver = create_patchright_browser(
+                options_args=opts_args,
+                user_data_dir=user_data_dir,
+                headless=headless,
+                start_url=start_url,
+            )
+            if pr_driver:
+                _print_log("[DriverMode] Patchright stealth Chrome session ready.")
+                return pr_driver
+            _print_log("[DriverMode] Patchright launch failed — falling back to undetected mode.", "WARNING")
+            driver_mode = "undetected"
+
     # ── ENGINE BRANCH: selenium-driverless (CDP-native, no chromedriver) ──────
     if driver_mode == "driverless":
         _print_log("[DriverMode] driverless selected — launching via selenium-driverless CDP engine.")
@@ -1443,6 +1501,7 @@ def create_chrome(
             _print_log("[DriverMode] driverless launch failed — falling back to undetected mode.", "WARNING")
             driver_mode = "undetected"
     global _factory_initialized
+
 
     # Step 1: Detect Chrome version from the actual binary PE header
     detected_version = detect_chrome_version(prefer_chromium=prefer_chromium)

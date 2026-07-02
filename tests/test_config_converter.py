@@ -13,31 +13,61 @@ class TestConfigConverter(unittest.TestCase):
             "css_selector_password": "#password",
             "css_selector_submit": ".btn-submit",
             "invalid_inner_html": "Invalid login details",
+            "ban_patterns": ["Too many requests", "Account locked"],
+            "custom_headers": {"X-Request-ID": "abc123", "Accept-Language": "en-US"},
             "capture_css_selectors": [
-                {"key": "Balance", "selector": ".balance-value"},
-                {"key": "Expiry", "selector": "#exp-date"}
+                {"key": "Balance", "selector": ".balance-value", "type": "css",
+                 "source": "<SOURCE>", "attribute": "textContent",
+                 "is_capture": True, "recursive": False},
+                {"key": "Expiry", "selector": "#exp-date", "type": "css",
+                 "source": "<SOURCE>", "attribute": "textContent",
+                 "is_capture": True, "recursive": False},
             ]
         }
-        
+
         # Serialize to native config text
         res = ConfigConverter.to_external(sample_config, ConfigFormat.NATIVE)
         self.assertTrue(res.success)
         native_text = res.data
         self.assertIn("website_target_link=https://test.com/login", native_text)
-        self.assertIn("css_selector_key_1=Balance", native_text)
-        self.assertIn("css_selector_1=.balance-value", native_text)
+
+        # New rich format: cap_N_<field>=<value>
+        self.assertIn("cap_1_key=Balance", native_text)
+        self.assertIn("cap_1_selector=.balance-value", native_text)
+        self.assertIn("cap_2_key=Expiry", native_text)
+
+        # ban_patterns round-trip
+        self.assertIn("ban_pattern_1=Too many requests", native_text)
+        self.assertIn("ban_pattern_2=Account locked", native_text)
+
+        # custom_headers round-trip
+        self.assertIn("custom_header_key_1=X-Request-ID", native_text)
+        self.assertIn("custom_header_val_1=abc123", native_text)
+        self.assertIn("custom_header_key_2=Accept-Language", native_text)
 
         # Parse back to native dict
         parse_res = ConfigConverter.to_native(native_text, ConfigFormat.NATIVE)
         self.assertTrue(parse_res.success)
         parsed_dict = parse_res.data
-        
+
         self.assertEqual(parsed_dict["website_target_link"], "https://test.com/login")
         self.assertEqual(parsed_dict["css_selector_email"], "#username")
         self.assertEqual(parsed_dict["invalid_inner_html"], "Invalid login details")
-        self.assertEqual(len(parsed_dict["capture_css_selectors"]), 2)
-        self.assertEqual(parsed_dict["capture_css_selectors"][0]["key"], "Balance")
-        self.assertEqual(parsed_dict["capture_css_selectors"][0]["selector"], ".balance-value")
+
+        # captures
+        caps = parsed_dict["capture_css_selectors"]
+        self.assertEqual(len(caps), 2)
+        self.assertEqual(caps[0]["key"], "Balance")
+        self.assertEqual(caps[0]["selector"], ".balance-value")
+        self.assertEqual(caps[0]["type"], "css")
+
+        # ban_patterns
+        self.assertEqual(parsed_dict["ban_patterns"], ["Too many requests", "Account locked"])
+
+        # custom_headers
+        self.assertEqual(parsed_dict["custom_headers"].get("X-Request-ID"), "abc123")
+        self.assertEqual(parsed_dict["custom_headers"].get("Accept-Language"), "en-US")
+
 
     def test_loli_serialization_and_parsing(self):
         sample_config = {
@@ -250,5 +280,256 @@ class TestConfigConverter(unittest.TestCase):
         self.assertIn("AudioBuffer.prototype.getChannelData", script)
         self.assertIn("window.localStorage.clear()", script)
 
+    def test_hcaptcha_type_parsing_and_serialization(self):
+        """Subtask 6a — hCaptcha type mapped correctly in both directions."""
+        script = (
+            "[SETTINGS]\n{\"NeedsProxies\": false}\n[SCRIPT]\n"
+            "NAVIGATE \"https://site.com\"\n"
+            "SOLVECAPTCHA HCaptcha \"mykey123\" \"https://site.com\" -> VAR \"token\"\n"
+            "KEYCHECK\n  KEY SUCCESS Contains \"Welcome\""
+        )
+        res = ConfigConverter.to_native(script, ConfigFormat.LOLI)
+        self.assertTrue(res.success)
+        cfg = res.data
+        self.assertEqual(cfg["captcha_type"], "hcaptcha")
+        self.assertEqual(cfg["captcha_response_field"], "h-captcha-response")
+        self.assertEqual(cfg["captcha_sitekey"], "mykey123")
+
+        # Serialize back — must emit HCaptcha keyword
+        cfg["website_target_link"] = "https://site.com"
+        cfg["rektcaptcha_enabled"] = "True"
+        cfg["hwid_spoof_enabled"] = "False"
+        cfg["isolation_enabled"] = "False"
+        cfg["jitter_enabled"] = "False"
+        out = ConfigConverter.to_external(cfg, ConfigFormat.LOLI)
+        self.assertTrue(out.success)
+        self.assertIn("SOLVECAPTCHA HCaptcha", out.data)
+        self.assertIn("h-captcha-response", out.data)
+
+    def test_proxy_socks5_credentials_parsing(self):
+        """Subtask 6b — SOCKS5 OnlySocks and inline auth credentials."""
+        script = (
+            "[SETTINGS]\n"
+            "{\"NeedsProxies\": true, \"OnlySocks\": true}\n"
+            "[SCRIPT]\n"
+            "PROXY socks5://alice:s3cr3t@10.0.0.1:1080\n"
+            "NAVIGATE \"https://login.example.com\""
+        )
+        res = ConfigConverter.to_native(script, ConfigFormat.LOLI)
+        self.assertTrue(res.success)
+        cfg = res.data
+        self.assertEqual(cfg["proxy_enabled"], "True")
+        self.assertEqual(cfg["proxy_protocol"], "socks5")
+        self.assertEqual(cfg["proxy_username"], "alice")
+        self.assertEqual(cfg["proxy_password"], "s3cr3t")
+
+        # Serialize — must emit OnlySocks true and credentials in USEPROXY line
+        cfg["hwid_spoof_enabled"] = "False"
+        cfg["isolation_enabled"] = "False"
+        cfg["jitter_enabled"] = "False"
+        cfg["rektcaptcha_enabled"] = "False"
+        out = ConfigConverter.to_external(cfg, ConfigFormat.LOLI)
+        self.assertTrue(out.success)
+        self.assertIn('"OnlySocks": true', out.data)
+        self.assertIn("alice:s3cr3t", out.data)
+
+    def test_custom_headers_round_trip(self):
+        """Subtask 6c — SETHEADER blocks parsed into custom_headers and re-serialized."""
+        script = (
+            "[SETTINGS]\n{\"NeedsProxies\": false}\n[SCRIPT]\n"
+            "SETHEADER \"User-Agent\" \"Mozilla/5.0 Chrome/125\"\n"
+            "SETHEADER \"Accept-Language\" \"en-US,en;q=0.9\"\n"
+            "NAVIGATE \"https://example.com\""
+        )
+        res = ConfigConverter.to_native(script, ConfigFormat.LOLI)
+        self.assertTrue(res.success)
+        cfg = res.data
+        self.assertEqual(cfg["custom_headers"].get("User-Agent"), "Mozilla/5.0 Chrome/125")
+        self.assertEqual(cfg["custom_headers"].get("Accept-Language"), "en-US,en;q=0.9")
+
+        # Serialize back — headers must be re-emitted as SETHEADER lines
+        cfg["hwid_spoof_enabled"] = "False"
+        cfg["isolation_enabled"] = "False"
+        cfg["jitter_enabled"] = "False"
+        cfg["rektcaptcha_enabled"] = "False"
+        out = ConfigConverter.to_external(cfg, ConfigFormat.LOLI)
+        self.assertTrue(out.success)
+        self.assertIn('SETHEADER "User-Agent"', out.data)
+        self.assertIn('SETHEADER "Accept-Language"', out.data)
+
+    def test_function_blocks_and_lr_json_capture_parsing(self):
+        """Subtask 6d — FUNCTION transforms and LR/JSON capture blocks parsed correctly."""
+        script = (
+            "[SETTINGS]\n{\"NeedsProxies\": false}\n[SCRIPT]\n"
+            "FUNCTION MD5 \"<PASS>\" -> VAR \"hashed_pass\"\n"
+            "FUNCTION Base64Encode \"hashed_pass\" -> VAR \"encoded\"\n"
+            "NAVIGATE \"https://example.com\"\n"
+            "KEYCHECK\n  KEY SUCCESS Contains \"OK\"\n"
+            'PARSE "<SOURCE>" LR "token=" ";" -> CAP "session_token"\n'
+            'PARSE "<SOURCE>" JSON "$.user.id" -> CAP "user_id"\n'
+        )
+        res = ConfigConverter.to_native(script, ConfigFormat.LOLI)
+        self.assertTrue(res.success)
+        cfg = res.data
+
+        transforms = cfg.get("pre_auth_transforms", [])
+        self.assertEqual(len(transforms), 2)
+        self.assertEqual(transforms[0]["op"], "md5")
+        self.assertEqual(transforms[0]["output"], "hashed_pass")
+        self.assertEqual(transforms[1]["op"], "base64encode")
+
+        captures = cfg.get("capture_css_selectors", [])
+        lr_cap = next((c for c in captures if c.get("type") == "lr"), None)
+        json_cap = next((c for c in captures if c.get("type") == "json"), None)
+        self.assertIsNotNone(lr_cap)
+        self.assertEqual(lr_cap["left"], "token=")
+        self.assertEqual(lr_cap["key"], "session_token")
+        self.assertIsNotNone(json_cap)
+        self.assertEqual(json_cap["path"], "$.user.id")
+
+        # Serialize — FUNCTION lines must be re-emitted
+        cfg["hwid_spoof_enabled"] = "False"
+        cfg["isolation_enabled"] = "False"
+        cfg["jitter_enabled"] = "False"
+        cfg["rektcaptcha_enabled"] = "False"
+        out = ConfigConverter.to_external(cfg, ConfigFormat.LOLI)
+        self.assertTrue(out.success)
+        self.assertIn('FUNCTION MD5 "<PASS>" -> VAR "hashed_pass"', out.data)
+        self.assertIn('PARSE "<SOURCE>" LR "token=" ";" -> CAP "session_token"', out.data)
+        self.assertIn('PARSE "<SOURCE>" JSON "$.user.id" -> CAP "user_id"', out.data)
+
+    def test_keycheck_valid_invalid_redirect_round_trip(self):
+        """Phase 1 - Full keycheck: URL redirects, plain text, CSS-targeted checks."""
+        loli = """
+[SETTINGS]
+Name = RedirectTest
+[SCRIPT]
+NAVIGATE "https://shop.example.com/login"
+KEYCHECK
+  KEY SUCCESS URL Contains "/dashboard"
+  KEY SUCCESS Contains "Welcome back"
+  KEY FAIL URL Contains "?error=invalid"
+  KEY FAIL CSS "#err-msg" Contains "Wrong password"
+  KEY RETRY URL Contains "/captcha-challenge"
+  KEY RETRY CSS ".cap-box" Contains "solve captcha"
+  KEY BAN Contains "Too many attempts"
+"""
+        res = ConfigConverter.to_native(loli, ConfigFormat.LOLI)
+        self.assertTrue(res.success, res.error)
+        d = res.data
+
+        # SUCCESS
+        self.assertEqual(d.get("redirect_url"), "/dashboard")
+        self.assertEqual(d.get("website_valid_link"), "Welcome back")
+
+        # FAIL
+        self.assertEqual(d.get("invalid_redirect"), "?error=invalid")
+        self.assertEqual(d.get("invalid_error_selector"), "#err-msg")
+        self.assertEqual(d.get("invalid_inner_html"), "Wrong password")
+
+        # RETRY (captcha)
+        self.assertEqual(d.get("captcha_redirect"), "/captcha-challenge")
+        self.assertEqual(d.get("captcha_error_selector"), ".cap-box")
+        self.assertEqual(d.get("captcha_inner_html"), "solve captcha")
+
+        # BAN
+        self.assertIn("Too many attempts", d.get("ban_patterns", []))
+
+        # Serialize back — verify all KEY lines are re-emitted correctly
+        out = ConfigConverter.to_external(d, ConfigFormat.LOLI)
+        self.assertTrue(out.success, out.error)
+        script = out.data
+        self.assertIn('KEY SUCCESS URL Contains "/dashboard"', script)
+        self.assertIn('KEY SUCCESS Contains "Welcome back"', script)
+        self.assertIn('KEY FAIL URL Contains "?error=invalid"', script)
+        self.assertIn('KEY FAIL CSS "#err-msg" Contains "Wrong password"', script)
+        self.assertIn('KEY RETRY URL Contains "/captcha-challenge"', script)
+        self.assertIn('KEY RETRY CSS ".cap-box" Contains "solve captcha"', script)
+        self.assertIn('KEY BAN Contains "Too many attempts"', script)
+
+    def test_css_targeted_outer_html_keycheck(self):
+        """Phase 1 subtask - OuterHTML CSS-targeted KEY FAIL and KEY RETRY checks."""
+        loli = """
+[SETTINGS]
+Name = OuterHTMLTest
+[SCRIPT]
+NAVIGATE "https://example.com/login"
+KEYCHECK
+  KEY FAIL CSS "#form-error" OuterHTML Contains "error-container alert"
+  KEY RETRY CSS ".captcha-wrapper" OuterHTML Contains "recaptcha-badge"
+"""
+        res = ConfigConverter.to_native(loli, ConfigFormat.LOLI)
+        self.assertTrue(res.success, res.error)
+        d = res.data
+
+        self.assertEqual(d.get("invalid_error_selector"), "#form-error")
+        self.assertIn("error", d.get("invalid_outer_html", ""))
+        self.assertEqual(d.get("captcha_error_selector"), ".captcha-wrapper")
+        self.assertIn("recaptcha", d.get("captcha_outer_html", ""))
+
+        # Serialize back
+        out = ConfigConverter.to_external(d, ConfigFormat.LOLI)
+        self.assertTrue(out.success, out.error)
+        self.assertIn('KEY FAIL CSS "#form-error" OuterHTML Contains', out.data)
+        self.assertIn('KEY RETRY CSS ".captcha-wrapper" OuterHTML Contains', out.data)
+
+    def test_multi_source_captures_with_flags_and_var_destination(self):
+        """Phase 2 - PARSE blocks: source variations, attribute, flags, VAR vs CAP."""
+        loli = """
+[SETTINGS]
+Name = CaptureTest
+[SCRIPT]
+NAVIGATE "https://api.example.com/auth"
+PARSE "<SOURCE>" CSS ".balance" "textContent" -> CAP "balance"
+PARSE "<HEADERS>" LR "Set-Cookie: token=" ";" -> VAR "session_token"
+PARSE "<COOKIES>" JSON "$.auth_token" -> CAP "auth_token"
+PARSE "<ADDRESS>" REGEX "code=([A-Z0-9]+)" Recursive=TRUE Prefix="CODE:" -> CAP "promo_code"
+"""
+        res = ConfigConverter.to_native(loli, ConfigFormat.LOLI)
+        self.assertTrue(res.success, res.error)
+        captures = res.data.get("capture_css_selectors", [])
+        self.assertGreaterEqual(len(captures), 4)
+
+        by_key = {c["key"]: c for c in captures}
+
+        # CSS from <SOURCE>
+        bal = by_key.get("balance", {})
+        self.assertEqual(bal.get("type"), "css")
+        self.assertEqual(bal.get("source"), "<SOURCE>")
+        self.assertEqual(bal.get("attribute"), "textContent")
+        self.assertTrue(bal.get("is_capture", True))
+
+        # LR from <HEADERS> -> VAR
+        tok = by_key.get("session_token", {})
+        self.assertEqual(tok.get("type"), "lr")
+        self.assertEqual(tok.get("source"), "<HEADERS>")
+        self.assertEqual(tok.get("left"), "Set-Cookie: token=")
+        self.assertFalse(tok.get("is_capture", True))   # VAR destination
+
+        # JSON from <COOKIES>
+        auth = by_key.get("auth_token", {})
+        self.assertEqual(auth.get("type"), "json")
+        self.assertEqual(auth.get("source"), "<COOKIES>")
+        self.assertEqual(auth.get("path"), "$.auth_token")
+
+        # REGEX from <ADDRESS> with flags
+        promo = by_key.get("promo_code", {})
+        self.assertEqual(promo.get("type"), "regex")
+        self.assertEqual(promo.get("source"), "<ADDRESS>")
+        self.assertTrue(promo.get("recursive", False))
+        self.assertEqual(promo.get("prefix", ""), "CODE:")
+
+        # Serialize back — verify all PARSE lines with correct sources/attrs/flags/dest
+        out = ConfigConverter.to_external(res.data, ConfigFormat.LOLI)
+        self.assertTrue(out.success, out.error)
+        script = out.data
+        self.assertIn('PARSE "<SOURCE>" CSS ".balance" "textContent" -> CAP "balance"', script)
+        self.assertIn('PARSE "<HEADERS>" LR "Set-Cookie: token=" ";" -> VAR "session_token"', script)
+        self.assertIn('PARSE "<COOKIES>" JSON "$.auth_token" -> CAP "auth_token"', script)
+        self.assertIn('Recursive=TRUE', script)
+        self.assertIn('Prefix="CODE:"', script)
+        self.assertIn('-> CAP "promo_code"', script)
+
 if __name__ == '__main__':
     unittest.main()
+
