@@ -7613,6 +7613,14 @@ def check_account(
                     "capture_settings": capture_settings
                 })
                 
+                # ── CLOUDFLARE AUTOMATED CLICK SOLVER ─────────────────────────────────
+                try:
+                    from engine.kernel.cloudflare_solver import solve_cloudflare_challenge
+                    active_mode = getattr(browser, "driver_mode", "undetected")
+                    solve_cloudflare_challenge(browser, active_mode)
+                except Exception as cf_err:
+                    print_action(f"{Fore.YELLOW}[Session] Cloudflare solver non-fatal error: {cf_err}{Style.RESET_ALL}")
+                
                 print_action("Locating email/username field...")
                 email_sel = capture_settings["css_selectors"]["email"]
                 email_field = _safe_find_element(browser, By.CSS_SELECTOR, email_sel, timeout=5, description="email/username field") if email_sel else None
@@ -7871,6 +7879,14 @@ def check_account(
                 time.sleep(dur)
                 
             elif field_id == "css_selector_submit":
+                # ── CLOUDFLARE AUTOMATED CLICK SOLVER ─────────────────────────────────
+                try:
+                    from engine.kernel.cloudflare_solver import solve_cloudflare_challenge
+                    active_mode = getattr(browser, "driver_mode", "undetected")
+                    solve_cloudflare_challenge(browser, active_mode)
+                except Exception as cf_err:
+                    print_action(f"{Fore.YELLOW}[Session] Cloudflare solver non-fatal error: {cf_err}{Style.RESET_ALL}")
+                    
                 print_action("Locating and clicking Submit button...")
                 sub_sel = capture_settings["css_selectors"]["submit"]
                 submit_button = _safe_find_element(browser, By.CSS_SELECTOR, sub_sel, timeout=5, description="submit button") if sub_sel else None
@@ -11540,7 +11556,7 @@ def handle_auto_discovery():
 
     def agent_browser_discovery_worker(test_user, test_pass):
         """Learning worker thread for Rust agent-browser persistent session loop."""
-        nonlocal selected_proxy, selected_ua
+        global selected_proxy, selected_ua
         import json
         import os
         import time
