@@ -1,0 +1,411 @@
+"""
+engine/kernel/cloudflare_solver.py
+==================================
+Unified click-based solver for Cloudflare Turnstile and Interstitial challenges.
+Supports all 5 browser engines by dynamically branching between Selenium-based
+coordinate clicks and Playwright-based mouse clicks.
+"""
+
+import time
+import logging
+from typing import Optional, Any
+
+logger = logging.getLogger(__name__)
+
+def _print_log(msg: str, level: str = "INFO") -> None:
+    """Print to log output formatted for the validator console."""
+    color = ""
+    if level == "ERROR":
+        color = "\033[31m"  # Red
+    elif level == "WARNING":
+        color = "\033[33m"  # Yellow
+    elif level == "SUCCESS":
+        color = "\033[32m"  # Green
+        level = "INFO"
+    
+    reset = "\033[0m"
+    print(f"{color}[CloudflareSolver] [{level}] {msg}{reset}")
+
+
+def _detect_challenge(browser: Any, driver_mode: str) -> Optional[str]:
+    """
+    Detect if a Cloudflare challenge is present on the page.
+    Returns "interstitial", "turnstile", or None.
+    """
+    try:
+        # Check page title
+        title = (browser.title or "").lower()
+        if "just a moment" in title or "please wait" in title:
+            return "interstitial"
+        
+        # Check page source/content
+        source = ""
+        try:
+            if driver_mode in ("camoufox", "patchright"):
+                source = browser._page.content() or ""
+            else:
+                source = browser.page_source or ""
+        except Exception:
+            pass
+            
+        source_lower = source.lower()
+        if "cf-challenge-running" in source_lower or "cf-challenge" in source_lower:
+            return "interstitial"
+            
+        # Check if Turnstile iframe is present
+        if driver_mode in ("camoufox", "patchright"):
+            page = browser._page
+            if page.locator('iframe[src*="challenges.cloudflare.com"]').count() > 0:
+                return "turnstile"
+        else:
+            iframes = browser.find_elements("xpath", "//iframe[contains(@src, 'challenges.cloudflare.com')]")
+            if iframes:
+                return "turnstile"
+                
+        # Fallback check on source
+        if "challenges.cloudflare.com" in source_lower or "cf-turnstile" in source_lower:
+            return "turnstile"
+            
+    except Exception as exc:
+        logger.debug(f"Error during challenge detection: {exc}")
+    
+    return None
+
+
+def _cdp_click(driver: Any, x: float, y: float) -> None:
+    """Perform a coordinate-based click using direct CDP events for max compatibility."""
+    try:
+        # Move mouse
+        driver.execute_cdp_cmd("Input.dispatchMouseEvent", {
+            "type": "mouseMoved",
+            "x": x,
+            "y": y
+        })
+        time.sleep(0.1)
+        # Press mouse button
+        driver.execute_cdp_cmd("Input.dispatchMouseEvent", {
+            "type": "mousePressed",
+            "x": x,
+            "y": y,
+            "button": "left",
+            "clickCount": 1
+        })
+        time.sleep(0.05)
+        # Release mouse button
+        driver.execute_cdp_cmd("Input.dispatchMouseEvent", {
+            "type": "mouseReleased",
+            "x": x,
+            "y": y,
+            "button": "left",
+            "clickCount": 1
+        })
+    except Exception as exc:
+        logger.debug(f"CDP click failed: {exc}")
+
+
+def _solve_playwright_turnstile(page: Any, max_attempts: int, attempt_delay: int) -> bool:
+    """Solve Turnstile using Playwright frame-based clicking (Sync)."""
+    for attempt in range(1, max_attempts + 1):
+        _print_log(f"Playwright Turnstile solve attempt {attempt}/{max_attempts}...", "INFO")
+        try:
+            # Find the iframe containing the challenge
+            cf_frame = None
+            for frame in page.frames:
+                if "challenges.cloudflare.com" in frame.url:
+                    cf_frame = frame
+                    break
+            
+            if not cf_frame:
+                _print_log("Turnstile iframe not found in page.frames.", "WARNING")
+                time.sleep(attempt_delay)
+                continue
+            
+            # Click checkbox inside frame
+            clicked = False
+            # Checkbox selectors
+            selectors = ['input[type="checkbox"]', 'span.mark', '.mark', '.cb-lb', '#challenge-stage']
+            for selector in selectors:
+                try:
+                    loc = cf_frame.locator(selector).first
+                    if loc.count() > 0:
+                        _print_log(f"Found Turnstile element inside frame with selector: {selector}. Clicking...", "INFO")
+                        loc.hover(timeout=3000)
+                        time.sleep(0.5)
+                        loc.click(timeout=3000, delay=150)
+                        clicked = True
+                        break
+                except Exception as sel_exc:
+                    logger.debug(f"Selector '{selector}' click failed: {sel_exc}")
+            
+            if not clicked:
+                _print_log("Could not click checkbox inside frame. Trying coordinate click fallback...", "WARNING")
+                try:
+                    iframe_loc = page.locator('iframe[src*="challenges.cloudflare.com"]').first
+                    box = iframe_loc.bounding_box()
+                    if box:
+                        click_x = box["x"] + 35
+                        click_y = box["y"] + (box["height"] / 2)
+                        _print_log(f"Fallback: Clicking coordinates ({click_x}, {click_y})", "INFO")
+                        page.mouse.click(click_x, click_y)
+                        clicked = True
+                except Exception as fb_exc:
+                    _print_log(f"Fallback coordinate click failed: {fb_exc}", "WARNING")
+            
+            time.sleep(5)
+            
+            # Check if resolved
+            solved = True
+            for frame in page.frames:
+                if "challenges.cloudflare.com" in frame.url:
+                    try:
+                        is_checked = frame.locator('input[type="checkbox"]').first.is_checked(timeout=1000)
+                        if not is_checked:
+                            solved = False
+                    except Exception:
+                        solved = False
+                    break
+            
+            if solved:
+                _print_log("Turnstile challenge resolved successfully!", "SUCCESS")
+                return True
+                
+        except Exception as exc:
+            _print_log(f"Playwright Turnstile attempt {attempt} failed: {exc}", "WARNING")
+            time.sleep(attempt_delay)
+            
+    return False
+
+
+def _solve_selenium_turnstile(driver: Any, max_attempts: int, attempt_delay: int) -> bool:
+    """Solve Turnstile using Selenium frame-based clicking with CDP/ActionChains fallbacks."""
+    for attempt in range(1, max_attempts + 1):
+        _print_log(f"Selenium Turnstile solve attempt {attempt}/{max_attempts}...", "INFO")
+        try:
+            iframes = driver.find_elements("xpath", "//iframe[contains(@src, 'challenges.cloudflare.com')]")
+            if not iframes:
+                _print_log("Turnstile iframe not found.", "WARNING")
+                time.sleep(attempt_delay)
+                continue
+            
+            iframe = iframes[0]
+            
+            # Inject isTrusted patch
+            try:
+                from engine.kernel.hid_spoof import isTrustedPatcher
+                isTrustedPatcher.inject(driver)
+            except Exception:
+                pass
+            
+            # Try frame-based click first
+            frame_switched = False
+            clicked = False
+            try:
+                driver.switch_to.frame(iframe)
+                frame_switched = True
+                
+                # Try injecting isTrusted inside frame context too
+                try:
+                    isTrustedPatcher.inject(driver)
+                except Exception:
+                    pass
+                
+                selectors = ['input[type="checkbox"]', 'span.mark', '.mark', '.cb-lb', '#challenge-stage']
+                for selector in selectors:
+                    try:
+                        elements = driver.find_elements("css selector", selector)
+                        if elements:
+                            _print_log(f"Found element inside iframe with selector: {selector}. Clicking...", "INFO")
+                            elements[0].click()
+                            clicked = True
+                            break
+                    except Exception:
+                        pass
+                
+                driver.switch_to.default_content()
+                frame_switched = False
+            except Exception as fe:
+                logger.debug(f"Frame context switch click failed: {fe}")
+                if frame_switched:
+                    try:
+                        driver.switch_to.default_content()
+                    except Exception:
+                        pass
+            
+            # Fall back to coordinate-based click if frame-based click failed
+            if not clicked:
+                _print_log("Frame-based click failed. Trying coordinate click...", "WARNING")
+                try:
+                    rect = driver.execute_script("""
+                        var iframe = document.querySelector('iframe[src*="challenges.cloudflare.com"]');
+                        if (!iframe) return null;
+                        var r = iframe.getBoundingClientRect();
+                        return {x: r.left, y: r.top, width: r.width, height: r.height};
+                    """)
+                    if rect:
+                        click_x = rect["x"] + 35
+                        click_y = rect["y"] + (rect["height"] / 2)
+                        _print_log(f"CDP Click at center-left offset: ({click_x}, {click_y})", "INFO")
+                        _cdp_click(driver, click_x, click_y)
+                        clicked = True
+                except Exception as cdp_exc:
+                    logger.debug(f"CDP coordinate click failed: {cdp_exc}")
+                    
+                # ActionChains fallback if CDP fails
+                if not clicked:
+                    try:
+                        from selenium.webdriver.common.action_chains import ActionChains
+                        rect = iframe.rect
+                        height = rect.get("height", 65)
+                        actions = ActionChains(driver)
+                        actions.move_to_element_with_offset(iframe, 35, height / 2).click().perform()
+                        clicked = True
+                    except Exception as ac_exc:
+                        _print_log(f"ActionChains fallback click failed: {ac_exc}", "WARNING")
+            
+            time.sleep(5)
+            
+            # Check if resolved
+            remaining = driver.find_elements("xpath", "//iframe[contains(@src, 'challenges.cloudflare.com')]")
+            if not remaining:
+                _print_log("Turnstile challenge resolved successfully!", "SUCCESS")
+                return True
+            else:
+                # Check if checked
+                try:
+                    driver.switch_to.frame(remaining[0])
+                    inputs = driver.find_elements("css selector", 'input[type="checkbox"]')
+                    if inputs and inputs[0].is_selected():
+                        driver.switch_to.default_content()
+                        _print_log("Turnstile challenge resolved (checkbox checked)!", "SUCCESS")
+                        return True
+                    driver.switch_to.default_content()
+                except Exception:
+                    try:
+                        driver.switch_to.default_content()
+                    except Exception:
+                        pass
+                
+        except Exception as exc:
+            _print_log(f"Selenium Turnstile attempt {attempt} failed: {exc}", "WARNING")
+            try:
+                driver.switch_to.default_content()
+            except Exception:
+                pass
+            time.sleep(attempt_delay)
+            
+    return False
+
+
+def _solve_playwright_interstitial(page: Any, max_attempts: int, attempt_delay: int) -> bool:
+    """Solve Interstitial challenge using Playwright frame-based clicking."""
+    for attempt in range(1, max_attempts + 1):
+        _print_log(f"Playwright Interstitial solve attempt {attempt}/{max_attempts}...", "INFO")
+        try:
+            cf_frame = None
+            for frame in page.frames:
+                if "challenges.cloudflare.com" in frame.url:
+                    cf_frame = frame
+                    break
+            
+            if cf_frame:
+                _print_log("Turnstile iframe found inside Interstitial. Solving Turnstile first...", "INFO")
+                _solve_playwright_turnstile(page, max_attempts=1, attempt_delay=1)
+            
+            time.sleep(attempt_delay)
+            
+            # Verify if resolved
+            title = (page.title() or "").lower()
+            if "just a moment" not in title and "please wait" not in title:
+                content = (page.content() or "").lower()
+                if "cf-challenge-running" not in content and "challenges.cloudflare.com" not in content:
+                    _print_log("Interstitial challenge resolved successfully!", "SUCCESS")
+                    return True
+                
+        except Exception as exc:
+            _print_log(f"Playwright Interstitial attempt {attempt} failed: {exc}", "WARNING")
+            time.sleep(attempt_delay)
+            
+    return False
+
+
+def _solve_selenium_interstitial(driver: Any, max_attempts: int, attempt_delay: int) -> bool:
+    """Solve Interstitial challenge using Selenium frame-based clicking."""
+    for attempt in range(1, max_attempts + 1):
+        _print_log(f"Selenium Interstitial solve attempt {attempt}/{max_attempts}...", "INFO")
+        try:
+            iframes = driver.find_elements("xpath", "//iframe[contains(@src, 'challenges.cloudflare.com')]")
+            if iframes:
+                _print_log("Turnstile iframe found inside Interstitial. Solving Turnstile first...", "INFO")
+                _solve_selenium_turnstile(driver, max_attempts=1, attempt_delay=1)
+            
+            time.sleep(attempt_delay)
+            
+            # Verify if resolved
+            title = (driver.title or "").lower()
+            if "just a moment" not in title and "please wait" not in title:
+                source = (driver.page_source or "").lower()
+                if "cf-challenge-running" not in source and "challenges.cloudflare.com" not in source:
+                    _print_log("Interstitial challenge resolved successfully!", "SUCCESS")
+                    return True
+                
+        except Exception as exc:
+            _print_log(f"Selenium Interstitial attempt {attempt} failed: {exc}", "WARNING")
+            time.sleep(attempt_delay)
+            
+    return False
+
+
+def solve_cloudflare_challenge(
+    browser: Any,
+    driver_mode: str,
+    max_attempts: int = 5,
+    attempt_delay: int = 4,
+) -> bool:
+    """
+    Main entrypoint to solve any active Cloudflare challenge.
+    
+    Parameters
+    ----------
+    browser : Any
+        The browser driver wrapper or instance.
+    driver_mode : str
+        The active driver mode string (e.g. camoufox, patchright, undetected, stealth, driverless).
+    max_attempts : int
+        Maximum solve attempts before giving up.
+    attempt_delay : int
+        Seconds to wait between retry attempts.
+        
+    Returns
+    -------
+    bool
+        True if the challenge was solved or not detected, False if solving failed.
+    """
+    challenge_type = _detect_challenge(browser, driver_mode)
+    if not challenge_type:
+        return True
+        
+    _print_log(f"Detected active Cloudflare {challenge_type} challenge.", "INFO")
+    
+    is_playwright = driver_mode in ("camoufox", "patchright")
+    
+    # Inject isTrusted patch at top level if Selenium
+    if not is_playwright:
+        try:
+            from engine.kernel.hid_spoof import isTrustedPatcher
+            isTrustedPatcher.inject(browser)
+        except Exception:
+            pass
+            
+    if challenge_type == "turnstile":
+        if is_playwright:
+            return _solve_playwright_turnstile(browser._page, max_attempts, attempt_delay)
+        else:
+            return _solve_selenium_turnstile(browser, max_attempts, attempt_delay)
+            
+    elif challenge_type == "interstitial":
+        if is_playwright:
+            return _solve_playwright_interstitial(browser._page, max_attempts, attempt_delay)
+        else:
+            return _solve_selenium_interstitial(browser, max_attempts, attempt_delay)
+            
+    return False
