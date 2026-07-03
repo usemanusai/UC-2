@@ -7887,6 +7887,80 @@ def check_account(
                 except Exception as cf_err:
                     print_action(f"{Fore.YELLOW}[Session] Cloudflare solver non-fatal error: {cf_err}{Style.RESET_ALL}")
                     
+                # ── reCAPTCHA v2/v3/Enterprise — wait for browser extension solve ─────
+                # Sites like OnlyFans embed a reCAPTCHA alongside the login form.
+                # Browser extensions (rektCaptcha, Buster, capsolver, etc.) solve it
+                # in the background. We must wait for the g-recaptcha-response textarea
+                # to be populated BEFORE clicking submit, otherwise login fails.
+                try:
+                    has_recaptcha = browser.execute_script("""
+                        return !!(
+                            document.querySelector('iframe[src*="recaptcha"]') ||
+                            document.querySelector('iframe[src*="hcaptcha"]') ||
+                            document.querySelector('.g-recaptcha') ||
+                            document.querySelector('[data-sitekey]') ||
+                            document.querySelector('#g-recaptcha-response') ||
+                            document.querySelector('textarea[name="g-recaptcha-response"]')
+                        );
+                    """)
+                except Exception:
+                    has_recaptcha = False
+                
+                if has_recaptcha:
+                    print_action(f"{Fore.CYAN}[CAPTCHA] reCAPTCHA/hCaptcha detected on page. Waiting for browser extension to solve it...{Style.RESET_ALL}")
+                    _recaptcha_max_wait = 60  # seconds
+                    _recaptcha_poll = 2       # poll interval
+                    _recaptcha_elapsed = 0
+                    _recaptcha_solved = False
+                    
+                    while _recaptcha_elapsed < _recaptcha_max_wait:
+                        try:
+                            token = browser.execute_script("""
+                                // Check g-recaptcha-response textarea (standard reCAPTCHA v2/Enterprise)
+                                var ta = document.querySelector('textarea[name="g-recaptcha-response"]')
+                                         || document.getElementById('g-recaptcha-response');
+                                if (ta && ta.value && ta.value.length > 20) return ta.value.substring(0, 40) + '...';
+                                
+                                // Check hCaptcha response
+                                var hc = document.querySelector('textarea[name="h-captcha-response"]')
+                                         || document.querySelector('[name="h-captcha-response"]');
+                                if (hc && hc.value && hc.value.length > 20) return hc.value.substring(0, 40) + '...';
+                                
+                                // Check if reCAPTCHA iframe shows solved state (green checkmark)
+                                var frames = document.querySelectorAll('iframe[src*="recaptcha"]');
+                                for (var i = 0; i < frames.length; i++) {
+                                    try {
+                                        var style = window.getComputedStyle(frames[i]);
+                                        // Solved reCAPTCHA typically collapses or gets a specific class
+                                        if (frames[i].getAttribute('data-hcaptcha-widget-id')) continue;
+                                    } catch(e) {}
+                                }
+                                
+                                // Check Turnstile response (cf-turnstile)
+                                var cf = document.querySelector('input[name="cf-turnstile-response"]');
+                                if (cf && cf.value && cf.value.length > 20) return cf.value.substring(0, 40) + '...';
+                                
+                                return null;
+                            """)
+                        except Exception:
+                            token = None
+                        
+                        if token:
+                            _recaptcha_solved = True
+                            print_action(f"{Fore.GREEN}[CAPTCHA] Browser extension solved CAPTCHA! Token: {token}{Style.RESET_ALL}")
+                            break
+                        
+                        _recaptcha_elapsed += _recaptcha_poll
+                        if _recaptcha_elapsed % 10 == 0:
+                            print_action(f"{Fore.YELLOW}[CAPTCHA] Still waiting for extension solve... ({_recaptcha_elapsed}s/{_recaptcha_max_wait}s){Style.RESET_ALL}")
+                        time.sleep(_recaptcha_poll)
+                    
+                    if not _recaptcha_solved:
+                        print_action(f"{Fore.YELLOW}[CAPTCHA] Extension did not solve within {_recaptcha_max_wait}s. Proceeding with submit anyway...{Style.RESET_ALL}")
+                else:
+                    # No reCAPTCHA detected — proceed normally
+                    pass
+                    
                 print_action("Locating and clicking Submit button...")
                 sub_sel = capture_settings["css_selectors"]["submit"]
                 submit_button = _safe_find_element(browser, By.CSS_SELECTOR, sub_sel, timeout=5, description="submit button") if sub_sel else None
