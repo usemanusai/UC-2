@@ -107,6 +107,137 @@ def _detect_challenge(browser: Any, driver_mode: str) -> Optional[str]:
     return None
 
 
+def _cdp_frame_click(driver: Any) -> bool:
+    """
+    Use CDP to find the Turnstile iframe's execution context and dispatch
+    a click directly inside it, bypassing cross-origin Selenium restrictions.
+    """
+    try:
+        # Get the frame tree to find the Turnstile iframe
+        frame_tree = driver.execute_cdp_cmd("Page.getFrameTree", {})
+        
+        def find_cf_frame(tree_node):
+            """Recursively find the Cloudflare challenge frame."""
+            frame = tree_node.get("frame", {})
+            url = frame.get("url", "")
+            if "challenges.cloudflare.com" in url or "cdn-cgi/challenge-platform" in url:
+                return frame.get("id")
+            for child in tree_node.get("childFrames", []):
+                result = find_cf_frame(child)
+                if result:
+                    return result
+            return None
+        
+        cf_frame_id = find_cf_frame(frame_tree.get("frameTree", {}))
+        if not cf_frame_id:
+            _print_log("CDP: Could not find Turnstile frame in frame tree.", "WARNING")
+            return False
+        
+        _print_log(f"CDP: Found Turnstile frame: {cf_frame_id}", "INFO")
+        
+        # Create an isolated world in the frame to execute our click script
+        world_result = driver.execute_cdp_cmd("Page.createIsolatedWorld", {
+            "frameId": cf_frame_id,
+            "worldName": "turnstile_solver",
+            "grantUniveralAccess": True
+        })
+        execution_context_id = world_result.get("executionContextId")
+        
+        if not execution_context_id:
+            _print_log("CDP: Failed to create isolated world.", "WARNING")
+            return False
+        
+        # Execute click script inside the frame's isolated world
+        click_script = """
+        (function() {
+            // Find the checkbox or clickable target
+            var selectors = [
+                'input[type="checkbox"]',
+                '[role="checkbox"]',
+                'span.mark', '.mark', '.cb-lb',
+                '.ctp-checkbox-label',
+                'label', '#challenge-stage'
+            ];
+            
+            function findDeep(root, sel) {
+                if (!root) return null;
+                try {
+                    var el = root.querySelector(sel);
+                    if (el) return el;
+                } catch(e) {}
+                var all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+                for (var i = 0; i < all.length; i++) {
+                    if (all[i].shadowRoot) {
+                        var found = findDeep(all[i].shadowRoot, sel);
+                        if (found) return found;
+                    }
+                }
+                return null;
+            }
+            
+            var target = null;
+            for (var i = 0; i < selectors.length; i++) {
+                target = findDeep(document, selectors[i]);
+                if (target) break;
+            }
+            
+            if (!target) return 'no_target';
+            
+            // Check if already solved
+            if (target.tagName === 'INPUT' && target.checked) return 'already_checked';
+            if (target.getAttribute && target.getAttribute('aria-checked') === 'true') return 'already_checked';
+            
+            // Dispatch full realistic event sequence
+            var rect = target.getBoundingClientRect();
+            var cx = rect.left + rect.width * (0.3 + Math.random() * 0.4);
+            var cy = rect.top + rect.height * (0.3 + Math.random() * 0.4);
+            
+            var props = {
+                bubbles: true, cancelable: true, view: window,
+                clientX: cx, clientY: cy,
+                screenX: window.screenX + cx, screenY: window.screenY + cy,
+                button: 0, buttons: 1, detail: 1
+            };
+            
+            try { target.focus(); } catch(e) {}
+            
+            target.dispatchEvent(new PointerEvent('pointerover',  Object.assign({}, props, {pointerId: 1, pointerType: 'mouse'})));
+            target.dispatchEvent(new MouseEvent('mouseover',      props));
+            target.dispatchEvent(new PointerEvent('pointerdown',  Object.assign({}, props, {pointerId: 1, pointerType: 'mouse'})));
+            target.dispatchEvent(new MouseEvent('mousedown',      props));
+            
+            props.buttons = 0;
+            target.dispatchEvent(new PointerEvent('pointerup',    Object.assign({}, props, {pointerId: 1, pointerType: 'mouse'})));
+            target.dispatchEvent(new MouseEvent('mouseup',        props));
+            target.dispatchEvent(new MouseEvent('click',          props));
+            
+            try { target.click(); } catch(e) {}
+            
+            return 'clicked:' + (target.tagName || 'unknown');
+        })()
+        """
+        
+        result = driver.execute_cdp_cmd("Runtime.evaluate", {
+            "expression": click_script,
+            "contextId": execution_context_id,
+            "returnByValue": True,
+            "awaitPromise": False
+        })
+        
+        result_value = result.get("result", {}).get("value", "")
+        _print_log(f"CDP frame click result: {result_value}", "INFO")
+        
+        if result_value == "already_checked":
+            return True
+        if isinstance(result_value, str) and result_value.startswith("clicked:"):
+            return True
+        return False
+        
+    except Exception as exc:
+        _print_log(f"CDP frame click failed: {exc}", "WARNING")
+        return False
+
+
 def _cdp_click(driver: Any, x: float, y: float) -> None:
     """Perform a coordinate-based click using direct CDP events for max compatibility."""
     try:
@@ -270,69 +401,82 @@ def _solve_selenium_turnstile(driver: Any, max_attempts: int, attempt_delay: int
             except Exception:
                 pass
             
-            # Try frame-based click first
-            frame_switched = False
+            # ── STRATEGY 1: CDP frame-based click (most reliable) ──────────
+            # Uses Chrome DevTools Protocol to execute JS directly inside the
+            # Turnstile iframe's execution context, bypassing cross-origin.
             clicked = False
+            try:
+                cdp_result = _cdp_frame_click(driver)
+                if cdp_result:
+                    _print_log("CDP frame click succeeded!", "SUCCESS")
+                    clicked = True
+            except Exception as cdp_exc:
+                _print_log(f"CDP frame click strategy failed: {cdp_exc}", "WARNING")
+            
+            # ── STRATEGY 2: Selenium switch_to.frame (traditional) ─────────
+            frame_switched = False
             checkbox_element = None
             
-            try:
-                driver.switch_to.frame(iframe)
-                frame_switched = True
-                
-                # Inject isTrusted inside frame context too
+            if not clicked:
                 try:
-                    isTrustedPatcher.inject(driver)
-                except Exception:
-                    pass
-                
-                # Query element piercing shadow DOM inside the iframe
-                selectors = ['input[type="checkbox"]', 'span.mark', '.mark', '.cb-lb', '#challenge-stage']
-                for selector in selectors:
+                    driver.switch_to.frame(iframe)
+                    frame_switched = True
+                    
+                    # Inject isTrusted inside frame context too
                     try:
-                        elements = driver.execute_script("""
-                            var selector = arguments[0];
-                            var found = [];
-                            function collect(node) {
-                                if (!node) return;
-                                if (node.matches && node.matches(selector)) {
-                                    found.push(node);
-                                }
-                                var shadow = node.shadowRoot;
-                                if (shadow) collect(shadow);
-                                var children = node.children || [];
-                                for (var i = 0; i < children.length; i++) collect(children[i]);
-                                if (node.querySelectorAll) {
-                                    var all = node.querySelectorAll('*');
-                                    for (var i = 0; i < all.length; i++) {
-                                        if (all[i].shadowRoot) collect(all[i].shadowRoot);
+                        isTrustedPatcher.inject(driver)
+                    except Exception:
+                        pass
+                    
+                    # Query element piercing shadow DOM inside the iframe
+                    selectors = ['input[type="checkbox"]', 'span.mark', '.mark', '.cb-lb', '#challenge-stage']
+                    for selector in selectors:
+                        try:
+                            elements = driver.execute_script("""
+                                var selector = arguments[0];
+                                var found = [];
+                                function collect(node) {
+                                    if (!node) return;
+                                    if (node.matches && node.matches(selector)) {
+                                        found.push(node);
+                                    }
+                                    var shadow = node.shadowRoot;
+                                    if (shadow) collect(shadow);
+                                    var children = node.children || [];
+                                    for (var i = 0; i < children.length; i++) collect(children[i]);
+                                    if (node.querySelectorAll) {
+                                        var all = node.querySelectorAll('*');
+                                        for (var i = 0; i < all.length; i++) {
+                                            if (all[i].shadowRoot) collect(all[i].shadowRoot);
+                                        }
                                     }
                                 }
-                            }
-                            collect(document);
-                            return found;
-                        """, selector)
-                        if elements:
-                            _print_log(f"Found element inside iframe with selector: {selector} (Shadow DOM). Clicking...", "INFO")
-                            checkbox_element = elements[0]
-                            try:
-                                checkbox_element.click()
-                            except Exception:
-                                # JS click fallback
-                                driver.execute_script("arguments[0].click();", checkbox_element)
-                            clicked = True
-                            break
-                    except Exception:
-                        pass
-                
-                driver.switch_to.default_content()
-                frame_switched = False
-            except Exception as fe:
-                logger.debug(f"Frame context switch click failed: {fe}")
-                if frame_switched:
-                    try:
-                        driver.switch_to.default_content()
-                    except Exception:
-                        pass
+                                collect(document);
+                                return found;
+                            """, selector)
+                            if elements:
+                                _print_log(f"Found element inside iframe with selector: {selector} (Shadow DOM). Clicking...", "INFO")
+                                checkbox_element = elements[0]
+                                try:
+                                    checkbox_element.click()
+                                except Exception:
+                                    # JS click fallback
+                                    driver.execute_script("arguments[0].click();", checkbox_element)
+                                clicked = True
+                                break
+                        except Exception:
+                            pass
+                    
+                    driver.switch_to.default_content()
+                    frame_switched = False
+                except Exception as fe:
+                    logger.debug(f"Frame context switch click failed: {fe}")
+                    if frame_switched:
+                        try:
+                            driver.switch_to.default_content()
+                        except Exception:
+                            pass
+            
             
             # Fall back to coordinate-based click if frame-based click failed
             if not clicked:
