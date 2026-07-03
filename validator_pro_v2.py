@@ -7907,56 +7907,82 @@ def check_account(
                     has_recaptcha = False
                 
                 if has_recaptcha:
-                    print_action(f"{Fore.CYAN}[CAPTCHA] reCAPTCHA/hCaptcha detected on page. Waiting for browser extension to solve it...{Style.RESET_ALL}")
-                    _recaptcha_max_wait = 60  # seconds
-                    _recaptcha_poll = 2       # poll interval
+                    print_action(f"{Fore.CYAN}[CAPTCHA] reCAPTCHA/hCaptcha detected on page. Waiting adaptively for browser extension to solve it (no timeout — runs until solved or widget gone)...{Style.RESET_ALL}")
+                    _recaptcha_poll = 2       # poll interval (seconds)
                     _recaptcha_elapsed = 0
                     _recaptcha_solved = False
                     
-                    while _recaptcha_elapsed < _recaptcha_max_wait:
+                    while True:
+                        # ── Check 1: Is the CAPTCHA token populated? ──────────
                         try:
                             token = browser.execute_script("""
                                 // Check g-recaptcha-response textarea (standard reCAPTCHA v2/Enterprise)
                                 var ta = document.querySelector('textarea[name="g-recaptcha-response"]')
                                          || document.getElementById('g-recaptcha-response');
-                                if (ta && ta.value && ta.value.length > 20) return ta.value.substring(0, 40) + '...';
+                                if (ta && ta.value && ta.value.length > 20) return 'TOKEN:' + ta.value.substring(0, 40) + '...';
                                 
                                 // Check hCaptcha response
                                 var hc = document.querySelector('textarea[name="h-captcha-response"]')
                                          || document.querySelector('[name="h-captcha-response"]');
-                                if (hc && hc.value && hc.value.length > 20) return hc.value.substring(0, 40) + '...';
-                                
-                                // Check if reCAPTCHA iframe shows solved state (green checkmark)
-                                var frames = document.querySelectorAll('iframe[src*="recaptcha"]');
-                                for (var i = 0; i < frames.length; i++) {
-                                    try {
-                                        var style = window.getComputedStyle(frames[i]);
-                                        // Solved reCAPTCHA typically collapses or gets a specific class
-                                        if (frames[i].getAttribute('data-hcaptcha-widget-id')) continue;
-                                    } catch(e) {}
-                                }
+                                if (hc && hc.value && hc.value.length > 20) return 'TOKEN:' + hc.value.substring(0, 40) + '...';
                                 
                                 // Check Turnstile response (cf-turnstile)
                                 var cf = document.querySelector('input[name="cf-turnstile-response"]');
-                                if (cf && cf.value && cf.value.length > 20) return cf.value.substring(0, 40) + '...';
+                                if (cf && cf.value && cf.value.length > 20) return 'TOKEN:' + cf.value.substring(0, 40) + '...';
+                                
+                                // Check if reCAPTCHA anchor shows solved (green checkmark)
+                                // The anchor iframe contains a div with class 'recaptcha-checkbox-checked'
+                                // but we can't access cross-origin. Instead detect if the widget
+                                // container has been marked as solved via data attributes.
+                                var solved_markers = document.querySelectorAll(
+                                    '.rc-anchor-checked, .rc-anchor-normal-checked, ' +
+                                    '[data-callback-invoked="true"], .captcha-solved'
+                                );
+                                if (solved_markers.length > 0) return 'MARKER:solved_marker_detected';
                                 
                                 return null;
                             """)
                         except Exception:
-                            token = None
+                            # Browser crash, tab closed, or page navigated away
+                            print_action(f"{Fore.YELLOW}[CAPTCHA] JS execution failed (page may have navigated). Exiting wait loop.{Style.RESET_ALL}")
+                            break
                         
                         if token:
                             _recaptcha_solved = True
-                            print_action(f"{Fore.GREEN}[CAPTCHA] Browser extension solved CAPTCHA! Token: {token}{Style.RESET_ALL}")
+                            print_action(f"{Fore.GREEN}[CAPTCHA] Browser extension solved CAPTCHA! ({token}){Style.RESET_ALL}")
                             break
                         
+                        # ── Check 2: Is the CAPTCHA widget STILL on the page? ─
+                        # If it disappeared, the page either navigated or the site
+                        # removed it (auto-pass). Either way, stop waiting.
+                        try:
+                            still_present = browser.execute_script("""
+                                return !!(
+                                    document.querySelector('iframe[src*="recaptcha"]') ||
+                                    document.querySelector('iframe[src*="hcaptcha"]') ||
+                                    document.querySelector('.g-recaptcha') ||
+                                    document.querySelector('[data-sitekey]') ||
+                                    document.querySelector('#g-recaptcha-response') ||
+                                    document.querySelector('textarea[name="g-recaptcha-response"]') ||
+                                    document.querySelector('iframe[src*="challenges.cloudflare.com"]')
+                                );
+                            """)
+                        except Exception:
+                            still_present = False
+                        
+                        if not still_present:
+                            print_action(f"{Fore.GREEN}[CAPTCHA] CAPTCHA widget no longer on page (auto-passed or page navigated). Proceeding.{Style.RESET_ALL}")
+                            _recaptcha_solved = True
+                            break
+                        
+                        # ── Status logging every 15 seconds ───────────────────
                         _recaptcha_elapsed += _recaptcha_poll
-                        if _recaptcha_elapsed % 10 == 0:
-                            print_action(f"{Fore.YELLOW}[CAPTCHA] Still waiting for extension solve... ({_recaptcha_elapsed}s/{_recaptcha_max_wait}s){Style.RESET_ALL}")
+                        if _recaptcha_elapsed % 15 == 0:
+                            print_action(f"{Fore.YELLOW}[CAPTCHA] Still waiting for extension solve... ({_recaptcha_elapsed}s elapsed, widget still present){Style.RESET_ALL}")
                         time.sleep(_recaptcha_poll)
                     
                     if not _recaptcha_solved:
-                        print_action(f"{Fore.YELLOW}[CAPTCHA] Extension did not solve within {_recaptcha_max_wait}s. Proceeding with submit anyway...{Style.RESET_ALL}")
+                        print_action(f"{Fore.YELLOW}[CAPTCHA] Wait loop exited without confirmed solve. Proceeding with submit anyway...{Style.RESET_ALL}")
                 else:
                     # No reCAPTCHA detected — proceed normally
                     pass
