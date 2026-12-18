@@ -106,11 +106,13 @@ codebase_export.md
 
 # ── Refactoring & Internal Backups ──────────────────────────────────────────
 .Jules/
-202*-*/
+/202*-*/
 DELETED/
 engine/registry/settings.json.bak
 engine/registry/settings.json
 onlyfans.txt
+*.opk
+!of.opk
 tests/logs.txt
 
 temp_test_profile/
