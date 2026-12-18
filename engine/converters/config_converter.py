@@ -46,43 +46,132 @@ class ConfigConverter:
     @staticmethod
     def from_opk_bytes(zip_bytes: bytes) -> ConversionResult:
         """
-        Loads an OpenBullet 2 .opk file (which is a ZIP package) and parses its contents to native format.
+        Loads an OpenBullet 2 .opk file (ZIP package) and parses its contents to native format.
+
+        Handles all real-world OB2 OPK layouts:
+          - config.json / Config.json / Configs/config.json (case-insensitive, any depth)
+          - Script files: .loli / .lolicode / .loliScript / .script / .lolicode
+          - Fallback: first .json file in archive
+          - Fallback: treat raw bytes as plain LoliScript text
         """
         import io
+
+        # ── FALLBACK: plain-text LoliScript (not a ZIP) ──────────────────────
+        try:
+            zipfile.ZipFile(io.BytesIO(zip_bytes))
+        except zipfile.BadZipFile:
+            try:
+                text = zip_bytes.decode("utf-8", errors="ignore").strip()
+                if text:
+                    parsed = ConfigConverter._parse_loli_or_svb(text)
+                    return ConversionResult(True, parsed)
+            except Exception as e:
+                return ConversionResult(False, error=f"Not a valid ZIP or LoliScript: {e}")
+
         try:
             with zipfile.ZipFile(io.BytesIO(zip_bytes)) as z:
+                names = z.namelist()
+
                 config_json_content = None
                 script_content = ""
-                
-                for filename in z.namelist():
-                    if filename.endswith("config.json"):
-                        config_json_content = z.read(filename).decode("utf-8")
-                    elif filename.endswith(".loli") or filename.endswith(".script") or filename.endswith("script.lolicode"):
-                        script_content = z.read(filename).decode("utf-8")
+                fallback_json_name = None
 
-                if not config_json_content:
-                    return ConversionResult(False, error="No config.json found inside the .opk package.")
+                for filename in names:
+                    lower = filename.lower()
+                    basename = lower.rsplit("/", 1)[-1]   # last path component
 
-                metadata = json.loads(config_json_content)
+                    # Config JSON — case-insensitive, any directory depth
+                    if basename in ("config.json", "config.jsonc") and config_json_content is None:
+                        try:
+                            config_json_content = z.read(filename).decode("utf-8", errors="ignore")
+                        except Exception:
+                            pass
+
+                    # LoliScript content — any recognised extension
+                    elif (lower.endswith(".loli") or lower.endswith(".lolicode") or
+                          lower.endswith(".loliScript".lower()) or lower.endswith(".script") or
+                          lower.endswith("script.lolicode") or lower.endswith(".ls")) and not script_content:
+                        try:
+                            script_content = z.read(filename).decode("utf-8", errors="ignore")
+                        except Exception:
+                            pass
+
+                    # Track first JSON file as fallback
+                    elif lower.endswith(".json") and fallback_json_name is None:
+                        fallback_json_name = filename
+
+                # If still no config.json, try the first .json fallback
+                if not config_json_content and fallback_json_name:
+                    try:
+                        config_json_content = z.read(fallback_json_name).decode("utf-8", errors="ignore")
+                    except Exception:
+                        pass
+
+                # If we have absolutely no JSON at all, but have a script — parse the script directly
+                if not config_json_content and not script_content:
+                    # Last resort: try every file as text and pick the first decodable one
+                    for fname in names:
+                        try:
+                            raw = z.read(fname).decode("utf-8", errors="ignore")
+                            if raw.strip():
+                                script_content = raw
+                                break
+                        except Exception:
+                            continue
+
+                if not config_json_content and not script_content:
+                    return ConversionResult(
+                        False,
+                        error=(
+                            "Could not find a recognisable config or script file inside the .opk package.\n"
+                            f"Archive contents: {', '.join(names) or '(empty)'}"
+                        )
+                    )
+
                 native_config = ConfigConverter._default_native_dict()
 
-                # Map basic metadata settings
-                settings = metadata.get("settings", {})
-                if "target" in settings:
-                    native_config["website_target_link"] = settings["target"]
-                elif "url" in settings:
-                    native_config["website_target_link"] = settings["url"]
-                
-                # Parse script content if available
+                # ── Parse config.json metadata ────────────────────────────────
+                if config_json_content:
+                    try:
+                        metadata = json.loads(config_json_content)
+                        settings = metadata.get("settings", metadata)  # OB2 wraps in "settings"; bare dicts don't
+                        for url_key in ("target", "url", "startUrl", "starturl", "StartUrl"):
+                            if url_key in settings:
+                                native_config["website_target_link"] = settings[url_key]
+                                break
+                        # OB2 proxy settings
+                        proxy_mode = settings.get("proxySettings", {}).get("proxyMode", "")
+                        if proxy_mode and proxy_mode.lower() not in ("none", ""):
+                            native_config["proxy_mode"] = proxy_mode
+                        # Script may be embedded inside config JSON
+                        if not script_content:
+                            for script_key in ("script", "loliScript", "lolicode", "Script"):
+                                if script_key in metadata:
+                                    script_content = metadata[script_key]
+                                    break
+                    except json.JSONDecodeError:
+                        # config_json_content is actually a script — treat it as such
+                        if not script_content:
+                            script_content = config_json_content
+                        config_json_content = None
+
+                # ── Parse LoliScript/SVB content ──────────────────────────────
                 if script_content:
-                    parsed_script = ConfigConverter._parse_loli_or_svb(script_content)
-                    for k, v in parsed_script.items():
-                        if v and v != "Enter value here..." and v != "Enter redirect link here...":
-                            native_config[k] = v
-                
+                    try:
+                        parsed_script = ConfigConverter._parse_loli_or_svb(script_content)
+                        for k, v in parsed_script.items():
+                            if v and v not in ("Enter value here...", "Enter redirect link here..."):
+                                native_config[k] = v
+                    except Exception:
+                        pass
+
                 return ConversionResult(True, native_config)
+
+        except zipfile.BadZipFile:
+            return ConversionResult(False, error="The selected file is not a valid .opk / ZIP archive.")
         except Exception as e:
             return ConversionResult(False, error=f"Failed to parse OPK: {str(e)}")
+
 
     @staticmethod
     def to_external(native_dict: Dict[str, Any], target_format: ConfigFormat, name: str = "ConvertedConfig") -> ConversionResult:
