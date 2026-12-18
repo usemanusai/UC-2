@@ -182,7 +182,7 @@ class TestDiscoveryBridge(unittest.TestCase):
 
     @patch('engine.core.discovery_bridge._run_agent_browser')
     def test_capture_accessibility_tree_success(self, mock_run):
-        def side_effect(args, timeout=30):
+        def side_effect(args, timeout=30, selected_proxy=None, selected_ua=None):
             if "snapshot -i" in " ".join(args):
                 return json.dumps({"snapshot": "Root\n  [Button] @e1\n  [Input] @e2"}), "", 0
             return "", "", 0
@@ -211,7 +211,15 @@ class TestDiscoveryBridge(unittest.TestCase):
 
         self.assertEqual(result.email_field, "@e2")
         self.assertEqual(result.submit_button, "@e1")
-        mock_capture.assert_called_once_with("https://example.com/login", unittest.mock.ANY)
+        mock_capture.assert_called_once_with(
+            "https://example.com/login",
+            unittest.mock.ANY,
+            proxy_enabled=False,
+            proxies_list=None,
+            use_custom_user_agents=False,
+            custom_user_agents_file="",
+            fields_sequence=None,
+        )
 
     @patch('engine.core.discovery_bridge._capture_accessibility_tree')
     @patch('engine.core.discovery_bridge._fetch_page_html')
@@ -233,7 +241,15 @@ class TestDiscoveryBridge(unittest.TestCase):
 
         self.assertEqual(result.email_field, "#email")
         self.assertEqual(result.submit_button, "#submit")
-        mock_capture.assert_called_once_with("https://example.com/login", unittest.mock.ANY)
+        mock_capture.assert_called_once_with(
+            "https://example.com/login",
+            unittest.mock.ANY,
+            proxy_enabled=False,
+            proxies_list=None,
+            use_custom_user_agents=False,
+            custom_user_agents_file="",
+            fields_sequence=None,
+        )
         mock_fetch.assert_called_once()
 
 if __name__ == "__main__":
