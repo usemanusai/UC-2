@@ -42,6 +42,7 @@ use uc_env::{chrome_major_version, chrome_user_data_dir, DriverConfig};
 use uc_personas::StealthPersonaGenerator;
 use uc_reporting::delivery::{truncate_message, TelegramClient, TelegramTransport};
 use uc_reporting::{export_table_to_csv, global_stats, render_summary, CaptchaStatsManager};
+use uc_browser::locators::{ensure_session, safe_find, text_in_all_frames};
 use uc_browser::rules::{execute_rule_actions, trigger_lifecycle_hook, RuleAi, RuleContext};
 use uc_browser::{launch, CdpSession, LaunchOptions};
 use uc_integrations::discovery::agent_browser::{AgentBrowserRunner, CaptureOptions};
@@ -288,6 +289,29 @@ enum Command {
         /// Output path; stdout when omitted for text formats.
         #[arg(long)]
         output: Option<PathBuf>,
+    },
+    /// Resolve selectors on a live page with frame traversal and render checks.
+    Locate {
+        /// Selector to resolve.
+        selector: String,
+        /// Page to open first.
+        #[arg(long)]
+        url: Option<String>,
+        /// Human label used in logs and failure messages.
+        #[arg(long, default_value = "element")]
+        description: String,
+        /// Seconds to keep polling before giving up.
+        #[arg(long, default_value_t = 10)]
+        timeout: u64,
+        /// Also report whether this text appears in any frame.
+        #[arg(long)]
+        text: Option<String>,
+        /// Keep the browser window visible.
+        #[arg(long)]
+        headed: bool,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Run workflow rule actions against a live page.
     Rules {
@@ -805,6 +829,15 @@ fn main() -> Result<()> {
         Command::Captcha { action } => captcha(action),
         Command::Chrome { headless, debug_port, json } => chrome(headless, debug_port, json),
         Command::Convert { input, from, to, name, output } => convert(input, from, to, name, output),
+        Command::Locate {
+            selector,
+            url,
+            description,
+            timeout,
+            text,
+            headed,
+            json,
+        } => locate(&selector, url, &description, timeout, text, headed, json),
         Command::Rules { action } => rules(action),
         Command::Notify { action } => notify(action),
         Command::Ingest { action } => ingest(action),
@@ -1948,6 +1981,88 @@ fn chrome(headless: bool, debug_port: u16, json: bool) -> Result<()> {
             chrome_major_version(binary).unwrap_or_else(|| "<unknown>".to_string())
         ),
         _ => println!("version probe        : chrome not found; launcher will auto-locate"),
+    }
+    Ok(())
+}
+
+fn locate(
+    selector: &str,
+    url: Option<String>,
+    description: &str,
+    timeout: u64,
+    text: Option<String>,
+    headed: bool,
+    json: bool,
+) -> Result<()> {
+    let binary = uc_env::find_chrome_binary()
+        .context("Chrome is not installed; install Chrome or set UC_CHROME_BINARY")?;
+    let profile_dir = uc_env::install_root()
+        .join("temp_sessions")
+        .join(format!("_uc_locate_{}", std::process::id()));
+    let start_url = url.clone().unwrap_or_else(|| "about:blank".to_string());
+    let options = LaunchOptions::new(binary, profile_dir)
+        .with_headless(!headed)
+        .with_start_url(start_url.clone());
+    let runtime = runtime()?;
+    let report = runtime.block_on(async {
+        let browser = launch(&options).await.context("launching Chrome")?;
+        let mut page = CdpSession::attach(&browser, Some(start_url.as_str()))
+            .await
+            .context("attaching to Chrome over CDP")?;
+        if let Some(target) = url.as_deref() {
+            if !ensure_session(&mut page, target, 3).await {
+                bail!("could not open {target}");
+            }
+        }
+        let text_found = match text.as_deref() {
+            Some(needle) if !needle.is_empty() => Some(text_in_all_frames(&mut page, needle).await),
+            _ => None,
+        };
+        let located = safe_find(
+            &mut page,
+            selector,
+            std::time::Duration::from_secs(timeout),
+            description,
+        )
+        .await;
+        Ok::<serde_json::Value, anyhow::Error>(match located {
+            Ok(located) => serde_json::json!({
+                "selector": located.selector,
+                "frame": located.frame.as_ref().map(|frame| serde_json::json!({
+                    "indexes": frame.indexes,
+                    "frame_id": frame.frame_id,
+                })),
+                "found": true,
+                "text_in_frames": text_found,
+            }),
+            Err(error) => serde_json::json!({
+                "selector": error.selector,
+                "found": false,
+                "error": error.to_string(),
+                "text_in_frames": text_found,
+            }),
+        })
+    })?;
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else if report["found"] == serde_json::Value::Bool(true) {
+        let frame = report["frame"]
+            .as_object()
+            .and_then(|frame| frame.get("frame_id"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("main");
+        println!("located {selector} in frame {frame}");
+        if let Some(found) = report["text_in_frames"].as_bool() {
+            println!("text present: {found}");
+        }
+    } else {
+        println!(
+            "{}",
+            report["error"]
+                .as_str()
+                .unwrap_or("selector did not resolve")
+        );
     }
     Ok(())
 }

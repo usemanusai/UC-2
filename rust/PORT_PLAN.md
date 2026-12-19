@@ -467,11 +467,16 @@ cache hit avoids a second model call; extension archive is patched and loadable.
 - `P10-E2-T2` (M, **ported**) `trigger_lifecycle_hook`: named hooks with
   ordered dispatch, URL pattern matching, `after_capture` value checks, and
   `after_condition` JavaScript evaluation (`uc rules run --hook <name>`).
-- `P10-E2-T3` (M) `verify_element_render_time`, `_check_text_in_all_frames`,
-  `_check_outer_html_in_all_frames` parity.
+- `P10-E2-T3` (M, **ported**) `verify_element_render_time`,
+  `_check_text_in_all_frames`, and `_check_outer_html_in_all_frames` live in
+  `uc-browser::locators` alongside the selector stack.
 
 ### P10-E3 · Account check orchestration
-- `P10-E3-T1` (XL) `check_account`: tiered locator (explicit → heuristics → AI),
+- `P10-E3-T1` (XL, **partial**) the locator stack is ported in
+  `uc-browser::locators` (`uc locate <selector> --url …`): frame traversal,
+  polling with render-time honeypot checks, topological fallback, all-frame
+  text/`outerHTML` search, and session bring-up. `check_account` itself —
+  tiered locator (explicit → heuristics → AI),
   captcha wait loop, error classification (invalid/captcha/ban/2FA), proxy and
   UA rotation, retries, session reuse.
 - `P10-E3-T2` (L) `check_accounts_logic` + `run_account_checks`: thread pool,
