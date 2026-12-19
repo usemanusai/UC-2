@@ -4,7 +4,7 @@ Status of the Python → Rust port, measured file by file against the repository
 at `d94efa4`. “Parity” means the Rust module implements the same inputs,
 outputs, defaults, limits, and error strings, with tests asserting the contract.
 
-Ported surface: **11,465 of 35,455 Python lines (32.3%)**, or **54.9%** of the
+Ported surface: **12,240 of 35,455 Python lines (34.5%)**, or **58.6%** of the
 20,875 lines outside the 14,580-line Tkinter monolith, which is out of scope per
 the no-dashboard directive.
 
@@ -67,7 +67,7 @@ the no-dashboard directive.
 | `session_isolation.py` (registry core) | `uc-browser::session` | WAL registry schema, hardware-identity gate, profile reclamation with process kill, random 15000–25000 port allocation with bind check and 9222 fallback, encrypted directory/vector-clock columns, lookup, cleanup, purge-all, and stale purge. Extension seeding and `get_isolated_session` delegate to `uc-env::extensions`. |
 | `engine/kernel/browser_factory.py` (remaining) | — | Retry ladder, extension set, short-path matching, `prewarm`; module is scored only when complete |
 
-Tests: 283 total (46 browser, 52 core, 8 kernel, 24 math, 13 converters,
+Tests: 303 total (66 browser, 52 core, 8 kernel, 24 math, 13 converters,
 21 reporting, 7 personas, 40 env, 18 captcha, 2 CLI, 52 integrations).
 `cargo test` is green.
 
@@ -81,6 +81,9 @@ the remaining work is explicit.
 | `engine/kernel/browser_factory.py` (remainder) | Selenium/undetected-chromedriver fallbacks, retry ladder, driver attach, extension set injection, 8.3 short-path matching |
 | `engine/kernel/stealth_adapter.py` | Selenium-driverless, Camoufox, and Patchright driver wrappers |
 | `engine/kernel/cloudflare_solver.py` | CDP frame clicking and Turnstile/interstitial interaction |
+| `engine/kernel/keyboard_navigator.py` | `uc-browser::keyboard_nav` | Overlay detection with the `z-index >= 100` visibility test, ESC soft dismiss, Tab loop with the accept/reject keyword table and close-icon markers, Enter on a match, and the optional arrow-key tail |
+| `execute_rule_actions`, `trigger_lifecycle_hook` (`validator_pro_v2.py`) | `uc-browser::rules` | All twenty actions in the reference's execution order — click modes with JS fallback, capture modes, token-resolved typing, waits, session store/cookies/refresh, logic set/dispatch/JS, AI response as input, vision analysis with abort/typing/store, shadow-DOM piercing chains, network intercept (log/block/mock/abort), multi-tab orchestration with regex extraction, navigate/redirect, and keyboard shortcuts — plus lifecycle hooks with URL pattern, `after_capture`, and `after_condition` gates |
+| `engine/kernel/selection` hooks (rule wiring) | `uc-browser::page` | Selenium `execute_script` calling convention, element/value/key helpers, DevTools key dispatch with modifier masks, and base64 screenshot decoding |
 | `engine/kernel/human_jitter.py` | Bézier cursor drift and Gaussian typing driven by the ported Langevin engine |
 | `engine/kernel/network_stealth.py` | Header ordering, TLS/HTTP2 fingerprint shaping |
 | `engine/kernel/hid_spoof.py` | Registry-level hardware ID rotation |
@@ -90,6 +93,13 @@ the remaining work is explicit.
 | Tkinter dashboard (`validator_pro_v2.py` widgets) | Out of scope per the “no dashboard/UI” directive |
 
 ## Deliberate deviations
+
+- **Selenium element handles are replaced by selectors.** The rule engine was
+  written against `WebElement` objects; the Rust port resolves the same selector
+  inside each action, so `el.click()`, `clear()`, and `send_keys()` map to the
+  matching DevTools call on `document.querySelector(selector)`. Behaviours that
+  depend on stale handle identity (a handle surviving a re-render) therefore
+  re-resolve instead of failing.
 
 - **Screenshot fallback is caller-provided.** The reference grabs the whole
   screen through `PIL.ImageGrab` when the browser screenshot fails. That is a

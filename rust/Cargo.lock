@@ -2554,6 +2554,7 @@ dependencies = [
  "futures-util",
  "md-5",
  "rand 0.9.5",
+ "regex",
  "reqwest",
  "rusqlite",
  "serde",

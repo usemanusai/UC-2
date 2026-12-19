@@ -22,6 +22,9 @@ pub(crate) mod test_support;
 pub mod extension_config;
 pub mod finder;
 pub mod interaction;
+pub mod keyboard_nav;
+pub mod page;
+pub mod rules;
 pub mod network;
 pub mod session;
 pub mod launch;
@@ -36,6 +39,12 @@ pub use session::{
 pub use network::{
     http2_settings, inject_cookies, inject_cookies_json, ja4_cipher_suites,
     spoofed_network_parameters, CHROME_JA4_CIPHERS, HTTP2_WINDOW_UPDATE_DELTA,
+};
+pub use keyboard_nav::{tab_and_enter_dismiss, KeyboardNavOptions};
+pub use page::{AutomationPage, LogLevel};
+pub use rules::{
+    execute_rule_actions, trigger_lifecycle_hook, NetAbort, NetMock, RuleAi, RuleContext,
+    RuleOutcome, UnavailableAi,
 };
 pub use interaction::{
     bezier_curve, bezier_curve_with_easing, bezier_path, move_mouse_stealth, scroll, type_text,

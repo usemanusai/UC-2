@@ -15,6 +15,7 @@ tracing = { workspace = true }
 reqwest = { workspace = true }
 tokio = { workspace = true }
 rand = { workspace = true }
+regex = { workspace = true }
 uc-env = { path = "../uc-env" }
 uc-kernel = { path = "../uc-kernel" }
 uc-math = { path = "../uc-math" }
