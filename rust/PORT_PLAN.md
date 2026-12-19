@@ -437,8 +437,10 @@ cache hit avoids a second model call; extension archive is patched and loadable.
 ## Phase 10 — Orchestration, ingestion, delivery
 
 ### P10-E1 · Credential & cookie ingestion
-- `P10-E1-T1` (L) `CredentialFileDetector`: encoding detection, separator
-  heuristics, dedup, size caps.
+- `P10-E1-T1` (L, **ported**) `CredentialFileDetector`: encoding detection,
+  separator heuristics, dedup, size caps. `uc-core::ingestion::credentials`
+  with `uc ingest credentials <path> [--encoding …] [--limit N] [--json]`;
+  the ingestion pipeline that consumes it is still open.
 - `P10-E1-T2` (L) `CookieFileDetector` + `_scan_archive_source`,
   `_scan_folder_root`, `_scan_flat_cred_file`, `scan_sources_parallel`:
   bounded parallelism, cancellation, progress statistics.

@@ -19,6 +19,7 @@ pub mod db;
 pub mod discovery;
 pub mod error;
 pub mod event_bus;
+pub mod ingestion;
 pub mod proxy;
 pub mod secure_string;
 

@@ -60,6 +60,7 @@ port. Release builds keep their defaults.
 | `uc crypto encrypt/decrypt/derive` | AES-256-GCM envelope and Argon2id derivation |
 | `uc proxy proxies.txt --mode rotating` | Validate and rotate a proxy list |
 | `uc host` | RAM, cores, volume serial, identity integrity, key backend |
+| `uc ingest credentials passwords.txt [--encoding utf-8] [--limit N] [--json]` | Parse a stealer-log credential file; logins and masked password lengths only |
 | `uc convert cfg.loli --to native` | Configuration translation across native, `.loli`, `.svb`, `.opk` |
 | `uc stats [--path stats.json] [--json] [--reset]` | CAPTCHA solver counters by service (dashboard replacement) |
 | `uc export-csv results.sqlite hits out.csv` | SQLite table to CSV with the Python exporter's byte format |
