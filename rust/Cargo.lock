@@ -2564,6 +2564,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tracing",
+ "uc-core",
  "uc-env",
  "uc-kernel",
  "uc-math",

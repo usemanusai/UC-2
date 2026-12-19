@@ -10,6 +10,7 @@
 
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -207,6 +208,91 @@ impl ChromeDriverUpdater {
             EnvError::io(target.display(), source)
         })?;
         Ok(target)
+    }
+}
+
+/// Deadline for the one-shot driver resolution at startup.
+pub const PREWARM_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Process-wide resolved driver, shared by every caller.
+static PREWARMED_DRIVER: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+
+fn prewarmed() -> &'static Mutex<Option<PathBuf>> {
+    PREWARMED_DRIVER.get_or_init(|| Mutex::new(None))
+}
+
+/// The driver resolved by [`prewarm_chromedriver`], when it is still on disk.
+pub fn cached_chromedriver() -> Option<PathBuf> {
+    let guard = prewarmed().lock().ok()?;
+    guard
+        .as_ref()
+        .filter(|path| path.is_file())
+        .cloned()
+}
+
+/// Resolve and cache a chromedriver path once, before a run's account loop.
+///
+/// Port of `prewarm_chromedriver`: so the first account of a run never pays the
+/// full network resolution window. The reference races
+/// `chromedriver_autoinstaller.install()` against a 30 s deadline in a daemon
+/// thread and then searches `PATH`; this races [`ChromeDriverUpdater::ensure_driver`]
+/// against the same deadline and falls back to the cache/`PATH` search.
+///
+/// The CDP kernel does not need a driver, so nothing in the launch path calls
+/// this; it exists for callers that attach a Selenium-compatible driver.
+pub async fn prewarm_chromedriver() -> Option<PathBuf> {
+    if let Some(cached) = cached_chromedriver() {
+        tracing::info!("[Prewarm] Chromedriver already cached: {}", cached.display());
+        return Some(cached);
+    }
+
+    tracing::info!("[Prewarm] Resolving chromedriver path before account loop (30s timeout)...");
+    let resolved = match ChromeDriverUpdater::new(None) {
+        Ok(updater) => match tokio::time::timeout(PREWARM_TIMEOUT, updater.ensure_driver(false)).await
+        {
+            Ok(Ok(path)) => path,
+            Ok(Err(error)) => {
+                tracing::warn!("[Prewarm] Driver resolution error: {error}. Searching PATH.");
+                None
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "[Prewarm] Driver resolution timed out. Will retry at first browser launch."
+                );
+                return None;
+            }
+        },
+        Err(error) => {
+            tracing::warn!("[Prewarm] Driver updater unavailable: {error}. Searching PATH.");
+            None
+        }
+    };
+
+    if let Some(path) = resolved.filter(|path| path.is_file()) {
+        if let Ok(mut guard) = prewarmed().lock() {
+            *guard = Some(path.clone());
+        }
+        tracing::info!("[Prewarm] Chromedriver resolved and cached: {}", path.display());
+        return Some(path);
+    }
+
+    if let Some(found) = find_existing_chromedriver() {
+        if let Ok(mut guard) = prewarmed().lock() {
+            *guard = Some(found.clone());
+        }
+        tracing::info!("[Prewarm] Chromedriver found in PATH: {}", found.display());
+        return Some(found);
+    }
+
+    tracing::warn!("[Prewarm] Could not resolve chromedriver by any method.");
+    None
+}
+
+/// Seed the cache with an already-resolved driver (tests, callers that resolved
+/// it themselves).
+pub fn cache_chromedriver(path: Option<PathBuf>) {
+    if let Ok(mut guard) = prewarmed().lock() {
+        *guard = path;
     }
 }
 
@@ -471,5 +557,24 @@ mod tests {
             assert_eq!(std::fs::read(&installed).expect("read"), b"binary");
         }
         assert!(!dir.path().join("cache").join(format!("{}.tmp", driver_executable_name())).exists());
+    }
+
+    #[test]
+    fn prewarm_cache_tracks_existing_files_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let driver = dir.path().join("chromedriver.exe");
+        std::fs::write(&driver, b"stub").expect("write");
+
+        cache_chromedriver(Some(driver.clone()));
+        assert_eq!(cached_chromedriver(), Some(driver.clone()));
+
+        std::fs::remove_file(&driver).expect("remove");
+        assert_eq!(cached_chromedriver(), None, "a deleted driver must not stay cached");
+
+        cache_chromedriver(Some(dir.path().join("absent.exe")));
+        assert_eq!(cached_chromedriver(), None);
+
+        cache_chromedriver(None);
+        assert_eq!(cached_chromedriver(), None);
     }
 }

@@ -21,7 +21,7 @@ filed verbatim as issues.
 | 4 | Converters (`uc-converters`) | 1 321 | ✅ Done |
 | 5 | Reporting, registry, personas, utilities | ~1 200 | ✅ Done |
 | 6 | Captcha services & integrations | ~990 | ✅ Done — providers, dispatcher, proxy bridge, OpenRouter client, discovery manager |
-| 7 | Browser kernel & stealth | ~4 300 | 🟨 Partial — launch, profile hygiene, tab pruning, purge and HWID rotation done; Selenium fallbacks and socket/TLS stealth open |
+| 7 | Browser kernel & stealth | ~4 300 | 🟨 Partial — launch, retry ladder, profile hygiene, tab pruning, driver prewarm, purge and HWID rotation done; Selenium fallbacks and socket/TLS stealth open |
 | 8 | Interaction engines | ~1 900 | 🟨 Partial — typing, pointer, scroll, network params, cookies, session registry, extension seeding and post-launch configuration done |
 | 9 | Discovery pipeline & squads | ~1 200 | 🟨 Partial — discovery bridge and CRX extension handling complete; squads open |
 | 10 | Orchestration, ingestion, delivery CLI | ~14 600 (minus UI) | 🟨 Partial — ingestion, delivery, rule engine, locators, `check_account` and the run orchestrator done; results table, proxy/UA rotation and the daemon surface open |
@@ -314,6 +314,21 @@ Stories map to the source function clusters:
 - ✅ `P7-E5-T5` `RegistryWriter` trait with a `winreg`-backed Windows
   implementation, so the rotation flow is exercised by tests without elevation;
   `uc browser purge` / `rotate-hwid` / `reinstall-portable` expose it.
+
+### P7-E6 · Retry ladder, prewarm, 8.3 matching (`engine/kernel/browser_factory.py`) — done
+- ✅ `P7-E6-T1` `create_chrome`'s attempt loop (`launch_with_retries`):
+  five attempts by default, a 3 s backoff, a zombie kill plus profile unlock
+  between attempts, the optional pre-run automation kill, the post-success tab
+  prune, and the terminal `CRITICAL` log with the last error.
+- ✅ `P7-E6-T2` `uc check`'s per-account launch now goes through the ladder.
+- ✅ `P7-E6-T3` `prewarm_chromedriver`: one cached resolution behind a 30 s
+  deadline, then the cache/PATH fallback, exposed as `uc driver prewarm`.
+- ✅ `P7-E6-T4` 8.3 short-path matching in
+  `kill_chrome_processes_for_profile`, so a Chrome launched with the short form
+  of a long profile path is still terminated.
+- ⬜ Not ported: `version_main` self-healing (the trigger is a ChromeDriver
+  mismatch, which a CDP-only kernel cannot hit) and the
+  camoufox/patchright/stealth engine branches (P7-E2).
 
 **Exit gate P7:** a scripted local HTTP fixture page can be launched, patched,
 driven (click/type/frame switch), and closed reliably 20× consecutively.

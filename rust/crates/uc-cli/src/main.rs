@@ -38,7 +38,7 @@ use uc_math::entropy::{
 };
 use uc_math::tda::{compute_persistence_homology, diagram_summary};
 use uc_env::driver_updater::ChromeDriverUpdater;
-use uc_env::{chrome_major_version, chrome_user_data_dir, DriverConfig};
+use uc_env::{chrome_major_version, chrome_user_data_dir, prewarm_chromedriver, DriverConfig};
 use uc_personas::StealthPersonaGenerator;
 use uc_reporting::delivery::{truncate_message, TelegramClient, TelegramTransport};
 use uc_reporting::{export_table_to_csv, global_stats, render_summary, CaptchaStatsManager};
@@ -52,7 +52,7 @@ use uc_browser::orchestrator::{
 };
 use uc_browser::locators::{ensure_session, safe_find, text_in_all_frames};
 use uc_browser::rules::{execute_rule_actions, trigger_lifecycle_hook, RuleAi, RuleContext};
-use uc_browser::{launch, CdpSession, LaunchOptions};
+use uc_browser::{launch, launch_with_retries, CdpSession, LaunchOptions, RetryPolicy};
 use uc_integrations::discovery::agent_browser::{AgentBrowserRunner, CaptureOptions};
 use uc_integrations::discovery::ask::AiSettings;
 use uc_integrations::discovery::cache::{default_cache_path, DiscoveryCache};
@@ -807,6 +807,12 @@ enum DriverAction {
         /// Re-download even when the cached driver already matches.
         #[arg(long)]
         force: bool,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Resolve and cache the chromedriver path once (30 s deadline).
+    Prewarm {
         /// Emit JSON.
         #[arg(long)]
         json: bool,
@@ -2218,6 +2224,41 @@ fn driver(action: DriverAction) -> Result<()> {
                 ),
             }
         }
+        DriverAction::Prewarm { json } => {
+            let resolved = runtime()?.block_on(prewarm_chromedriver());
+            match resolved {
+                Some(path) => {
+                    let version = uc_env::chrome::chromedriver_major_version(&path);
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "status": "resolved",
+                                "chromedriver_path": path,
+                                "chromedriver_version": version,
+                            }))?
+                        );
+                    } else {
+                        println!("chromedriver : {}", path.display());
+                        println!("version      : {version:?}");
+                    }
+                    Ok(())
+                }
+                None => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "status": "unresolved",
+                            }))?
+                        );
+                    } else {
+                        println!("chromedriver : unresolved");
+                    }
+                    Ok(())
+                }
+            }
+        }
     }
 }
 
@@ -2632,7 +2673,7 @@ impl AccountRunner for ChromeRunner {
         let options = LaunchOptions::new(self.binary.clone(), profile_dir)
             .with_headless(!self.headed)
             .with_start_url(self.url.clone());
-        let browser = match launch(&options).await {
+        let browser = match launch_with_retries(&options, &RetryPolicy::default()).await {
             Ok(browser) => browser,
             Err(error) => {
                 return CheckReport {
