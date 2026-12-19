@@ -4,7 +4,7 @@ Status of the Python → Rust port, measured file by file against the repository
 at `d94efa4`. “Parity” means the Rust module implements the same inputs,
 outputs, defaults, limits, and error strings, with tests asserting the contract.
 
-Ported surface: **10,452 of 35,455 Python lines (29.5%)**, or **50.1%** of the
+Ported surface: **10,605 of 35,455 Python lines (29.9%)**, or **50.8%** of the
 20,875 lines outside the 14,580-line Tkinter monolith, which is out of scope per
 the no-dashboard directive.
 
@@ -36,6 +36,7 @@ the no-dashboard directive.
 | `engine/core/discovery_bridge.py` | `uc-integrations::discovery` | Two-mode `run_and_validate` (accessibility first, HTML fallback on any capture or model failure, fatal HTML-mode model errors, schema errors surfaced) and `run_and_validate_cached` (cache read before any work, write-back with swallowed failures) `_run_agent_browser` argument normalisation, global-flag hoisting, `&&` command chaining, offline→online retry, stealth env, process timeout; `_capture_accessibility_tree` cleanup/pre-warm/open/snapshot sequence, developer-mode toggle script, workflow-rule commands, extension loading; `_patch_rektcaptcha_defaults`; snapshot JSON parsing; plus the AI query, HTML fallback, prompts, and cache above. The runner prefers `pwsh` and falls back to Windows PowerShell 5.1, chaining with `; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }` there because 5.1 rejects `&&`; the reference hard-codes an optional binary. Extension directories are rektCaptcha-patched before loading |
  `_ask_ai` with the Claude proxy first and a single pass over the OpenRouter keys, one joined failure error, its own model/headers/defaults; `_fetch_page_html` with the Chrome user agent, 30 s timeout, and empty-string fallback; regex `_extract_dom_elements`/`_extract_attr` for inputs, buttons, button-like links, forms, selects and error containers with the 150-element cap; both prompt templates; and the 7-day `discovery_cache` with prune-on-read |
 | `engine/reporting/csv_exporter.py` | `uc-reporting::csv_export` | `^[A-Za-z_][A-Za-z0-9_]*$` guard raising `InvalidTableName`, `False` on empty table or failure, column order from the statement, `None` → empty field, Python float/bytes repr, minimal quoting, CRLF terminators, no file written when empty |
+| `CookieFileDetector` (`validator_pro_v2.py`) | `uc-core::ingestion::cookies` | JSON array or `cookies`/`Cookies`/`data` wrapper, Netscape rows with `int(float(expires))`, Chrome `cookies` and Firefox `moz_cookies` jars read from a temporary copy with the FILETIME → Unix conversion, header-gated text detection, adaptive `.json` scanning, and `uc ingest cookies` with redacted values |
 | `CredentialFileDetector` (`validator_pro_v2.py`) | `uc-core::ingestion::credentials` | 27 file-name variants, five separators (`email`, `:`, `|`, tab, redline blocks), 31 null passwords, label-skip list, URL/JSON/length rejects, case-insensitive login dedup, UTF-8 → UTF-16 (BOM) → Latin-1 → CP1252 decode chain, and `uc ingest credentials` with masked output |
 | `engine/registry/captcha_stats.py` | `uc-reporting::captcha_stats` | Process-wide singleton (`OnceLock`) over `Mutex<CaptchaStats>`, JSON document with `indent=4`, `.tmp` + atomic replace, lenient load (missing keys defaulted), `record_request`/`success`/`failure`/`attempt`, deep-copy `get_stats`, `reset` |
 | `engine/registry/gui_captcha_stats.py` | `uc-reporting::render_summary` | Dashboard data path reimplemented as text for `uc stats`; widgets intentionally omitted per the no-UI directive |
@@ -61,7 +62,7 @@ the no-dashboard directive.
 | `session_isolation.py` (registry core) | `uc-browser::session` | WAL registry schema, hardware-identity gate, profile reclamation with process kill, random 15000–25000 port allocation with bind check and 9222 fallback, encrypted directory/vector-clock columns, lookup, cleanup, purge-all, and stale purge. Extension seeding and `get_isolated_session` delegate to `uc-env::extensions`. |
 | `engine/kernel/browser_factory.py` (remaining) | — | Retry ladder, extension set, short-path matching, `prewarm`; module is scored only when complete |
 
-Tests: 250 total (46 browser, 26 core, 8 kernel, 24 math, 13 converters,
+Tests: 258 total (46 browser, 34 core, 8 kernel, 24 math, 13 converters,
 14 reporting, 7 personas, 40 env, 18 captcha, 2 CLI, 52 integrations).
 `cargo test` is green.
 

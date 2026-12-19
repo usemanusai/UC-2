@@ -13,6 +13,7 @@ use rand::SeedableRng;
 use tracing::info;
 
 use uc_core::config::{get_config, AppConfig};
+use uc_core::ingestion::cookies::{Cookie, CookieFileDetector};
 use uc_core::ingestion::credentials::{CredentialFileDetector, CredentialPair};
 use uc_core::proxy::{validate_proxy, RotationMode, ProxyRotator};
 use uc_kernel::heuristics::{
@@ -300,6 +301,17 @@ enum IngestAction {
         #[arg(long)]
         json: bool,
         /// Stop after this many distinct credentials.
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Parse a Netscape, JSON, or SQLite cookie jar and list its cookies.
+    Cookies {
+        /// Cookie file to parse.
+        path: PathBuf,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+        /// Stop after this many cookies.
         #[arg(long)]
         limit: Option<usize>,
     },
@@ -1825,7 +1837,51 @@ fn ingest(action: IngestAction) -> Result<()> {
             json,
             limit,
         } => ingest_credentials(&path, &encoding, json, limit),
+        IngestAction::Cookies { path, json, limit } => ingest_cookies(&path, json, limit),
     }
+}
+
+fn ingest_cookies(path: &Path, json: bool, limit: Option<usize>) -> Result<()> {
+    if !path.is_file() {
+        bail!("cookie file not found: {}", path.display());
+    }
+    let mut cookies = CookieFileDetector::parse(path);
+    if let Some(limit) = limit {
+        cookies.truncate(limit);
+    }
+    if json {
+        let entries: Vec<serde_json::Value> = cookies.iter().map(cookie_json).collect();
+        let document = serde_json::json!({
+            "path": path.display().to_string(),
+            "count": cookies.len(),
+            "cookies": entries,
+        });
+        println!("{}", serde_json::to_string_pretty(&document)?);
+    } else {
+        println!("{} cookie(s) in {}", cookies.len(), path.display());
+        for cookie in &cookies {
+            println!(
+                "{}	{}	{}	{}",
+                cookie.domain,
+                cookie.name,
+                cookie.path,
+                cookie.masked_value()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn cookie_json(cookie: &Cookie) -> serde_json::Value {
+    serde_json::json!({
+        "domain": cookie.domain,
+        "name": cookie.name,
+        "path": cookie.path,
+        "secure": cookie.secure,
+        "httpOnly": cookie.http_only,
+        "expires": cookie.expires,
+        "value_masked": cookie.masked_value(),
+    })
 }
 
 fn ingest_credentials(path: &Path, encoding: &str, json: bool, limit: Option<usize>) -> Result<()> {

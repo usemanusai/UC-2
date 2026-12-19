@@ -6,6 +6,7 @@
 //! deliberately strict about field content, because metadata lines such as
 //! `URL:` and `Profile:` look like credentials to a naive splitter.
 
+pub mod cookies;
 pub mod credentials;
 
 pub use credentials::{CredentialFileDetector, CredentialPair, PASSWORD_FILE_VARIANTS};
