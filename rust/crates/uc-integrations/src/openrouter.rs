@@ -173,7 +173,20 @@ impl OpenRouterClient {
                 continue;
             }
 
-            let body: Value = match response.json().await {
+            // Reading the body and decoding it are separate failures: a
+            // truncated or timed-out body retries (Python reads the body inside
+            // post()), while bytes that are not JSON break the loop the way
+            // JSONDecodeError does.
+            let bytes = match response.bytes().await {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    last_error = format!("Body read error on attempt {}: {error}", attempt + 1);
+                    tracing::warn!("[OpenRouter] {last_error}");
+                    self.backoff(attempt).await;
+                    continue;
+                }
+            };
+            let body: Value = match serde_json::from_slice(&bytes) {
                 Ok(body) => body,
                 Err(error) => {
                     return Err(IntegrationError::BodyJson(error.to_string()));
@@ -454,6 +467,48 @@ mod tests {
         }
     }
 
+
+    async fn raw_mock_server(responses: Vec<String>) -> MockServer {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let authorizations = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&authorizations);
+
+        tokio::spawn(async move {
+            for response in responses {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buffer = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    let read = socket.read(&mut chunk).await.unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    buffer.extend_from_slice(&chunk[..read]);
+                    if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&buffer).to_ascii_lowercase();
+                let authorization = request
+                    .lines()
+                    .find(|line| line.starts_with("authorization:"))
+                    .map(|line| line.trim().to_string())
+                    .unwrap_or_default();
+                recorded.lock().expect("lock").push(authorization);
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        MockServer {
+            port,
+            authorizations,
+        }
+    }
+
     fn chat_completion(content: &str) -> String {
         json!({
             "choices": [{"message": {"role": "assistant", "content": content}}]
@@ -540,6 +595,26 @@ mod tests {
             .expect_err("bad json");
         assert!(matches!(error, IntegrationError::JsonContent(_)));
         assert_eq!(server.authorizations().len(), 1);
+    }
+
+
+    #[test]
+    fn truncated_response_bodies_are_retried() {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let complete = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            chat_completion("{\"ok\": true}").len(),
+            chat_completion("{\"ok\": true}")
+        );
+        let truncated = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 500\r\nConnection: close\r\n\r\n{\"ok\":".to_string();
+        let server = runtime.block_on(raw_mock_server(vec![truncated, complete]));
+        let client = fast_client(vec!["key-dddddddddddd".to_string()], &server);
+
+        let value = runtime
+            .block_on(client.chat_json("x", None, 0.1, Some(2)))
+            .expect("retried body");
+        assert_eq!(value["ok"], true);
+        assert_eq!(server.authorizations().len(), 2);
     }
 
     #[test]

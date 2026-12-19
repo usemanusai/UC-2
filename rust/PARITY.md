@@ -4,7 +4,7 @@ Status of the Python → Rust port, measured file by file against the repository
 at `d94efa4`. “Parity” means the Rust module implements the same inputs,
 outputs, defaults, limits, and error strings, with tests asserting the contract.
 
-Ported surface: **8,197 of 35,455 Python lines (23.1%)**, or **39.3%** of the
+Ported surface: **8,450 of 35,455 Python lines (23.8%)**, or **40.5%** of the
 20,875 lines outside the 14,580-line Tkinter monolith, which is out of scope per
 the no-dashboard directive.
 
@@ -56,8 +56,9 @@ the no-dashboard directive.
 | `session_isolation.py` (registry core) | `uc-browser::session` | WAL registry schema, hardware-identity gate, profile reclamation with process kill, random 15000–25000 port allocation with bind check and 9222 fallback, encrypted directory/vector-clock columns, lookup, cleanup, purge-all, and stale purge. Extension seeding and `get_isolated_session` delegate to `uc-env::extensions`. |
 | `engine/kernel/browser_factory.py` (remaining) | — | Retry ladder, extension set, short-path matching, `prewarm`; module is scored only when complete |
 
-Tests: 177 total (40 browser, 13 core, 8 kernel, 24 math, 11 converters,
-14 reporting, 7 personas, 40 env, 18 captcha, 2 CLI). `cargo test` is green.
+Tests: 188 total (40 browser, 13 core, 8 kernel, 24 math, 11 converters,
+14 reporting, 7 personas, 40 env, 18 captcha, 4 CLI, 9 integrations).
+`cargo test` is green.
 
 ## Not yet ported
 

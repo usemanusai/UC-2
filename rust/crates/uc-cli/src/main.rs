@@ -1084,31 +1084,46 @@ fn split_keys(raw: &str) -> Vec<String> {
         .collect()
 }
 
+/// Key precedence: explicit `--keys`, then `OPENROUTER_API_KEYS`, then
+/// `OPENROUTER_API_KEY`, then the settings file.
+fn resolve_ai_keys(
+    explicit: Option<&str>,
+    env_multi: Option<&str>,
+    env_single: Option<&str>,
+    config_keys: &[String],
+) -> Vec<String> {
+    for candidate in [explicit, env_multi, env_single] {
+        if let Some(raw) = candidate {
+            let keys = split_keys(raw);
+            if !keys.is_empty() {
+                return keys;
+            }
+        }
+    }
+    config_keys.to_vec()
+}
+
 fn resolve_ai_settings(
     keys: Option<String>,
     config_path: Option<PathBuf>,
 ) -> Result<(Vec<String>, String)> {
-    let mut resolved_keys: Vec<String> = keys.map(|raw| split_keys(&raw)).unwrap_or_default();
-    let mut preferred_model = String::new();
-    if let Some(path) = config_path {
-        let config = AppConfig::from_file(&path)
-            .with_context(|| format!("loading settings from {}", path.display()))?;
-        if resolved_keys.is_empty() {
-            resolved_keys = config.openrouter_keys;
+    let (config_keys, preferred_model) = match config_path {
+        Some(path) => {
+            let config = AppConfig::from_file(&path)
+                .with_context(|| format!("loading settings from {}", path.display()))?;
+            (config.openrouter_keys, config.preferred_model)
         }
-        preferred_model = config.preferred_model;
-    }
-    if resolved_keys.is_empty() {
-        if let Ok(raw) = std::env::var("OPENROUTER_API_KEYS") {
-            resolved_keys = split_keys(&raw);
-        }
-    }
-    if resolved_keys.is_empty() {
-        if let Ok(raw) = std::env::var("OPENROUTER_API_KEY") {
-            resolved_keys = split_keys(&raw);
-        }
-    }
-    Ok((resolved_keys, preferred_model))
+        None => (Vec::new(), String::new()),
+    };
+    let env_multi = std::env::var("OPENROUTER_API_KEYS").ok();
+    let env_single = std::env::var("OPENROUTER_API_KEY").ok();
+    let resolved = resolve_ai_keys(
+        keys.as_deref(),
+        env_multi.as_deref(),
+        env_single.as_deref(),
+        &config_keys,
+    );
+    Ok((resolved, preferred_model))
 }
 
 fn ai_client(
@@ -1676,4 +1691,42 @@ pub fn snapshot_text_probe(text: &str, kind: ErrorKind) -> Option<String> {
     HeuristicFinder::new()
         .detect_error_in_text(kind, text)
         .map(|(pattern, _)| pattern.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ai_key_precedence_favours_explicit_then_environment_then_file() {
+        let file_keys = vec!["file-key-aaaaaaaa".to_string()];
+        assert_eq!(
+            resolve_ai_keys(
+                Some("flag-key-111111"),
+                Some("env-multi-222222"),
+                Some("env-single-333333"),
+                &file_keys
+            ),
+            vec!["flag-key-111111".to_string()]
+        );
+        assert_eq!(
+            resolve_ai_keys(None, Some("env-multi-222222"), Some("env-single-333333"), &file_keys),
+            vec!["env-multi-222222".to_string()]
+        );
+        assert_eq!(
+            resolve_ai_keys(None, None, Some("env-single-333333"), &file_keys),
+            vec!["env-single-333333".to_string()]
+        );
+        assert_eq!(resolve_ai_keys(None, None, None, &file_keys), file_keys);
+    }
+
+    #[test]
+    fn blank_ai_sources_fall_through_to_the_next_one() {
+        let file_keys = vec!["file-key-bbbbbbbb".to_string()];
+        assert_eq!(
+            resolve_ai_keys(Some("   "), Some(","), Some("env-single-444444"), &file_keys),
+            vec!["env-single-444444".to_string()]
+        );
+        assert_eq!(resolve_ai_keys(Some(""), None, None, &file_keys), file_keys);
+    }
 }
