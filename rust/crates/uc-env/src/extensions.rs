@@ -344,8 +344,13 @@ pub fn seed_profile_with_platform(
         if read_manifest(dir).is_none() {
             continue;
         }
-        let id = verified_contents_extension_id(dir)
-            .unwrap_or_else(|| extension_id_from_path(&lexical_absolute(dir), true, platform));
+        let id = verified_contents_extension_id(dir).unwrap_or_else(|| {
+            extension_id_from_path(
+                &lexical_absolute(dir),
+                platform == HostPlatform::Windows,
+                platform,
+            )
+        });
         if !id.is_empty() && !extension_ids.contains(&id) {
             extension_ids.push(id);
         }
@@ -758,6 +763,46 @@ mod tests {
             HostPlatform::current(),
         );
         assert_eq!(ids.get(&plain_id).map(String::as_str), Some("plain"));
+    }
+
+    #[test]
+    fn seed_path_ids_only_uppercase_on_windows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("project");
+        let ext = project.join("_ext_unpacked").join("plain");
+        write_manifest(&ext, &json!({"name": "Plain", "version": "1.0"}));
+
+        let unix = seed_profile_with_platform(
+            dir.path().join("unix"),
+            "Profile 1",
+            std::slice::from_ref(&ext),
+            HostPlatform::Other,
+        )
+        .expect("seed");
+        assert_eq!(
+            unix.extension_ids,
+            vec![extension_id_from_path(
+                &lexical_absolute(&ext),
+                false,
+                HostPlatform::Other
+            )]
+        );
+
+        let windows = seed_profile_with_platform(
+            dir.path().join("windows"),
+            "Profile 1",
+            std::slice::from_ref(&ext),
+            HostPlatform::Windows,
+        )
+        .expect("seed");
+        assert_eq!(
+            windows.extension_ids,
+            vec![extension_id_from_path(
+                &lexical_absolute(&ext),
+                true,
+                HostPlatform::Windows
+            )]
+        );
     }
 
     #[test]

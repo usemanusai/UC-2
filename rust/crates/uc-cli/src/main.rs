@@ -972,7 +972,7 @@ fn sessions(action: SessionsAction) -> Result<()> {
 fn extensions(root: Option<PathBuf>, json: bool) -> Result<()> {
     let root = root.unwrap_or_else(uc_env::install_root);
     let dirs = uc_env::discover_extension_dirs(&root);
-    if dirs.is_empty() {
+    if dirs.is_empty() && !json {
         println!("no unpacked extensions under {}", root.display());
         return Ok(());
     }
