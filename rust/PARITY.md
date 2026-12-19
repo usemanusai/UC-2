@@ -4,7 +4,7 @@ Status of the Python → Rust port, measured file by file against the repository
 at `d94efa4`. “Parity” means the Rust module implements the same inputs,
 outputs, defaults, limits, and error strings, with tests asserting the contract.
 
-Ported surface: **11,300 of 35,455 Python lines (31.9%)**, or **54.1%** of the
+Ported surface: **11,465 of 35,455 Python lines (32.3%)**, or **54.9%** of the
 20,875 lines outside the 14,580-line Tkinter monolith, which is out of scope per
 the no-dashboard directive.
 
@@ -35,6 +35,7 @@ the no-dashboard directive.
 | `engine/converters/config_converter.py` | `uc-converters` | Native ↔ `.loli` / `.svb` / `.opk`; OPK ZIP layouts, plain-text fallback, selector derivation from JSON/form bodies, EXECUTEJS analysis, KEYCHECK mapping, PARSE blocks, FIELD transforms, headers, proxy credentials, CAPTCHA dispatch; JSON key order preserved |
 | `engine/core/discovery_bridge.py` | `uc-integrations::discovery` | Two-mode `run_and_validate` (accessibility first, HTML fallback on any capture or model failure, fatal HTML-mode model errors, schema errors surfaced) and `run_and_validate_cached` (cache read before any work, write-back with swallowed failures) `_run_agent_browser` argument normalisation, global-flag hoisting, `&&` command chaining, offline→online retry, stealth env, process timeout; `_capture_accessibility_tree` cleanup/pre-warm/open/snapshot sequence, developer-mode toggle script, workflow-rule commands, extension loading; `_patch_rektcaptcha_defaults`; snapshot JSON parsing; plus the AI query, HTML fallback, prompts, and cache above. The runner prefers `pwsh` and falls back to Windows PowerShell 5.1, chaining with `; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }` there because 5.1 rejects `&&`; the reference hard-codes an optional binary. Extension directories are rektCaptcha-patched before loading |
  `_ask_ai` with the Claude proxy first and a single pass over the OpenRouter keys, one joined failure error, its own model/headers/defaults; `_fetch_page_html` with the Chrome user agent, 30 s timeout, and empty-string fallback; regex `_extract_dom_elements`/`_extract_attr` for inputs, buttons, button-like links, forms, selects and error containers with the 150-element cap; both prompt templates; and the 7-day `discovery_cache` with prune-on-read |
+| `save_valid_account`, `send_telegram_message`, `send_telegram_photo` (`validator_pro_v2.py`) | `uc-reporting::delivery` | `valid_accounts.txt` and `captured_information_valid_accounts.txt` appends with Python `capitalize` keys, login-selector skip list, `[not found on page]` / `[element found, no text]` placeholders, `inner_html`/`outer_html` captures, screenshot naming, the 4000-character cut with `[Message truncated]`, and Telegram `sendMessage` / `sendPhoto` including a hand-encoded multipart body |
 | `engine/reporting/csv_exporter.py` | `uc-reporting::csv_export` | `^[A-Za-z_][A-Za-z0-9_]*$` guard raising `InvalidTableName`, `False` on empty table or failure, column order from the statement, `None` → empty field, Python float/bytes repr, minimal quoting, CRLF terminators, no file written when empty |
 | `IngestionPipeline`, `populate_db_from_log_scan_batch`, `populate_db_from_log_scan` (`validator_pro_v2.py`) | `uc-core::ingestion::pipeline` | Email/password/honeypot validation with the 5% batch rejection and its exact message, 500-record `INSERT OR IGNORE` batches with `cookie_path` back-fill through `credential_token`, AES-256-GCM field encryption for archive records under a per-process key, HMAC-SHA256 tokens, WAL/NORMAL pragmas with a 30 s busy timeout, and corruption rotation |
 | `_encrypt_field`, `_decrypt_field`, `_credential_token` (`validator_pro_v2.py`) | `uc-core::ingestion::pipeline` | `nonce(12) ‖ ciphertext ‖ tag(16)` blobs with a fresh nonce per call, legacy short blobs returned as UTF-8 or empty on decode failure, and the 64-character lowercase HMAC token over `email:password` |
@@ -66,8 +67,8 @@ the no-dashboard directive.
 | `session_isolation.py` (registry core) | `uc-browser::session` | WAL registry schema, hardware-identity gate, profile reclamation with process kill, random 15000–25000 port allocation with bind check and 9222 fallback, encrypted directory/vector-clock columns, lookup, cleanup, purge-all, and stale purge. Extension seeding and `get_isolated_session` delegate to `uc-env::extensions`. |
 | `engine/kernel/browser_factory.py` (remaining) | — | Retry ladder, extension set, short-path matching, `prewarm`; module is scored only when complete |
 
-Tests: 276 total (46 browser, 52 core, 8 kernel, 24 math, 13 converters,
-14 reporting, 7 personas, 40 env, 18 captcha, 2 CLI, 52 integrations).
+Tests: 283 total (46 browser, 52 core, 8 kernel, 24 math, 13 converters,
+21 reporting, 7 personas, 40 env, 18 captcha, 2 CLI, 52 integrations).
 `cargo test` is green.
 
 ## Not yet ported
@@ -89,6 +90,12 @@ the remaining work is explicit.
 | Tkinter dashboard (`validator_pro_v2.py` widgets) | Out of scope per the “no dashboard/UI” directive |
 
 ## Deliberate deviations
+
+- **Screenshot fallback is caller-provided.** The reference grabs the whole
+  screen through `PIL.ImageGrab` when the browser screenshot fails. That is a
+  Windows-desktop side effect with no portable Rust equivalent, so
+  `CaptureSource::screenshot` reports the failure, the capture is skipped, and
+  Telegram receives the text message the reference would send next.
 
 - **Archive records stay marked through the parallel scan.** The reference's
   `_scan_archive_source` tags its records `is_archive=True`, but

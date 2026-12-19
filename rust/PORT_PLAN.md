@@ -472,9 +472,10 @@ cache hit avoids a second model call; extension archive is patched and loadable.
   UA rotation, retries, session reuse.
 - `P10-E3-T2` (L) `check_accounts_logic` + `run_account_checks`: thread pool,
   pause/stop events, ordered result emission, per-thread isolation.
-- `P10-E3-T3` (M) `save_valid_account`: result persistence, screenshots, CSV,
-  Telegram dispatch (`send_telegram_message`, `send_telegram_photo` with 4 000
-  char clamping and photo fallback).
+- `P10-E3-T3` (M, **partial**) `save_valid_account` and the Telegram reporters
+  are ported in `uc-reporting::delivery` (`uc notify message|photo`): result
+  and capture files, screenshot naming, message truncation, and photo upload.
+  The check orchestrator that calls it (`P10-E3-T1/T2`) is still open.
 
 ### P10-E4 · CLI surface replacing the dashboard
 - `P10-E4-T1` (M) `uc check --config … --accounts … --threads N [--headless]`.
