@@ -338,6 +338,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fetch_decodes_the_declared_charset() {
+        use crate::test_support::MockHttpServer;
+
+        // "Привет" in windows-1251, declared by the Content-Type header.
+        let body: Vec<u8> = vec![0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2];
+        let mut response = Vec::new();
+        response.extend_from_slice(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=windows-1251\r\nContent-Length: 6\r\nConnection: close\r\n\r\n",
+        );
+        response.extend_from_slice(&body);
+        let server = MockHttpServer::start_raw_bytes(vec![response]).await;
+
+        let log = |_message: &str| {};
+        let html = fetch_page_html(&format!("{}/page", server.base_url()), &log).await;
+        assert_eq!(html, "Привет");
+    }
+
+    #[tokio::test]
     async fn fetch_returns_empty_string_for_an_unreachable_host() {
         let messages = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = std::sync::Arc::clone(&messages);

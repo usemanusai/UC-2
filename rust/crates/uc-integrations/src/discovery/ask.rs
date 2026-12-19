@@ -27,7 +27,7 @@ pub const BRIDGE_TIMEOUT_SECS: u64 = 60;
 pub const BRIDGE_OPENROUTER_URL: &str = "https://openrouter.ai/api/v1/chat/completions";
 
 /// One bridge AI request.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct AiRequest {
     /// Prompt sent as a single user message.
     pub prompt: String,
@@ -41,6 +41,23 @@ pub struct AiRequest {
     pub claude_proxy_model: String,
     /// Try the Claude proxy before the OpenRouter keys.
     pub claude_proxy_enabled: bool,
+    /// Chat-completions endpoint; defaults to [`BRIDGE_OPENROUTER_URL`]. Tests
+    /// point this at a local server so the suite never reaches the network.
+    pub openrouter_url: String,
+}
+
+impl Default for AiRequest {
+    fn default() -> Self {
+        AiRequest {
+            prompt: String::new(),
+            api_keys: Vec::new(),
+            preferred_model: String::new(),
+            claude_proxy_url: String::new(),
+            claude_proxy_model: String::new(),
+            claude_proxy_enabled: false,
+            openrouter_url: BRIDGE_OPENROUTER_URL.to_string(),
+        }
+    }
 }
 
 impl AiRequest {
@@ -82,7 +99,7 @@ pub async fn ask_ai(request: &AiRequest) -> IntegrationResult<Value> {
         });
 
         let response = match client
-            .post(BRIDGE_OPENROUTER_URL)
+            .post(&request.openrouter_url)
             .header("Authorization", format!("Bearer {key}"))
             .header("Content-Type", "application/json")
             .header("HTTP-Referer", BRIDGE_SITE_URL)
@@ -218,13 +235,21 @@ mod tests {
 
     #[tokio::test]
     async fn combines_every_openrouter_failure_into_one_error() {
+        let server = MockHttpServer::start(vec![
+            (500, "{\"detail\": \"boom\"}".to_string()),
+            (500, "{\"detail\": \"again\"}".to_string()),
+        ])
+        .await;
         let mut request = AiRequest::new("discover");
-        request.api_keys = vec!["key-222222".to_string()];
-        request.claude_proxy_enabled = false;
+        request.api_keys = vec!["key-222222".to_string(), "key-444444".to_string()];
+        request.openrouter_url = format!("{}/api/v1/chat/completions", server.base_url());
 
-        let error = ask_ai(&request).await.expect_err("no server");
+        let error = ask_ai(&request).await.expect_err("both keys fail");
         assert!(matches!(error, IntegrationError::AiQuery(_)));
-        assert!(error.to_string().starts_with("AI query failed. Errors:"));
+        let message = error.to_string();
+        assert!(message.starts_with("AI query failed. Errors:"));
+        assert!(message.contains("OpenRouter 500"));
+        assert_eq!(server.requests().len(), 2);
     }
 
     #[tokio::test]
@@ -234,6 +259,7 @@ mod tests {
         request.api_keys = vec!["key-333333".to_string()];
         request.claude_proxy_url = server.base_url();
         request.claude_proxy_enabled = true;
+        request.openrouter_url = "http://127.0.0.1:1/api/v1/chat/completions".to_string();
 
         let error = ask_ai(&request).await.expect_err("proxy and keys fail");
         assert!(error.to_string().contains("AI query failed"));

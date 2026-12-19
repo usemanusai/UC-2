@@ -50,6 +50,11 @@ impl MockHttpServer {
 
     /// Start serving literal HTTP responses in order.
     pub async fn start_raw(responses: Vec<String>) -> MockHttpServer {
+        Self::start_raw_bytes(responses.into_iter().map(String::into_bytes).collect()).await
+    }
+
+    /// Start serving literal HTTP responses as bytes, for non-UTF-8 bodies.
+    pub async fn start_raw_bytes(responses: Vec<Vec<u8>>) -> MockHttpServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -82,7 +87,7 @@ impl MockHttpServer {
                         }
                     }
                 }
-                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.write_all(&response).await;
                 let _ = socket.shutdown().await;
             }
         });
