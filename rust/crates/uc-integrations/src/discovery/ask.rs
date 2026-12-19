@@ -70,6 +70,41 @@ impl AiRequest {
     }
 }
 
+/// Credentials and provider selection for discovery calls.
+#[derive(Debug, Clone, Default)]
+pub struct AiSettings {
+    /// OpenRouter keys, tried in order.
+    pub api_keys: Vec<String>,
+    /// Preferred OpenRouter model.
+    pub preferred_model: String,
+    /// Claude proxy base URL.
+    pub claude_proxy_url: String,
+    /// Claude proxy model.
+    pub claude_proxy_model: String,
+    /// Try the Claude proxy before the OpenRouter keys.
+    pub claude_proxy_enabled: bool,
+    /// Endpoint override; `None` uses the production URL.
+    pub openrouter_url: Option<String>,
+}
+
+impl AiSettings {
+    /// Build a request for `prompt`.
+    pub fn request(&self, prompt: impl Into<String>) -> AiRequest {
+        AiRequest {
+            prompt: prompt.into(),
+            api_keys: self.api_keys.clone(),
+            preferred_model: self.preferred_model.clone(),
+            claude_proxy_url: self.claude_proxy_url.clone(),
+            claude_proxy_model: self.claude_proxy_model.clone(),
+            claude_proxy_enabled: self.claude_proxy_enabled,
+            openrouter_url: self
+                .openrouter_url
+                .clone()
+                .unwrap_or_else(|| BRIDGE_OPENROUTER_URL.to_string()),
+        }
+    }
+}
+
 /// Send `request` and return the parsed JSON reply.
 ///
 /// Failures are collected; the returned error carries every attempt's message

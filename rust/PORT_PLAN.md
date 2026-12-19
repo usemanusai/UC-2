@@ -23,7 +23,7 @@ filed verbatim as issues.
 | 6 | Captcha services & integrations | ~990 | 🟨 Partial — providers, dispatcher, proxy bridge, OpenRouter client done; discovery manager waits on the discovery bridge |
 | 7 | Browser kernel & stealth | ~4 300 | 🟨 Partial — launch, profile hygiene, tab pruning done; CDP session and stealth open |
 | 8 | Interaction engines | ~1 900 | 🟨 Partial — typing, pointer, scroll, network params, cookies, session registry, extension seeding and post-launch configuration done |
-| 9 | Discovery pipeline & squads | ~1 200 | 🟨 Partial — AI query helper, HTML fallback extraction, prompt templates, and result cache done |
+| 9 | Discovery pipeline & squads | ~1 200 | 🟨 Partial — discovery bridge complete; squads and extension CRX handling open |
 | 10 | Orchestration, ingestion, delivery CLI | ~14 600 (minus UI) | ⬜ Planned |
 | 11 | Packaging, hardening, parity sign-off | — | ⬜ Planned |
 
@@ -403,10 +403,9 @@ tests; session concurrency test; navigator driven against fixture page.
 - ✅ `P9-E1-T4` `_extract_dom_elements` + `_extract_attr`: the reference is
   regex-based, so the port keeps its exact patterns, ordering, and 150-element
   cap rather than substituting a parser with different output.
-- 🟨 `P9-E1-T5` `run_and_validate` / `run_and_validate_cached`: the 7-day cache
-  (`_ensure_cache_table`, `_save_to_cache`, `_load_from_cache` with TTL) is
-  ported; the two-mode pipeline that tries the accessibility path before
-  falling back to HTML remains until P9-E1-T2 lands.
+- ✅ `P9-E1-T5` `run_and_validate` / `run_and_validate_cached`: the
+  accessibility-first pipeline, HTML fallback, fatal HTML-mode model errors,
+  schema-error propagation, and the 7-day cache around a run.
 - ✅ `P9-E1-T6` `_patch_rektcaptcha_defaults` and the `_run_agent_browser`
   subprocess contract, including the offline→online retry and the PowerShell
   fallback for hosts without `pwsh`.
