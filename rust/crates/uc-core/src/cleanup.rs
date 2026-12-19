@@ -290,6 +290,7 @@ pub fn short_path_name(path: &Path) -> Option<String> {
     }
     #[cfg(not(windows))]
     {
+        let _ = path;
         None
     }
 }
