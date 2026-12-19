@@ -394,9 +394,10 @@ tests; session concurrency test; navigator driven against fixture page.
 - ✅ `P9-E1-T1` `_ask_ai` (`uc-integrations::discovery::ask`): Claude proxy
   first, then one pass over the keys, joined failure error. Schema validation
   stays `uc-core::discovery::parse_result`.
-- ⬜ `P9-E1-T2` `_capture_accessibility_tree`: agent-browser subprocess
-  orchestration, accessibility tree snapshot, workflow-rule commands, and
-  rektCaptcha patching.
+- ✅ `P9-E1-T2` `_capture_accessibility_tree` (`uc-integrations::discovery::
+  agent_browser`): cleanup, pre-warm, developer-mode toggle, workflow-rule
+  commands, extension loading, snapshot parsing, and the rektCaptcha patch.
+  Proxy resolution stays with `network_stealth` (P8-E2) and is injected.
 - ✅ `P9-E1-T3` `_fetch_page_html`: Chrome user agent, 30 s timeout, empty
   fallback (the Python fetcher takes no proxy argument).
 - ✅ `P9-E1-T4` `_extract_dom_elements` + `_extract_attr`: the reference is
@@ -406,8 +407,9 @@ tests; session concurrency test; navigator driven against fixture page.
   (`_ensure_cache_table`, `_save_to_cache`, `_load_from_cache` with TTL) is
   ported; the two-mode pipeline that tries the accessibility path before
   falling back to HTML remains until P9-E1-T2 lands.
-- `P9-E1-T6` (M) `_patch_rektcaptcha_defaults` (shared with extension
-  configurator) and `_run_agent_browser` subprocess contract.
+- ✅ `P9-E1-T6` `_patch_rektcaptcha_defaults` and the `_run_agent_browser`
+  subprocess contract, including the offline→online retry and the PowerShell
+  fallback for hosts without `pwsh`.
 
 ### P9-E2 · Squads
 - `P9-E2-T1` (L) Reimplement explorer/analyst/verifier roles as a native
