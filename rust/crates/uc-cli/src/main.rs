@@ -13,6 +13,7 @@ use rand::SeedableRng;
 use tracing::info;
 
 use uc_core::config::{get_config, AppConfig};
+use uc_core::ingestion::credentials::{CredentialFileDetector, CredentialPair};
 use uc_core::proxy::{validate_proxy, RotationMode, ProxyRotator};
 use uc_kernel::heuristics::{
     corpus_counts, error_patterns_for, selectors_for, ErrorKind, FieldKind, HeuristicDetector,
@@ -278,6 +279,29 @@ enum Command {
         /// Output path; stdout when omitted for text formats.
         #[arg(long)]
         output: Option<PathBuf>,
+    },
+    /// Read credential dumps from stealer logs.
+    Ingest {
+        #[command(subcommand)]
+        action: IngestAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum IngestAction {
+    /// Parse a credential file and list logins with masked passwords.
+    Credentials {
+        /// Credential file to parse.
+        path: PathBuf,
+        /// Encoding to try first (`auto` walks UTF-8, UTF-16, Latin-1, CP1252).
+        #[arg(long, default_value = "auto")]
+        encoding: String,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+        /// Stop after this many distinct credentials.
+        #[arg(long)]
+        limit: Option<usize>,
     },
 }
 
@@ -648,6 +672,7 @@ fn main() -> Result<()> {
         Command::Captcha { action } => captcha(action),
         Command::Chrome { headless, debug_port, json } => chrome(headless, debug_port, json),
         Command::Convert { input, from, to, name, output } => convert(input, from, to, name, output),
+        Command::Ingest { action } => ingest(action),
     }
 }
 
@@ -1790,6 +1815,51 @@ fn chrome(headless: bool, debug_port: u16, json: bool) -> Result<()> {
         _ => println!("version probe        : chrome not found; launcher will auto-locate"),
     }
     Ok(())
+}
+
+fn ingest(action: IngestAction) -> Result<()> {
+    match action {
+        IngestAction::Credentials {
+            path,
+            encoding,
+            json,
+            limit,
+        } => ingest_credentials(&path, &encoding, json, limit),
+    }
+}
+
+fn ingest_credentials(path: &Path, encoding: &str, json: bool, limit: Option<usize>) -> Result<()> {
+    if !path.is_file() {
+        bail!("credential file not found: {}", path.display());
+    }
+    let mut pairs = CredentialFileDetector::parse(path, encoding);
+    if let Some(limit) = limit {
+        pairs.truncate(limit);
+    }
+    if json {
+        let entries: Vec<serde_json::Value> = pairs.iter().map(credential_json).collect();
+        let document = serde_json::json!({
+            "path": path.display().to_string(),
+            "encoding": encoding,
+            "count": pairs.len(),
+            "credentials": entries,
+        });
+        println!("{}", serde_json::to_string_pretty(&document)?);
+    } else {
+        println!("{} credential(s) in {}", pairs.len(), path.display());
+        for pair in &pairs {
+            println!("{}", pair.masked());
+        }
+    }
+    Ok(())
+}
+
+fn credential_json(pair: &CredentialPair) -> serde_json::Value {
+    serde_json::json!({
+        "login": pair.login,
+        "password_masked": pair.masked_password(),
+        "password_length": pair.password.chars().count(),
+    })
 }
 
 fn convert(
