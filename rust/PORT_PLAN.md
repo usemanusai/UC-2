@@ -22,7 +22,7 @@ filed verbatim as issues.
 | 5 | Reporting, registry, personas, utilities | ~1 200 | ✅ Done |
 | 6 | Captcha services & integrations | ~990 | 🟨 Partial — providers, dispatcher, proxy bridge, OpenRouter client done; discovery manager waits on the discovery bridge |
 | 7 | Browser kernel & stealth | ~4 300 | 🟨 Partial — launch, profile hygiene, tab pruning done; CDP session and stealth open |
-| 8 | Interaction engines | ~1 900 | 🟨 Partial — typing, pointer, scroll, network params, cookies, session registry, extension seeding done |
+| 8 | Interaction engines | ~1 900 | 🟨 Partial — typing, pointer, scroll, network params, cookies, session registry, extension seeding and post-launch configuration done |
 | 9 | Discovery pipeline & squads | ~1 200 | 🟨 Partial — AI query helper, HTML fallback extraction, prompt templates, and result cache done |
 | 10 | Orchestration, ingestion, delivery CLI | ~14 600 (minus UI) | ⬜ Planned |
 | 11 | Packaging, hardening, parity sign-off | — | ⬜ Planned |
@@ -417,15 +417,17 @@ tests; session concurrency test; navigator driven against fixture page.
   fetch, DOM snapshot, selector validation.
 - `P9-E2-T3` (M) Journal/knowledge files contract (`discovery_squad/knowledge`).
 
-### P9-E3 · Extension configurator (`extension_configurator.py`, 685) — partial
+### P9-E3 · Extension configurator (`extension_configurator.py`, 685) — done
 - ✅ `P9-E3-T1` directory discovery and manifest validation (`uc-env::extensions`);
-  CRX unpacking and `_patch_rektcaptcha_defaults` remain.
+  CRX unpacking and `_patch_rektcaptcha_defaults` belong to the discovery
+  pipeline (`P9-E1`).
 - ✅ `P9-E3-T2` extension loading args and developer-mode enablement.
-- 🟨 `P9-E3-T3` `uc extensions` lists directories, derived IDs, and the load
-  argument; `install`/`patch` remain with CRX unpacking.
-- ⬜ Post-launch configuration: extension service-worker targets (active and
-  dormant), `Runtime.evaluate` `chrome.storage.local.set`, and the rektCaptcha
-  auto-open/auto-solve defaults with the Python retry window.
+- ✅ `P9-E3-T3` `uc extensions` lists directories, derived IDs, and the load
+  argument; `uc extension-config --port` runs the post-launch pass.
+- ✅ Post-launch configuration (`uc-browser::extension_config`): retrying
+  `Target.getTargets`, `Target.createTarget` for `popup.html`,
+  `Runtime.evaluate` `chrome.storage.local.set`, built-in ID exclusion, and the
+  rektCaptcha auto-open/auto-solve defaults with the Python retry window.
 
 **Exit gate P9:** fixture site discovery returns a validated `DiscoveryResult`;
 cache hit avoids a second model call; extension archive is patched and loadable.
