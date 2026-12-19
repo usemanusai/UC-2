@@ -15,6 +15,8 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
@@ -32,12 +34,38 @@ pub struct CdpSession {
 impl CdpSession {
     /// Connect to a target's `webSocketDebuggerUrl`.
     pub async fn connect(web_socket_url: &str) -> BrowserResult<Self> {
-        let (stream, _response) = connect_async(web_socket_url).await.map_err(|error| {
-            BrowserError::Cdp {
+        Self::connect_with_origin(web_socket_url, None).await
+    }
+
+    /// Connect with an explicit `Origin` header.
+    ///
+    /// Chrome's extension targets and the Python configurator send
+    /// `Origin: http://127.0.0.1:<port>`; page targets accept requests without
+    /// one, so it is optional.
+    pub async fn connect_with_origin(
+        web_socket_url: &str,
+        origin: Option<&str>,
+    ) -> BrowserResult<Self> {
+        let mut request = web_socket_url
+            .into_client_request()
+            .map_err(|error| BrowserError::Cdp {
                 method: "connect".to_string(),
                 message: error.to_string(),
-            }
-        })?;
+            })?;
+        if let Some(origin) = origin {
+            let header = HeaderValue::from_str(origin).map_err(|error| BrowserError::Cdp {
+                method: "connect".to_string(),
+                message: format!("invalid Origin header: {error}"),
+            })?;
+            request.headers_mut().insert("Origin", header);
+        }
+        let (stream, _response) =
+            connect_async(request)
+                .await
+                .map_err(|error| BrowserError::Cdp {
+                    method: "connect".to_string(),
+                    message: error.to_string(),
+                })?;
         Ok(CdpSession {
             stream,
             next_id: 0,
