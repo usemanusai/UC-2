@@ -5,6 +5,8 @@
 //! maps it to selectors, and any failure falls back to the HTML extractor. The
 //! cached variant reads and writes the seven-day SQLite cache around a run.
 
+use std::sync::{Arc, Mutex};
+
 use serde_json::{json, Value};
 use uc_core::discovery::{parse_result, DiscoveryResult};
 
@@ -53,7 +55,25 @@ pub async fn run_and_validate(
 
     if let Some(capture) = request.capture {
         PipelineRequest::safe_log(log, "[Bridge] Attempting Rust Agent-Browser Mode...");
-        let tree = capture_accessibility_tree(capture, request.runner, log);
+        // The capture spawns blocking subprocesses with 30-60 s timeouts; run it
+        // on a blocking worker so other tasks keep making progress and an
+        // enclosing Tokio timeout can still fire.
+        let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&captured);
+        let owned_capture = capture.clone();
+        let owned_runner = request.runner.clone();
+        let tree = tokio::task::spawn_blocking(move || {
+            let replay = move |message: &str| {
+                sink.lock().expect("capture log poisoned").push(message.to_string());
+            };
+            capture_accessibility_tree(&owned_capture, &owned_runner, &replay)
+        })
+        .await
+        .ok()
+        .flatten();
+        for message in captured.lock().expect("capture log poisoned").drain(..) {
+            log(&message);
+        }
         if let Some(tree) = tree {
             PipelineRequest::safe_log(
                 log,
@@ -293,11 +313,20 @@ mod tests {
         assert_eq!(result.email_field.as_deref(), Some("#email"));
         assert_eq!(result.auth_pattern, Some(1));
         assert_eq!(ai.requests().len(), 1);
+        let messages = messages.lock().expect("lock");
         assert!(messages
-            .lock()
-            .expect("lock")
             .iter()
             .any(|message| message.contains("Rust Agent-Browser Discovery validated")));
+        // Capture logs are produced on the blocking worker and replayed in order.
+        let cleanup = messages
+            .iter()
+            .position(|message| message.contains("Cleaning up background browser daemons"))
+            .expect("cleanup log");
+        let snapshot = messages
+            .iter()
+            .position(|message| message.contains("Taking accessibility tree snapshot"))
+            .expect("snapshot log");
+        assert!(cleanup < snapshot);
     }
 
     #[tokio::test]
