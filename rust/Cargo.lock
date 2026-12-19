@@ -2617,12 +2617,16 @@ dependencies = [
 name = "uc-integrations"
 version = "2.0.0"
 dependencies = [
+ "regex",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "tracing",
+ "uc-core",
  "uc-personas",
 ]
 

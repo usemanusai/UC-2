@@ -24,6 +24,14 @@ pub enum IntegrationError {
     /// The HTTP call itself failed.
     #[error("openrouter request failed: {0}")]
     Http(#[from] reqwest::Error),
+
+    /// Every AI provider attempt failed; carries the joined messages.
+    #[error("AI query failed. Errors: {0}")]
+    AiQuery(String),
+
+    /// The discovery cache could not be read or written.
+    #[error("discovery cache error: {0}")]
+    Cache(String),
 }
 
 /// Convenience alias for integration results.

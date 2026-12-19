@@ -14,7 +14,11 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true }
 reqwest = { workspace = true }
+regex = { workspace = true }
+rusqlite = { workspace = true }
+uc-core = { path = "../uc-core" }
 uc-personas = { path = "../uc-personas" }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util", "macros", "rt-multi-thread"] }
+tempfile = "3"
