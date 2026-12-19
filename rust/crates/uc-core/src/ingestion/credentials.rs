@@ -98,12 +98,7 @@ pub struct CredentialPair {
 impl CredentialPair {
     /// Render the password as asterisks, never revealing the secret.
     pub fn masked_password(&self) -> String {
-        let length = self.password.chars().count();
-        let mut masked = "*".repeat(length.min(8));
-        if length > 8 {
-            masked.push('…');
-        }
-        masked
+        mask_password(&self.password)
     }
 
     /// Render the pair for output without exposing the secret.
@@ -195,6 +190,17 @@ impl CredentialFileDetector {
             Ok(text) => Self::parse_text(&text),
             Err(_) => Vec::new(),
         }
+    }
+
+    /// Decode `bytes` with one encoding, without any fallback chain.
+    pub fn read_text_from_bytes(bytes: &[u8], encoding: &str) -> Option<String> {
+        decode(bytes, encoding)
+    }
+
+    /// Parse `path`, surfacing I/O failures to the caller.
+    pub fn try_parse(path: impl AsRef<Path>, encoding: &str) -> std::io::Result<Vec<CredentialPair>> {
+        let text = Self::read_text(path, encoding)?;
+        Ok(Self::parse_text(&text))
     }
 
     /// Parse already-decoded credential text.
@@ -349,6 +355,16 @@ impl CredentialFileDetector {
 
 /// Split like Python's `str.splitlines`, which also breaks on form feed, unit
 /// separators, NEL, and the Unicode line/paragraph separators.
+/// Render a secret as asterisks, never revealing it.
+pub fn mask_password(password: &str) -> String {
+    let length = password.chars().count();
+    let mut masked = "*".repeat(length.min(8));
+    if length > 8 {
+        masked.push('…');
+    }
+    masked
+}
+
 fn split_lines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let bytes = text.as_bytes();

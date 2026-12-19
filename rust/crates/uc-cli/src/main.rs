@@ -14,7 +14,10 @@ use tracing::info;
 
 use uc_core::config::{get_config, AppConfig};
 use uc_core::ingestion::cookies::{Cookie, CookieFileDetector};
-use uc_core::ingestion::credentials::{CredentialFileDetector, CredentialPair};
+use uc_core::ingestion::credentials::{mask_password, CredentialFileDetector, CredentialPair};
+use uc_core::ingestion::scanner::{
+    scan_sources_parallel, ScanCallbacks, ScanDelta, ScanHit, ScanOptions,
+};
 use uc_core::proxy::{validate_proxy, RotationMode, ProxyRotator};
 use uc_kernel::heuristics::{
     corpus_counts, error_patterns_for, selectors_for, ErrorKind, FieldKind, HeuristicDetector,
@@ -312,6 +315,27 @@ enum IngestAction {
         #[arg(long)]
         json: bool,
         /// Stop after this many cookies.
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Scan folders, files, and ZIP archives for credentials and cookies.
+    Scan {
+        /// Folders, credential files, or `.zip` archives; `[ZIP] ` and `[RAR] `
+        /// display prefixes are accepted.
+        sources: Vec<String>,
+        /// Concurrent source workers.
+        #[arg(long, default_value_t = 4)]
+        workers: usize,
+        /// Recurse at most this many directory levels.
+        #[arg(long)]
+        max_depth: Option<usize>,
+        /// Encoding to try first for credential files.
+        #[arg(long, default_value = "auto")]
+        encoding: String,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+        /// Stop after this many distinct credentials.
         #[arg(long)]
         limit: Option<usize>,
     },
@@ -1838,7 +1862,104 @@ fn ingest(action: IngestAction) -> Result<()> {
             limit,
         } => ingest_credentials(&path, &encoding, json, limit),
         IngestAction::Cookies { path, json, limit } => ingest_cookies(&path, json, limit),
+        IngestAction::Scan {
+            sources,
+            workers,
+            max_depth,
+            encoding,
+            json,
+            limit,
+        } => ingest_scan(&sources, workers, max_depth, &encoding, json, limit),
     }
+}
+
+#[derive(Default)]
+struct ScanTotals {
+    found: usize,
+    skipped: usize,
+    errors: usize,
+}
+
+fn ingest_scan(
+    sources: &[String],
+    workers: usize,
+    max_depth: Option<usize>,
+    encoding: &str,
+    json: bool,
+    limit: Option<usize>,
+) -> Result<()> {
+    if sources.is_empty() {
+        bail!("no sources given");
+    }
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let totals = std::sync::Mutex::new(ScanTotals::default());
+    let log = |message: &str| eprintln!("{message}");
+    let stat = |delta: ScanDelta| {
+        let mut totals = totals.lock().expect("scan totals");
+        totals.found += delta.found;
+        totals.skipped += delta.skipped;
+        totals.errors += delta.errors;
+        if let Some(path) = &delta.current_path {
+            eprintln!("          scanning {}", path.display());
+        }
+    };
+    let callbacks = ScanCallbacks {
+        log: &log,
+        stat: &stat,
+    };
+    let mut options = ScanOptions::new(&cancel, &callbacks);
+    options.workers = workers;
+    options.max_depth = max_depth;
+    options.encoding = encoding.to_string();
+    let mut hits: Vec<ScanHit> = scan_sources_parallel(sources, &options);
+    if let Some(limit) = limit {
+        hits.truncate(limit);
+    }
+    let totals = totals.into_inner().expect("scan totals");
+
+    if json {
+        let entries: Vec<serde_json::Value> = hits
+            .iter()
+            .map(|hit| {
+                serde_json::json!({
+                    "email": hit.email,
+                    "password_masked": mask_password(&hit.password),
+                    "cookie_path": hit.cookie_path.as_ref().map(|path| path.display().to_string()),
+                })
+            })
+            .collect();
+        let document = serde_json::json!({
+            "sources": sources.len(),
+            "count": hits.len(),
+            "found": totals.found,
+            "skipped": totals.skipped,
+            "errors": totals.errors,
+            "credentials": entries,
+        });
+        println!("{}", serde_json::to_string_pretty(&document)?);
+    } else {
+        println!(
+            "{} credential(s) from {} source(s); {} skipped, {} error(s)",
+            hits.len(),
+            sources.len(),
+            totals.skipped,
+            totals.errors
+        );
+        for hit in &hits {
+            let cookie = hit
+                .cookie_path
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| "-".to_string());
+            println!(
+                "{}\t{}\t{}",
+                hit.email,
+                mask_password(&hit.password),
+                cookie
+            );
+        }
+    }
+    Ok(())
 }
 
 fn ingest_cookies(path: &Path, json: bool, limit: Option<usize>) -> Result<()> {

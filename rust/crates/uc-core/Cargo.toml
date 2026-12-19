@@ -21,6 +21,7 @@ rand = { workspace = true }
 regex = { workspace = true }
 sha2 = { workspace = true }
 memmap2 = { workspace = true }
+zip = "6"
 sysinfo = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
