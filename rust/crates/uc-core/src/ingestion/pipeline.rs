@@ -511,6 +511,47 @@ pub fn account_already_checked(
     checked == Some(1)
 }
 
+/// Mark an account as checked, inserting the row when it is missing.
+///
+/// Mirrors `mark_account_checked`: the insert is `OR IGNORE` on
+/// `(email, password)`, then the row is flagged through its credential token,
+/// carrying the cookie path when one is supplied.
+pub fn mark_account_checked(
+    email: &str,
+    password: &str,
+    cookie_path: Option<&str>,
+    db_path: impl AsRef<Path>,
+    use_database: bool,
+) -> Result<(), IngestionError> {
+    if !use_database {
+        return Ok(());
+    }
+    let token = credential_token(email, password);
+    let connection = Connection::open(db_path.as_ref())
+        .map_err(|error| IngestionError::Database(error.to_string()))?;
+    connection
+        .execute(
+            "INSERT OR IGNORE INTO accounts (email, password, cookie_path, credential_token, checked) VALUES (?, ?, ?, ?, 0)",
+            params![email, password, cookie_path, token],
+        )
+        .map_err(|error| IngestionError::Database(error.to_string()))?;
+    match cookie_path {
+        Some(cookie_path) => connection
+            .execute(
+                "UPDATE accounts SET checked=1, cookie_path=?, credential_token=? WHERE credential_token=?",
+                params![cookie_path, token, token],
+            )
+            .map_err(|error| IngestionError::Database(error.to_string()))?,
+        None => connection
+            .execute(
+                "UPDATE accounts SET checked=1, credential_token=? WHERE credential_token=?",
+                params![token, token],
+            )
+            .map_err(|error| IngestionError::Database(error.to_string()))?,
+    };
+    Ok(())
+}
+
 /// Look up the cookie path stored for an account, if the file still exists.
 pub fn get_cookie_path_for_account(
     email: &str,
@@ -712,6 +753,33 @@ mod tests {
         )
         .expect("insert");
         assert!(get_cookie_path_for_account("a@test.dev", "secret1", &db).is_none());
+    }
+
+    #[test]
+    fn marking_checked_inserts_and_updates_through_the_token() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("accounts.db");
+        setup_database(&db).expect("schema");
+        mark_account_checked("a@test.dev", "secret1", None, &db, true).expect("mark");
+        assert!(account_already_checked("a@test.dev", "secret1", &db, true));
+
+        let cookie = dir.path().join("cookies.json");
+        std::fs::write(&cookie, "[]").expect("cookie");
+        mark_account_checked(
+            "b@test.dev",
+            "secret2",
+            Some(cookie.display().to_string().as_str()),
+            &db,
+            true,
+        )
+        .expect("mark with cookie");
+        assert!(account_already_checked("b@test.dev", "secret2", &db, true));
+        assert_eq!(
+            get_cookie_path_for_account("b@test.dev", "secret2", &db).as_deref(),
+            Some(cookie.display().to_string().as_str())
+        );
+        mark_account_checked("c@test.dev", "secret3", None, &db, false).expect("disabled");
+        assert!(!account_already_checked("c@test.dev", "secret3", &db, true));
     }
 
     #[test]

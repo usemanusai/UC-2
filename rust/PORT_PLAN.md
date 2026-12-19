@@ -478,8 +478,12 @@ cache hit avoids a second model call; extension archive is patched and loadable.
   `uc check --url … --accounts …`; it builds on `uc-browser::locators`
   (`uc locate <selector> --url …`) for frame traversal, render-time honeypot
   checks, the topological fallback, and session bring-up.
-- `P10-E3-T2` (L) `check_accounts_logic` + `run_account_checks`: thread pool,
-  pause/stop events, ordered result emission, per-thread isolation.
+- `P10-E3-T2` (L, **ported**) `check_accounts_logic` in
+  `uc-browser::orchestrator`: the EDF schedule with premium priority, the
+  pause/stop loop, the already-checked filter, result collection, and
+  `mark_account_checked` record keeping; `uc check` runs it with a browser per
+  account. The reference's scheduler is serial, so per-thread isolation is the
+  caller's browser-per-account policy rather than a worker pool.
 - `P10-E3-T3` (M, **partial**) `save_valid_account` and the Telegram reporters
   are ported in `uc-reporting::delivery` (`uc notify message|photo`): result
   and capture files, screenshot naming, message truncation, and photo upload.
