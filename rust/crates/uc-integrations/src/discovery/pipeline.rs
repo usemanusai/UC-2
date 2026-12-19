@@ -60,7 +60,11 @@ pub async fn run_and_validate(
         // enclosing Tokio timeout can still fire.
         let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&captured);
-        let owned_capture = capture.clone();
+        // The capture must navigate the URL this request is for: a manager (or
+        // any caller) may reuse capture settings across targets, and the prompt,
+        // cache key, and persisted result all use `target_url`.
+        let mut owned_capture = capture.clone();
+        owned_capture.target_url = target_url.to_string();
         let owned_runner = request.runner.clone();
         let tree = tokio::task::spawn_blocking(move || {
             let replay = move |message: &str| {
@@ -309,6 +313,39 @@ mod tests {
             .expect("lock")
             .iter()
             .any(|message| message.contains("interactive DOM elements")));
+    }
+
+
+    #[tokio::test]
+    async fn capture_navigates_the_requested_url_not_the_configured_one() {
+        let shim_dir = tempfile::tempdir().expect("shim dir");
+        npx_shim(shim_dir.path());
+        let args_file = shim_dir.path().join("args.txt");
+        let ai = MockHttpServer::start(vec![(200, agent_reply(&discovery_payload()))]).await;
+        let settings = ai_settings_for(&ai).await;
+        let mut capture = capture_for("https://stale.test/login");
+        capture.target_url = "https://stale.test/login".to_string();
+        let runner = agent_runner(shim_dir.path(), Some("@e1 textbox"))
+            .with_env("ARGS_FILE", args_file.display().to_string());
+
+        let log = |_message: &str| {};
+        let request = PipelineRequest {
+            target_url: "https://fresh.test/login",
+            ai: &settings,
+            capture: Some(&capture),
+            runner: &runner,
+        };
+        run_and_validate(&request, &log).await.expect("discovery");
+
+        let recorded = std::fs::read_to_string(&args_file).expect("args");
+        assert!(
+            recorded.contains("https://fresh.test/login"),
+            "capture did not navigate the requested URL: {recorded}"
+        );
+        assert!(
+            !recorded.contains("https://stale.test/login"),
+            "capture navigated the configured URL instead: {recorded}"
+        );
     }
 
     #[tokio::test]

@@ -142,6 +142,7 @@ pub fn npx_shim(dir: &std::path::Path) -> std::path::PathBuf {
         let path: PathBuf = dir.join("npx.cmd");
         let content = ["@echo off",
             "if not \"%SNAPSHOT_OUT%\"==\"\" echo %SNAPSHOT_OUT%",
+            "if not \"%ARGS_FILE%\"==\"\" echo %*>> \"%ARGS_FILE%\"",
             "exit /b 0"]
             .join("\r\n")
             + "\r\n";
@@ -153,6 +154,7 @@ pub fn npx_shim(dir: &std::path::Path) -> std::path::PathBuf {
             &path,
             "#!/bin/sh
 if [ -n \"$SNAPSHOT_OUT\" ]; then printf '%s' \"$SNAPSHOT_OUT\"; fi
+if [ -n \"$ARGS_FILE\" ]; then printf '%s\\n' \"$*\" >> \"$ARGS_FILE\"; fi
 exit 0
 ",
         )
