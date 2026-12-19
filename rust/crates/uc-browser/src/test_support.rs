@@ -25,6 +25,7 @@ pub struct ScriptedPage {
     logs: Vec<(String, String)>,
     scripts: Vec<String>,
     cdp_calls: Vec<(String, serde_json::Value)>,
+    cdp_replies: std::collections::VecDeque<Result<serde_json::Value, String>>,
 }
 
 impl ScriptedPage {
@@ -37,6 +38,7 @@ impl ScriptedPage {
             logs: Vec::new(),
             scripts: Vec::new(),
             cdp_calls: Vec::new(),
+            cdp_replies: std::collections::VecDeque::new(),
         }
     }
 
@@ -64,6 +66,12 @@ impl ScriptedPage {
     pub fn fail(&mut self, message: &str) {
         self.replies.push_back(Err(message.to_string()));
     }
+
+    /// Queue one DevTools reply.
+    pub fn push_cdp(&mut self, value: serde_json::Value) {
+        self.cdp_replies.push_back(Ok(value));
+    }
+
 
     /// Value returned once the queue is empty.
     pub fn fallback(&mut self, value: serde_json::Value) {
@@ -119,7 +127,10 @@ impl crate::page::AutomationPage for ScriptedPage {
             }
         }
         self.cdp_calls.push((method.to_string(), params));
-        Ok(serde_json::Value::Null)
+        match self.cdp_replies.pop_front() {
+            Some(reply) => reply,
+            None => Ok(serde_json::Value::Null),
+        }
     }
 
     async fn go(&mut self, url: &str) -> Result<(), String> {

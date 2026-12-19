@@ -23,6 +23,7 @@ pub mod extension_config;
 pub mod finder;
 pub mod interaction;
 pub mod keyboard_nav;
+pub mod locators;
 pub mod page;
 pub mod rules;
 pub mod network;
@@ -41,6 +42,10 @@ pub use network::{
     spoofed_network_parameters, CHROME_JA4_CIPHERS, HTTP2_WINDOW_UPDATE_DELTA,
 };
 pub use keyboard_nav::{tab_and_enter_dismiss, KeyboardNavOptions};
+pub use locators::{
+    ensure_session, find_in_frames, html_to_dom_node, safe_find, text_in_all_frames,
+    topological_fallback, verify_render_time, FramePath, Located, LocatorError, RenderVerdict,
+};
 pub use page::{AutomationPage, LogLevel};
 pub use rules::{
     execute_rule_actions, trigger_lifecycle_hook, NetAbort, NetMock, RuleAi, RuleContext,

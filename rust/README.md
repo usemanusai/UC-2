@@ -62,6 +62,7 @@ port. Release builds keep their defaults.
 | `uc host` | RAM, cores, volume serial, identity integrity, key backend |
 | `uc ingest credentials passwords.txt [--encoding utf-8] [--limit N] [--json]` | Parse a stealer-log credential file; logins and masked password lengths only |
 | `uc ingest cookies cookies.txt [--limit N] [--json]` | Parse a Netscape, JSON, or SQLite cookie jar; values redacted |
+| `uc locate "#email" --url … [--description email] [--timeout N] [--text needle] [--json]` | Resolve a selector across frames with render-time honeypot checks and optional all-frame text search |
 | `uc rules run rule.json --url … [--email …] [--password …] [--hook name] [--headed] [--json]` | Execute workflow rule actions or lifecycle hooks against a live page |
 | `uc notify message "…" [--token …] [--chat …]` / `photo shot.png [--caption …]` | Telegram text and photo delivery; token and chat fall back to settings or `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` |
 | `uc ingest import logs/ --db accounts.db [--dry-run] [--json]` | Scan, validate (5% rejection), and write accounts; archive records are encrypted and cookie paths back-filled |
