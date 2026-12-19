@@ -198,6 +198,7 @@ mod tests {
 
     #[tokio::test]
     async fn finds_fields_and_detects_errors_on_a_real_page() {
+        let _browser_guard = crate::test_support::chrome_test_lock();
         let Some(binary) = uc_env::find_chrome_binary() else {
             eprintln!("Chrome not installed; skipping finder smoke test.");
             return;

@@ -621,6 +621,7 @@ mod tests {
 
     #[tokio::test]
     async fn types_into_a_real_page() {
+        let _browser_guard = crate::test_support::chrome_test_lock();
         let Some(binary) = uc_env::find_chrome_binary() else {
             eprintln!("Chrome not installed; skipping typing smoke test.");
             return;
@@ -688,6 +689,7 @@ mod tests {
 
     #[tokio::test]
     async fn clicks_and_scrolls_on_a_real_page() {
+        let _browser_guard = crate::test_support::chrome_test_lock();
         let Some(binary) = uc_env::find_chrome_binary() else {
             eprintln!("Chrome not installed; skipping pointer smoke test.");
             return;

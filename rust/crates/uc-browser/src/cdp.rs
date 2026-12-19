@@ -387,6 +387,7 @@ mod tests {
 
     #[tokio::test]
     async fn drives_a_real_page_over_cdp() {
+        let _browser_guard = crate::test_support::chrome_test_lock();
         let Some(binary) = uc_env::find_chrome_binary() else {
             eprintln!("Chrome not installed; skipping CDP smoke test.");
             return;
