@@ -2554,6 +2554,7 @@ dependencies = [
  "uc-converters",
  "uc-core",
  "uc-env",
+ "uc-integrations",
  "uc-kernel",
  "uc-math",
  "uc-personas",
@@ -2610,6 +2611,19 @@ dependencies = [
  "tokio",
  "tracing",
  "zip",
+]
+
+[[package]]
+name = "uc-integrations"
+version = "2.0.0"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uc-personas",
 ]
 
 [[package]]

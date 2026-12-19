@@ -536,6 +536,7 @@ mod tests {
 
     #[tokio::test]
     async fn configures_against_a_live_browser_without_extensions() {
+        let _browser_guard = crate::test_support::chrome_test_lock();
         let Some(binary) = uc_env::find_chrome_binary() else {
             eprintln!("Chrome not installed; skipping extension config smoke test.");
             return;

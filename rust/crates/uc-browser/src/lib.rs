@@ -17,6 +17,8 @@
 
 pub mod cdp;
 pub mod error;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod extension_config;
 pub mod finder;
 pub mod interaction;

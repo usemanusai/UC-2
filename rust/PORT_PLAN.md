@@ -20,7 +20,7 @@ filed verbatim as issues.
 | 3 | Heuristic kernel (`uc-kernel`) | ~725 + data | ✅ Done |
 | 4 | Converters (`uc-converters`) | 1 321 | ✅ Done |
 | 5 | Reporting, registry, personas, utilities | ~1 200 | ✅ Done |
-| 6 | Captcha services & integrations | ~990 | 🟨 Partial — providers, dispatcher, proxy bridge done; OpenRouter/discovery manager open |
+| 6 | Captcha services & integrations | ~990 | 🟨 Partial — providers, dispatcher, proxy bridge, OpenRouter client done; discovery manager waits on the discovery bridge |
 | 7 | Browser kernel & stealth | ~4 300 | 🟨 Partial — launch, profile hygiene, tab pruning done; CDP session and stealth open |
 | 8 | Interaction engines | ~1 900 | 🟨 Partial — typing, pointer, scroll, network params, cookies, session registry, extension seeding and post-launch configuration done |
 | 9 | Discovery pipeline & squads | ~1 200 | ⬜ Planned |
@@ -196,12 +196,17 @@ provider types are named constructors over it.
   and an out-of-bounds sequence rejection. No wiremock dependency: the fixture is
   a scripted `tokio::net::TcpListener`.
 
-### P6-E4 · OpenRouter and discovery manager
+### P6-E4 · OpenRouter and discovery manager — partial
 
-- `P6-E4-T1` (L) `engine/integrations/openrouter_integration.py`: key parsing,
-  model fallback, retry/backoff, token accounting, JSON mode.
-- `P6-E4-T2` (M) `engine/integrations/discovery_manager.py`: orchestration of
-  discovery attempts across providers, cache integration, and result merging.
+- ✅ `P6-E4-T1` `uc-integrations::openrouter`: trimmed keys, round-robin
+  rotation on 429/401, 2 s/4 s/8 s backoff, JSON mode with fence stripping,
+  decode-error break, text mode, persona wrapper; offline tests drive rotation
+  and retries against a local mock server. The Python module has no token
+  accounting to port.
+- ⬜ `P6-E4-T2` `engine/integrations/discovery_manager.py`: its cache read and
+  result persistence are thin SQLite helpers, but the pipeline it wraps
+  (`discovery_bridge.run_and_validate_cached`) is P9-E1 and unported, so the
+  manager lands with that module.
 
 **Exit gate P6:** live-call contract tests behind an opt-in feature flag
 (`--features live-network`) that are skipped without credentials; offline tests

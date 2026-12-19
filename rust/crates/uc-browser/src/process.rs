@@ -471,6 +471,7 @@ mod tests {
 
     #[tokio::test]
     async fn launches_headless_chrome_and_prunes_tabs() {
+        let _browser_guard = crate::test_support::chrome_test_lock();
         let Some(binary) = uc_env::find_chrome_binary() else {
             eprintln!("Chrome not installed; skipping launch smoke test.");
             return;

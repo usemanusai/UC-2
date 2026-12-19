@@ -111,7 +111,18 @@ impl CdpSession {
         let url = target.web_socket_debugger_url.clone().ok_or_else(|| {
             BrowserError::DevTools(format!("target {} exposes no WebSocket URL", target.id))
         })?;
-        Self::connect(&url).await
+        let mut session = Self::connect(&url).await?;
+        if let Err(error) = session
+            .wait_for_ready_state("complete", Duration::from_secs(30))
+            .await
+        {
+            // A page that never reaches "complete" (long polling, a stuck
+            // subresource) must not fail the attach: the Python validator logs
+            // "Page load wait timed out" and keeps going, and every action has
+            // its own readiness or timeout.
+            tracing::warn!("[CDP] Page load wait timed out for {}: {error}", target.id);
+        }
+        Ok(session)
     }
 
     /// Override the per-command timeout.
@@ -383,6 +394,7 @@ mod tests {
 
     #[tokio::test]
     async fn drives_a_real_page_over_cdp() {
+        let _browser_guard = crate::test_support::chrome_test_lock();
         let Some(binary) = uc_env::find_chrome_binary() else {
             eprintln!("Chrome not installed; skipping CDP smoke test.");
             return;

@@ -34,6 +34,7 @@ use uc_env::{chrome_major_version, chrome_user_data_dir, DriverConfig};
 use uc_personas::StealthPersonaGenerator;
 use uc_reporting::{export_table_to_csv, global_stats, render_summary, CaptchaStatsManager};
 use uc_browser::{launch, CdpSession, LaunchOptions};
+use uc_integrations::openrouter::{mask_key, OpenRouterClient, OpenRouterIntegration};
 use uc_captcha::dispatcher::CaptchaDispatcher;
 use uc_captcha::proxy_bridge::{is_proxy_healthy_at, proxy_defaults, build_proxy_config};
 use uc_math::verification::{ActionVerifier, UiAction};
@@ -176,6 +177,11 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// AI integration calls through OpenRouter.
+    Ai {
+        #[command(subcommand)]
+        action: AiAction,
+    },
     /// Configure extension storage on a running Chrome (post-launch pass).
     ExtensionConfig {
         /// Chrome debugging port of the running instance.
@@ -317,6 +323,56 @@ enum SessionsAction {
         #[arg(long, default_value = "Profile 1")]
         profile_directory: String,
         /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AiAction {
+    /// Send a prompt and print the parsed JSON reply.
+    Json {
+        /// Prompt text.
+        prompt: String,
+        /// Model identifier; overrides the settings file.
+        #[arg(long)]
+        model: Option<String>,
+        /// Sampling temperature.
+        #[arg(long, default_value_t = 0.1)]
+        temperature: f64,
+        /// Attempts before giving up.
+        #[arg(long, default_value_t = 3)]
+        retries: usize,
+        /// Comma-separated API keys; falls back to `OPENROUTER_API_KEYS`, then `OPENROUTER_API_KEY`.
+        #[arg(long)]
+        keys: Option<String>,
+        /// Settings file to read keys and the preferred model from.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Send a prompt and print the raw text reply.
+    Text {
+        /// Prompt text.
+        prompt: String,
+        /// Model identifier; overrides the settings file.
+        #[arg(long)]
+        model: Option<String>,
+        /// Sampling temperature.
+        #[arg(long, default_value_t = 0.3)]
+        temperature: f64,
+        /// Attempts before giving up.
+        #[arg(long, default_value_t = 3)]
+        retries: usize,
+        /// Comma-separated API keys; falls back to `OPENROUTER_API_KEYS`, then `OPENROUTER_API_KEY`.
+        #[arg(long)]
+        keys: Option<String>,
+        /// Settings file to read keys and the preferred model from.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Print a generated stealth persona (no network call).
+    Persona {
+        /// Emit JSON instead of a summary.
         #[arg(long)]
         json: bool,
     },
@@ -522,6 +578,7 @@ fn main() -> Result<()> {
         Command::Network { action } => network(action),
         Command::Sessions { action } => sessions(action),
         Command::Extensions { root, json } => extensions(root, json),
+        Command::Ai { action } => ai(action),
         Command::ExtensionConfig {
             port,
             root,
@@ -544,9 +601,23 @@ fn print_config(path: Option<PathBuf>, json: bool) -> Result<()> {
         None => get_config().as_ref().clone(),
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&config)?);
+        let mut document = serde_json::to_value(&config)?;
+        if let Some(keys) = document
+            .get_mut("openrouter_keys")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for key in keys.iter_mut() {
+                if let Some(raw) = key.as_str() {
+                    *key = serde_json::Value::String(mask_key(raw));
+                }
+            }
+        }
+        println!("{}", serde_json::to_string_pretty(&document)?);
     } else {
-        println!("openrouter_keys      : {:?}", config.openrouter_keys);
+        println!(
+            "openrouter_keys      : {} key(s)",
+            config.openrouter_keys.len()
+        );
         println!("preferred_model      : {}", config.preferred_model);
         println!("claude_proxy_enabled : {}", config.claude_proxy_enabled);
         println!("claude_proxy_url     : {}", config.claude_proxy_url);
@@ -1024,6 +1095,135 @@ fn extensions(root: Option<PathBuf>, json: bool) -> Result<()> {
         println!("{id}  {name}");
     }
     Ok(())
+}
+
+fn split_keys(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Key precedence: explicit `--keys`, then `OPENROUTER_API_KEYS`, then
+/// `OPENROUTER_API_KEY`, then the settings file.
+fn resolve_ai_keys(
+    explicit: Option<&str>,
+    env_multi: Option<&str>,
+    env_single: Option<&str>,
+    config_keys: &[String],
+) -> Vec<String> {
+    for candidate in [explicit, env_multi, env_single] {
+        if let Some(raw) = candidate {
+            let keys = split_keys(raw);
+            if !keys.is_empty() {
+                return keys;
+            }
+        }
+    }
+    config_keys.to_vec()
+}
+
+fn resolve_ai_settings(
+    keys: Option<String>,
+    config_path: Option<PathBuf>,
+) -> Result<(Vec<String>, String)> {
+    let (config_keys, preferred_model) = match config_path {
+        Some(path) => {
+            let config = AppConfig::from_file(&path)
+                .with_context(|| format!("loading settings from {}", path.display()))?;
+            (config.openrouter_keys, config.preferred_model)
+        }
+        None => (Vec::new(), String::new()),
+    };
+    let env_multi = std::env::var("OPENROUTER_API_KEYS").ok();
+    let env_single = std::env::var("OPENROUTER_API_KEY").ok();
+    let resolved = resolve_ai_keys(
+        keys.as_deref(),
+        env_multi.as_deref(),
+        env_single.as_deref(),
+        &config_keys,
+    );
+    Ok((resolved, preferred_model))
+}
+
+fn ai_client(
+    keys: Option<String>,
+    config_path: Option<PathBuf>,
+    model: Option<String>,
+) -> Result<OpenRouterClient> {
+    let (resolved_keys, preferred_model) = resolve_ai_settings(keys, config_path)?;
+    let client = OpenRouterClient::new(resolved_keys);
+    let model = model.or_else(|| {
+        if preferred_model.is_empty() {
+            None
+        } else {
+            Some(preferred_model)
+        }
+    });
+    Ok(match model {
+        Some(model) => client.with_default_model(model),
+        None => client,
+    })
+}
+
+fn ai(action: AiAction) -> Result<()> {
+    match action {
+        AiAction::Json {
+            prompt,
+            model,
+            temperature,
+            retries,
+            keys,
+            config,
+        } => {
+            let client = ai_client(keys, config, model)?;
+            let runtime = runtime()?;
+            let value =
+                runtime.block_on(client.chat_json(&prompt, None, temperature, Some(retries)))?;
+            println!("{}", serde_json::to_string_pretty(&value)?);
+            Ok(())
+        }
+        AiAction::Text {
+            prompt,
+            model,
+            temperature,
+            retries,
+            keys,
+            config,
+        } => {
+            let client = ai_client(keys, config, model)?;
+            let runtime = runtime()?;
+            let text =
+                runtime.block_on(client.chat_text(&prompt, None, temperature, Some(retries)))?;
+            println!("{text}");
+            Ok(())
+        }
+        AiAction::Persona { json } => {
+            let integration = OpenRouterIntegration::new(Vec::new());
+            let persona = integration.generate_stealth_persona_sync();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&persona)?);
+            } else {
+                println!(
+                    "type                  : {}",
+                    persona["type"].as_str().unwrap_or_default()
+                );
+                println!(
+                    "name                  : {}",
+                    persona["name"].as_str().unwrap_or_default()
+                );
+                println!("wpm                   : {}", persona["wpm"]);
+                println!("hesitation            : {}", persona["hesitation"]);
+                println!("curve_offset          : {}", persona["curve_offset"]);
+                println!(
+                    "scroll_aggressiveness : {}",
+                    persona["scroll_aggressiveness"]
+                );
+            }
+            Ok(())
+        }
+    }
 }
 
 fn extension_config(port: u16, root: Option<PathBuf>, timeout: u64, json: bool) -> Result<()> {
@@ -1553,4 +1753,42 @@ pub fn snapshot_text_probe(text: &str, kind: ErrorKind) -> Option<String> {
     HeuristicFinder::new()
         .detect_error_in_text(kind, text)
         .map(|(pattern, _)| pattern.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ai_key_precedence_favours_explicit_then_environment_then_file() {
+        let file_keys = vec!["file-key-aaaaaaaa".to_string()];
+        assert_eq!(
+            resolve_ai_keys(
+                Some("flag-key-111111"),
+                Some("env-multi-222222"),
+                Some("env-single-333333"),
+                &file_keys
+            ),
+            vec!["flag-key-111111".to_string()]
+        );
+        assert_eq!(
+            resolve_ai_keys(None, Some("env-multi-222222"), Some("env-single-333333"), &file_keys),
+            vec!["env-multi-222222".to_string()]
+        );
+        assert_eq!(
+            resolve_ai_keys(None, None, Some("env-single-333333"), &file_keys),
+            vec!["env-single-333333".to_string()]
+        );
+        assert_eq!(resolve_ai_keys(None, None, None, &file_keys), file_keys);
+    }
+
+    #[test]
+    fn blank_ai_sources_fall_through_to_the_next_one() {
+        let file_keys = vec!["file-key-bbbbbbbb".to_string()];
+        assert_eq!(
+            resolve_ai_keys(Some("   "), Some(","), Some("env-single-444444"), &file_keys),
+            vec!["env-single-444444".to_string()]
+        );
+        assert_eq!(resolve_ai_keys(Some(""), None, None, &file_keys), file_keys);
+    }
 }
