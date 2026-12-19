@@ -75,7 +75,7 @@ pub use extension_config::{
     DEFAULT_CONFIGURE_TIMEOUT, KNOWN_DEFAULT_IDS,
 };
 pub use launch::{build_arguments, LaunchOptions};
-pub use process::{launch, Browser, TargetInfo};
+pub use process::{launch, launch_with_retries, Browser, RetryPolicy, TargetInfo};
 pub use reinstaller::{
     is_automation_command_line, purge, rotate_hwid_with, should_rotate, uuid_v4,
     wipe_fingerprint_state, BrowserReinstaller, HwidOptions, HwidOutcome, PortableReport,

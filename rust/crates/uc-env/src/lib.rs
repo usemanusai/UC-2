@@ -33,9 +33,9 @@ pub use crx::{
     REKTCAPTCHA_FORCE_ON_CODE, REKTCAPTCHA_FORCE_ON_END, REKTCAPTCHA_FORCE_ON_START, UNPACK_ROOT,
 };
 pub use driver_updater::{
-    chrome_for_testing_platform, driver_cache_candidates, driver_executable_name,
-    purge_driver_caches, select_download, ChromeDriverUpdater, DriverDownload,
-    KNOWN_GOOD_VERSIONS_URL,
+    cache_chromedriver, cached_chromedriver, chrome_for_testing_platform, driver_cache_candidates,
+    driver_executable_name, prewarm_chromedriver, purge_driver_caches, select_download,
+    ChromeDriverUpdater, DriverDownload, KNOWN_GOOD_VERSIONS_URL, PREWARM_TIMEOUT,
 };
 pub use error::{EnvError, EnvResult};
 pub use extensions::{

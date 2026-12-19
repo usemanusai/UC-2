@@ -4,7 +4,7 @@ Status of the Python → Rust port, measured file by file against the repository
 at `d94efa4`. “Parity” means the Rust module implements the same inputs,
 outputs, defaults, limits, and error strings, with tests asserting the contract.
 
-Ported surface: **15,120 of 35,455 Python lines (42.6%)**, or **72.4%** of the
+Ported surface: **15,590 of 35,455 Python lines (44.0%)**, or **74.7%** of the
 20,875 lines outside the 14,580-line Tkinter monolith, which is out of scope per
 the no-dashboard directive.
 
@@ -57,7 +57,7 @@ the no-dashboard directive.
 | `ai_captcha/captcha_dispatcher.py` | `uc-captcha::dispatcher` | Eight type constants, provider selection with Python's unknown-service warning, `api_keys[0]` precedence, request/success/failure telemetry with elapsed time, `None` on failure |
 | `ai_captcha/claude_proxy_bridge.py` | `uc-captcha::proxy_bridge` | Env defaults, chat/health endpoints, health probe, solver config document with `extra` overrides, proxy selection tree, SMT verification of model action sequences, markdown-fence extraction |
 
-| `engine/kernel/browser_factory.py` (launch + hygiene slice) | `uc-browser` | Flag assembly, profile isolation guard, singleton-lock/Preferences/session hygiene, random debug port, DevTools readiness, `/json` target listing and pruning, profile-scoped process kill. Selenium fallbacks, driver attach, and extension injection remain |
+| `engine/kernel/browser_factory.py` (launch + hygiene slice) | `uc-browser` | Flag assembly, profile isolation guard, singleton-lock/Preferences/session hygiene, random debug port, DevTools readiness, `/json` target listing and pruning, profile-scoped process kill, the retry ladder with its between-attempt hygiene pass, and 8.3 short-path matching for the kill. The Selenium/undetected-chromedriver fallbacks and the camoufox/patchright/stealth engine branches remain |
 | `engine/kernel/browser_factory.py` (CDP session) | `uc-browser::cdp` | WebSocket handshake, single-flight request/response with event buffering, `Runtime.evaluate` with by-value and promise support, `Page.navigate` + readyState wait, `DOM.getDocument`/`querySelector`, `Input.insertText` typing, `Input.dispatchMouseEvent` clicks; replaces Selenium's page attach |
 | `engine/kernel/browser_factory.py` (heuristic wiring) | `uc-browser::finder` | Corpus-driven field resolution through one `Runtime.evaluate` snapshot, `Probe` adaptation preserving kernel order/validation, page-text error matching with truncation, and container diagnostics |
 | `human_jitter.py` (typed input) | `uc-browser::interaction` | Cubic Bézier sampling with the Python easing default, QWERTY adjacency typo injection (4% per word, 150–300 ms pause, backspace, correction), WPM variance 50–250%, fBm delay noise (H=0.60, σ=0.8), 15% cognitive pauses, shifted-symbol weighting; CDP `Input.insertText`/`dispatchKeyEvent` replace `send_keys`. Randomized-control-point cursor paths, sine ease-in-out, 1–5 ms event pauses, 5% misclick-and-correct branch with viewport clamping, and fBm-modulated scrolling are ported; HID injection remains |
@@ -67,10 +67,10 @@ the no-dashboard directive.
 | `session_isolation.py` (registry core) | `uc-browser::session` | WAL registry schema, hardware-identity gate, profile reclamation with process kill, random 15000–25000 port allocation with bind check and 9222 fallback, encrypted directory/vector-clock columns, lookup, cleanup, purge-all, and stale purge. Extension seeding and `get_isolated_session` delegate to `uc-env::extensions`. |
 | `_unpack_crx_to_dir`, `_patch_rektcaptcha_defaults`, `_discover_all_extension_dirs`, `load_chrome_extensions` (`validator_pro_v2.py`) | `uc-env::crx` | Three-tier CRX3/ZIP unpack (`Cr24` v3 header, every `PK\x03\x04` offset, plain ZIP at 0) into `_ext_unpacked/<stem>_<md5[:8]>` with the modified-time+size hash and reuse path, rektCaptcha `!1`→`!0` default flip, `update_url` stripping and `_metadata` removal, the 23 skipped directories plus 4 skipped prefixes in the project-wide scan, async Auto-Force-On `chrome.storage.local` injection stripped and re-prepended idempotently, global rektCaptcha toggle, installed-extension recovery from Chrome profiles (`<ID>_from_profile`), and the merged comma-joined `--load-extension` value. `uc extensions --prepare` runs the whole pipeline |
 | `browser_reinstaller.py` | `uc-browser::reinstaller`, `uc-env::driver_updater` | Command-line-identified automation-Chrome kill (personal windows survive), driver-cache purge over the four `undetected_chromedriver` locations with recreation, Chrome `User Data` deletion, the 14 fingerprint directories plus 11 state files wiped recursively, and `MachineGuid`/`DigitalProductId` rotation guarded by the encrypted `global_hwid` vector clock with the two-sided divergence gate and the 10-attempt fallback. Registry access goes through a `RegistryWriter` trait so the flow is testable without elevation; `uc browser purge` / `rotate-hwid` / `reinstall-portable` expose it |
-| `engine/kernel/browser_factory.py` (remaining) | — | Retry ladder, extension set, short-path matching, `prewarm`; module is scored only when complete |
+| `create_chrome` retry ladder, `prewarm_chromedriver`, 8.3 matching (`engine/kernel/browser_factory.py`) | `uc-browser::process::launch_with_retries`, `uc-env::driver_updater` | Five attempts with a 3 s backoff, a zombie kill plus profile unlock between them, optional pre-run automation kill, post-success tab prune, and the terminal CRITICAL log; `prewarm_chromedriver` caches one resolution behind a 30 s deadline with the cache/PATH fallback; `kill_chrome_processes_for_profile` now also matches the short 8.3 form of a long profile path |
 
-Tests: 352 total (98 browser, 53 core, 8 kernel, 24 math, 13 converters,
-21 reporting, 7 personas, 55 env, 18 captcha, 3 CLI, 52 integrations).
+Tests: 355 total (100 browser, 53 core, 8 kernel, 24 math, 13 converters,
+21 reporting, 7 personas, 56 env, 18 captcha, 3 CLI, 52 integrations).
 `cargo test` is green.
 
 ## Not yet ported
@@ -80,7 +80,7 @@ the remaining work is explicit.
 
 | Python module | Blocking dependency for a faithful Rust port |
 |---|---|
-| `engine/kernel/browser_factory.py` (remainder) | Selenium/undetected-chromedriver fallbacks, retry ladder, driver attach, extension set injection, 8.3 short-path matching |
+| `engine/kernel/browser_factory.py` (remainder) | Selenium/undetected-chromedriver fallbacks and driver attach, the `version_main` self-healing arguments, and the camoufox/patchright/stealth engine branches |
 | `engine/kernel/stealth_adapter.py` | Selenium-driverless, Camoufox, and Patchright driver wrappers |
 | `engine/kernel/cloudflare_solver.py` | CDP frame clicking and Turnstile/interstitial interaction |
 | `check_accounts_logic` (`validator_pro_v2.py`) | `uc-browser::orchestrator` | Earliest-deadline-first schedule with premium/VIP logins at priority 0 and a one-second deadline, standard accounts at `5 + 5·index`, the pause loop that polls every second and stops on a stop request, the already-checked filter, the two-second idle delay between accounts, and ordered result collection; `uc check` drives it with one browser per account |
@@ -94,8 +94,7 @@ the remaining work is explicit.
 | `engine/kernel/network_stealth.py` | Header ordering, TLS/HTTP2 fingerprint shaping |
 | `engine/kernel/hid_spoof.py` | Registry-level hardware ID rotation |
 | `engine/kernel/selector_discoverer.py`, `keyboard_navigator.py` | CDP selector discovery; tab/arrow-key navigation |
-| `browser_reinstaller.py`, `_patch_rektcaptcha_defaults` (`validator_pro_v2.py`, `discovery_bridge.py`) | CRX unpacking and patching of the rektCaptcha defaults inside discovered archives |
-| `validator_pro_v2.py` orchestration | `check_account`, ingestion pipeline, Telegram reporting, DB bootstrap |
+| `engine/kernel/selector_discoverer.py` | AI-driven selector discovery loop beyond the ported corpus + discovery pipeline |
 | Tkinter dashboard (`validator_pro_v2.py` widgets) | Out of scope per the “no dashboard/UI” directive |
 
 ## Deliberate deviations

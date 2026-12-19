@@ -229,6 +229,108 @@ impl Drop for Browser {
     }
 }
 
+/// Retry ladder for a self-healing launch.
+///
+/// Port of `create_chrome`'s attempt loop. The reference's version arguments and
+/// driver-cache purges exist to fix chromedriver/Chrome mismatches; the CDP
+/// kernel launches the browser directly, so the ladder keeps what still applies:
+/// a bounded number of attempts, a hygiene pass on the profile between them
+/// (zombie kill plus lock removal), and the pause Chrome needs to release its
+/// singleton lock.
+#[derive(Debug, Clone)]
+pub struct RetryPolicy {
+    /// Attempts before the launch is reported as failed.
+    pub max_retries: usize,
+    /// Pause between attempts.
+    pub backoff: Duration,
+    /// Terminate every automation Chrome and ChromeDriver before the first
+    /// attempt. Off by default: concurrent per-account runs must not kill each
+    /// other.
+    pub kill_existing: bool,
+    /// Prune the launch down to the start URL's tab after a successful attempt.
+    pub prune_tabs: bool,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        RetryPolicy {
+            max_retries: 5,
+            backoff: Duration::from_secs(3),
+            kill_existing: false,
+            prune_tabs: true,
+        }
+    }
+}
+
+/// Launch Chrome with the reference's retry ladder.
+///
+/// Each failed attempt is followed by a profile hygiene pass so the next one
+/// starts from an unlocked directory, and the last error is returned once every
+/// attempt is spent.
+pub async fn launch_with_retries(
+    options: &LaunchOptions,
+    policy: &RetryPolicy,
+) -> BrowserResult<Browser> {
+    let attempts = policy.max_retries.max(1);
+    if policy.kill_existing {
+        tracing::info!(
+            "[BrowserFactory] kill_existing is set — terminating all automation Chrome processes."
+        );
+        let killed = crate::reinstaller::kill_automation_processes();
+        tracing::info!("[BrowserFactory] Terminated {killed} automation process(es).");
+    }
+
+    let mut last_error = None;
+    for attempt in 1..=attempts {
+        tracing::info!("[BrowserFactory] Init attempt {attempt}/{attempts}...");
+        match launch(options).await {
+            Ok(browser) => {
+                tracing::info!("[BrowserFactory] Browser launched successfully on attempt {attempt}.");
+                if policy.prune_tabs {
+                    let start_url = options.start_url.clone();
+                    match browser.prune_tabs(None, start_url.as_deref()).await {
+                        Ok(kept) => tracing::debug!(
+                            "[BrowserFactory] Final safety prune kept {}",
+                            kept.as_deref().unwrap_or("<none>")
+                        ),
+                        Err(error) => {
+                            tracing::warn!("[BrowserFactory] Final safety prune failed: {error}")
+                        }
+                    }
+                }
+                return Ok(browser);
+            }
+            Err(error) => {
+                tracing::error!("[BrowserFactory] Attempt {attempt} failed: {error}");
+                last_error = Some(error);
+            }
+        }
+
+        if attempt < attempts {
+            tracing::info!(
+                "[BrowserFactory] Cleaning up zombie processes for profile before next attempt..."
+            );
+            let killed = kill_chrome_processes_for_profile(&options.user_data_dir);
+            if killed > 0 {
+                tracing::info!("[BrowserFactory] Killed {killed} process(es) bound to the profile.");
+            }
+            if let Err(error) =
+                prepare_profile(&options.user_data_dir, &options.profile_directory)
+            {
+                tracing::warn!("[BrowserFactory] Profile unlock between attempts failed: {error}");
+            }
+            tokio::time::sleep(policy.backoff).await;
+        }
+    }
+
+    tracing::error!(
+        "[BrowserFactory] CRITICAL: Failed to launch browser after {attempts} attempts."
+    );
+    Err(last_error.unwrap_or_else(|| {
+        BrowserError::Launch("browser launch failed with no recorded error".to_string())
+    }))
+}
+
 /// Launch Chrome and wait for the DevTools endpoint.
 ///
 /// Runs the profile guard and hygiene pass first, so a crashed previous session
@@ -347,7 +449,8 @@ fn normalize_start_url(start_url: &str) -> String {
 /// `Get-CimInstance`/`pgrep`, which are present on current Windows and POSIX
 /// hosts respectively.
 pub fn kill_chrome_processes_for_profile(user_data_dir: impl AsRef<Path>) -> usize {
-    let directory = user_data_dir.as_ref().display().to_string();
+    let path = user_data_dir.as_ref();
+    let directory = path.display().to_string();
     if directory.is_empty() {
         return 0;
     }
@@ -355,8 +458,17 @@ pub fn kill_chrome_processes_for_profile(user_data_dir: impl AsRef<Path>) -> usi
     #[cfg(windows)]
     {
         let escaped = powershell_like_literal(&directory);
+        let mut condition = format!("$_.CommandLine -like '*{escaped}*'");
+        // Chrome may launch with the 8.3 form of a long profile path, which a
+        // literal `-like` against the long form never matches.
+        if let Some(short) = uc_core::cleanup::short_path_name(path) {
+            if short != directory {
+                let escaped_short = powershell_like_literal(&short);
+                condition.push_str(&format!(" -or $_.CommandLine -like '*{escaped_short}*'"));
+            }
+        }
         let script = format!(
-            "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | Where-Object {{ $_.CommandLine -like '*{escaped}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force; Write-Output $_.ProcessId }}"
+            "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | Where-Object {{ {condition} }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force; Write-Output $_.ProcessId }}"
         );
         match command_output("powershell", &["-NoProfile", "-Command", &script], Duration::from_secs(20)) {
             Some(output) => output.lines().filter(|line| !line.trim().is_empty()).count(),
@@ -510,5 +622,49 @@ mod tests {
 
         assert!(browser.kill());
         assert!(browser.wait_for_exit(Duration::from_secs(10)));
+    }
+    fn failing_options(dir: &Path) -> LaunchOptions {
+        LaunchOptions::new(
+            dir.join("missing-chrome-binary"),
+            dir.join("profile"),
+        )
+        .with_timeout(Duration::from_millis(250))
+    }
+
+    #[tokio::test]
+    async fn retry_ladder_exhausts_attempts_and_reports_the_last_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let options = failing_options(dir.path());
+        let policy = RetryPolicy {
+            max_retries: 2,
+            backoff: Duration::from_millis(1),
+            kill_existing: false,
+            prune_tabs: false,
+        };
+        let error = match launch_with_retries(&options, &policy).await {
+            Ok(mut browser) => {
+                browser.kill();
+                panic!("a missing binary must fail every attempt");
+            }
+            Err(error) => error,
+        };
+        assert!(
+            matches!(error, BrowserError::Launch(_)),
+            "unexpected error variant: {error}"
+        );
+        assert!(
+            error.to_string().contains("missing-chrome-binary"),
+            "error should name the binary: {error}"
+        );
+        assert!(!options.user_data_dir.exists() || options.user_data_dir.is_dir());
+    }
+
+    #[tokio::test]
+    async fn retry_policy_defaults_match_the_reference() {
+        let policy = RetryPolicy::default();
+        assert_eq!(policy.max_retries, 5);
+        assert_eq!(policy.backoff, Duration::from_secs(3));
+        assert!(!policy.kill_existing);
+        assert!(policy.prune_tabs);
     }
 }

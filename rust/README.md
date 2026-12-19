@@ -76,6 +76,7 @@ port. Release builds keep their defaults.
 | `uc captcha solve --task-type … [--params p.json]` | Create and poll a provider task; telemetry lands in `uc stats` |
 | `uc captcha health [--url …] [--json]` | Claude proxy health probe and resulting solver config |
 | `uc driver update [--chrome PATH] [--force]` | Download and pin the chromedriver matching the installed Chrome |
+| `uc driver prewarm [--json]` | Resolve and cache the chromedriver path once behind a 30 s deadline |
 | `uc update check [--apply] [--json]` | GitHub release check, optional download and unpack over the install root |
 | `uc browser probe [--headed] [--url …] [--extensions] [--json]` | Launch Chrome, report DevTools state, prune to one tab, and exit; `--extensions` unpacks CRXs and passes `--load-extension` |
 | `uc browser eval "<js>" [--url …] [--await]` | Launch Chrome, attach over CDP, and print the evaluated result |
