@@ -377,9 +377,16 @@ mod tests {
 
     #[test]
     fn extracts_driver_from_nested_directory() {
+        let directory = if cfg!(windows) {
+            "chromedriver-win64"
+        } else {
+            "chromedriver-linux64"
+        };
+        let executable = format!("{directory}/{}", driver_executable_name());
+        let license = format!("{directory}/LICENSE.chromedriver");
         let archive = zip_with(&[
-            ("chromedriver-win64/LICENSE.chromedriver", b"license"),
-            ("chromedriver-win64/chromedriver.exe", b"driver-bytes"),
+            (license.as_str(), b"license".as_slice()),
+            (executable.as_str(), b"driver-bytes"),
         ]);
         let binary = extract_driver_binary(&archive).expect("extract");
         assert_eq!(binary, b"driver-bytes");

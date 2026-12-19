@@ -451,7 +451,19 @@ pub fn safe_relative_path(name: &str) -> Option<PathBuf> {
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
-            Component::Normal(part) => normalized.push(part),
+            Component::Normal(part) => {
+                let text = part.to_string_lossy();
+                // Windows-style absolute paths and separators are rejected even
+                // when the archive is unpacked on a Unix host, where `Path`
+                // would otherwise treat "C:" and backslashes as plain names.
+                let drive_like = text.len() == 2
+                    && text.ends_with(':')
+                    && text.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+                if drive_like || text.contains('\\') {
+                    return None;
+                }
+                normalized.push(part);
+            }
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
         }
