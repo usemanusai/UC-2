@@ -4,7 +4,7 @@ Status of the Python → Rust port, measured file by file against the repository
 at `d94efa4`. “Parity” means the Rust module implements the same inputs,
 outputs, defaults, limits, and error strings, with tests asserting the contract.
 
-Ported surface: **9,969 of 35,455 Python lines (28.1%)**, or **47.7%** of the
+Ported surface: **10,144 of 35,455 Python lines (28.6%)**, or **48.6%** of the
 20,875 lines outside the 14,580-line Tkinter monolith, which is out of scope per
 the no-dashboard directive.
 
@@ -39,6 +39,7 @@ the no-dashboard directive.
 | `engine/registry/captcha_stats.py` | `uc-reporting::captcha_stats` | Process-wide singleton (`OnceLock`) over `Mutex<CaptchaStats>`, JSON document with `indent=4`, `.tmp` + atomic replace, lenient load (missing keys defaulted), `record_request`/`success`/`failure`/`attempt`, deep-copy `get_stats`, `reset` |
 | `engine/registry/gui_captcha_stats.py` | `uc-reporting::render_summary` | Dashboard data path reimplemented as text for `uc stats`; widgets intentionally omitted per the no-UI directive |
 | `engine/personas/persona_generator.py` | `uc-personas::generator` | Full corpora (47 first names, 40 last names, 15 professions, 4 devices, 4 temperaments), circadian bands, beta/lognormal/gauss/uniform sampling, all clamps, tuple ranges, backstory synthesis, exact output keys (`type` first) |
+| `engine/integrations/discovery_manager.py` | `uc-integrations::discovery::manager` | Orchestrator over the cached pipeline: provider settings, capture settings, optional cache, non-raising `run` that logs and returns `None` on failure, and the `discovery_results` table with newest-first reads |
 | `engine/integrations/openrouter_integration.py` | `uc-integrations::openrouter` | Single chat-completions client with trimmed key list, round-robin rotation on 429/401, 2 s/4 s/8 s exponential backoff, `response_format: json_object`, `HTTP-Referer`/`X-Title` headers, fence stripping, JSON-decode break (no retry), text mode without JSON enforcement, and the persona wrapper with its fallback document. Seeded with the Python defaults; the em-dash site title is a hyphen because HTTP headers are ASCII |
 | `locator.py` | `uc-env::paths` | Installation root (`UC_ROOT` → exe dir), absolute-path joining, Chrome `User Data` precedence, Chrome executable fallback |
 | `engine/utils/driver_config.py` | `uc-env::chrome` | Chrome discovery via standard paths and the `BLBeacon` registry key, PowerShell/`--version` probes, major-version parsing, driver cache lookup, `DriverConfig` |
@@ -59,8 +60,8 @@ the no-dashboard directive.
 | `session_isolation.py` (registry core) | `uc-browser::session` | WAL registry schema, hardware-identity gate, profile reclamation with process kill, random 15000–25000 port allocation with bind check and 9222 fallback, encrypted directory/vector-clock columns, lookup, cleanup, purge-all, and stale purge. Extension seeding and `get_isolated_session` delegate to `uc-env::extensions`. |
 | `engine/kernel/browser_factory.py` (remaining) | — | Retry ladder, extension set, short-path matching, `prewarm`; module is scored only when complete |
 
-Tests: 232 total (46 browser, 13 core, 8 kernel, 24 math, 11 converters,
-14 reporting, 7 personas, 40 env, 18 captcha, 4 CLI, 47 integrations).
+Tests: 237 total (46 browser, 13 core, 8 kernel, 24 math, 11 converters,
+14 reporting, 7 personas, 40 env, 18 captcha, 4 CLI, 52 integrations).
 `cargo test` is green.
 
 ## Not yet ported
@@ -78,7 +79,6 @@ the remaining work is explicit.
 | `engine/kernel/hid_spoof.py` | Registry-level hardware ID rotation |
 | `engine/kernel/selector_discoverer.py`, `keyboard_navigator.py` | CDP selector discovery; tab/arrow-key navigation |
 | `browser_reinstaller.py`, `_patch_rektcaptcha_defaults` (`validator_pro_v2.py`, `discovery_bridge.py`) | CRX unpacking and patching of the rektCaptcha defaults inside discovered archives |
-| `engine/integrations/discovery_manager.py` | Discovery orchestration and result persistence; depends on the unported discovery bridge pipeline (P9-E1) |
 | `validator_pro_v2.py` orchestration | `check_account`, ingestion pipeline, Telegram reporting, DB bootstrap |
 | Tkinter dashboard (`validator_pro_v2.py` widgets) | Out of scope per the “no dashboard/UI” directive |
 

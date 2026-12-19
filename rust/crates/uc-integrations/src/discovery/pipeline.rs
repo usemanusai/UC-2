@@ -60,7 +60,11 @@ pub async fn run_and_validate(
         // enclosing Tokio timeout can still fire.
         let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&captured);
-        let owned_capture = capture.clone();
+        // The capture must navigate the URL this request is for: a manager (or
+        // any caller) may reuse capture settings across targets, and the prompt,
+        // cache key, and persisted result all use `target_url`.
+        let mut owned_capture = capture.clone();
+        owned_capture.target_url = target_url.to_string();
         let owned_runner = request.runner.clone();
         let tree = tokio::task::spawn_blocking(move || {
             let replay = move |message: &str| {
@@ -213,61 +217,7 @@ pub async fn run_and_validate_cached(
 mod tests {
     use super::*;
     use crate::discovery::ask::BRIDGE_OPENROUTER_URL;
-    use crate::test_support::MockHttpServer;
-    use std::path::{Path, PathBuf};
-
-    fn discovery_payload() -> String {
-        json!({
-            "email_field": "#email",
-            "password_field": "#password",
-            "submit_button": "#submit",
-            "auth_pattern": 1,
-            "login_url": "https://login.test/",
-        })
-        .to_string()
-    }
-
-    fn agent_reply(content: &str) -> String {
-        json!({"choices": [{"message": {"role": "assistant", "content": content}}]}).to_string()
-    }
-
-    fn shim(dir: &Path) -> PathBuf {
-        if cfg!(windows) {
-            let path = dir.join("npx.cmd");
-            std::fs::write(
-                &path,
-                "@echo off\r\nif not \"%SNAPSHOT_OUT%\"==\"\" echo %SNAPSHOT_OUT%\r\nexit /b 0\r\n",
-            )
-            .expect("shim");
-            path
-        } else {
-            let path = dir.join("npx");
-            std::fs::write(
-                &path,
-                "#!/bin/sh\nif [ -n \"$SNAPSHOT_OUT\" ]; then printf '%s' \"$SNAPSHOT_OUT\"; fi\nexit 0\n",
-            )
-            .expect("shim");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mut permissions = std::fs::metadata(&path).expect("meta").permissions();
-                permissions.set_mode(0o755);
-                std::fs::set_permissions(&path, permissions).expect("chmod");
-            }
-            path
-        }
-    }
-
-    fn runner(dir: &Path, snapshot: Option<&str>) -> AgentBrowserRunner {
-        let separator = if cfg!(windows) { ";" } else { ":" };
-        let existing = std::env::var("PATH").unwrap_or_default();
-        let mut runner = AgentBrowserRunner::native()
-            .with_env("PATH", format!("{}{separator}{existing}", dir.display()));
-        if let Some(snapshot) = snapshot {
-            runner = runner.with_env("SNAPSHOT_OUT", snapshot);
-        }
-        runner
-    }
+    use crate::test_support::{agent_reply, agent_runner, discovery_payload, npx_shim, MockHttpServer};
 
     fn capture_for(target: &str) -> CaptureOptions {
         CaptureOptions {
@@ -295,11 +245,11 @@ mod tests {
     #[tokio::test]
     async fn accessibility_path_returns_validated_selectors() {
         let shim_dir = tempfile::tempdir().expect("shim dir");
-        shim(shim_dir.path());
+        npx_shim(shim_dir.path());
         let ai = MockHttpServer::start(vec![(200, agent_reply(&discovery_payload()))]).await;
         let settings = ai_settings_for(&ai).await;
         let capture = capture_for("https://login.test/");
-        let runner = runner(shim_dir.path(), Some("@e1 textbox \"Email\""));
+        let runner = agent_runner(shim_dir.path(), Some("@e1 textbox \"Email\""));
 
         let messages = std::sync::Mutex::new(Vec::new());
         let log = |message: &str| messages.lock().expect("lock").push(message.to_string());
@@ -332,7 +282,7 @@ mod tests {
     #[tokio::test]
     async fn html_fallback_runs_when_the_tree_is_missing() {
         let shim_dir = tempfile::tempdir().expect("shim dir");
-        shim(shim_dir.path());
+        npx_shim(shim_dir.path());
         let page = MockHttpServer::start(vec![(
             200,
             "<form><input id=\"email\" name=\"email\" type=\"email\"><input id=\"password\" type=\"password\"><button id=\"submit\">Sign in</button></form>".to_string(),
@@ -341,7 +291,7 @@ mod tests {
         let ai = MockHttpServer::start(vec![(200, agent_reply(&discovery_payload()))]).await;
         let settings = ai_settings_for(&ai).await;
         let capture = capture_for("https://login.test/");
-        let runner = runner(shim_dir.path(), None);
+        let runner = agent_runner(shim_dir.path(), None);
 
         let messages = std::sync::Mutex::new(Vec::new());
         let log = |message: &str| messages.lock().expect("lock").push(message.to_string());
@@ -365,16 +315,49 @@ mod tests {
             .any(|message| message.contains("interactive DOM elements")));
     }
 
+
+    #[tokio::test]
+    async fn capture_navigates_the_requested_url_not_the_configured_one() {
+        let shim_dir = tempfile::tempdir().expect("shim dir");
+        npx_shim(shim_dir.path());
+        let args_file = shim_dir.path().join("args.txt");
+        let ai = MockHttpServer::start(vec![(200, agent_reply(&discovery_payload()))]).await;
+        let settings = ai_settings_for(&ai).await;
+        let mut capture = capture_for("https://stale.test/login");
+        capture.target_url = "https://stale.test/login".to_string();
+        let runner = agent_runner(shim_dir.path(), Some("@e1 textbox"))
+            .with_env("ARGS_FILE", args_file.display().to_string());
+
+        let log = |_message: &str| {};
+        let request = PipelineRequest {
+            target_url: "https://fresh.test/login",
+            ai: &settings,
+            capture: Some(&capture),
+            runner: &runner,
+        };
+        run_and_validate(&request, &log).await.expect("discovery");
+
+        let recorded = std::fs::read_to_string(&args_file).expect("args");
+        assert!(
+            recorded.contains("https://fresh.test/login"),
+            "capture did not navigate the requested URL: {recorded}"
+        );
+        assert!(
+            !recorded.contains("https://stale.test/login"),
+            "capture navigated the configured URL instead: {recorded}"
+        );
+    }
+
     #[tokio::test]
     async fn schema_violations_are_reported_without_falling_back() {
         let shim_dir = tempfile::tempdir().expect("shim dir");
-        shim(shim_dir.path());
+        npx_shim(shim_dir.path());
         let ai = MockHttpServer::start(vec![(200, agent_reply("{\"email_field\": \"http://evil\"}"))]).await;
         let settings = ai_settings_for(&ai).await;
         let capture = capture_for("https://login.test/");
         // No snapshot: the capture fails and the HTML path is used, where the
         // invalid payload is fatal.
-        let runner = runner(shim_dir.path(), None);
+        let runner = agent_runner(shim_dir.path(), None);
         let page = MockHttpServer::start(vec![(200, "<input id=\"email\">".to_string())]).await;
 
         let log = |_message: &str| {};
@@ -392,11 +375,11 @@ mod tests {
     #[tokio::test]
     async fn cached_runs_reuse_the_stored_result() {
         let shim_dir = tempfile::tempdir().expect("shim dir");
-        shim(shim_dir.path());
+        npx_shim(shim_dir.path());
         let ai = MockHttpServer::start(vec![(200, agent_reply(&discovery_payload()))]).await;
         let settings = ai_settings_for(&ai).await;
         let capture = capture_for("https://login.test/");
-        let runner = runner(shim_dir.path(), Some("@e1 textbox"));
+        let runner = agent_runner(shim_dir.path(), Some("@e1 textbox"));
         let cache_dir = tempfile::tempdir().expect("cache dir");
         let cache = DiscoveryCache::new(cache_dir.path().join("discovery.db"));
 

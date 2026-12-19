@@ -10,6 +10,7 @@ pub mod agent_browser;
 pub mod ask;
 pub mod cache;
 pub mod html;
+pub mod manager;
 pub mod pipeline;
 pub mod prompts;
 
@@ -22,6 +23,7 @@ pub use agent_browser::{
 pub use ask::{ask_ai, AiRequest, AiSettings};
 pub use cache::{default_cache_path, DiscoveryCache};
 pub use html::{extract_attr, extract_dom_elements, fetch_page_html, PAGE_HTML_ELEMENT_LIMIT};
+pub use manager::DiscoveryManager;
 pub use pipeline::{run_and_validate, run_and_validate_cached, PipelineRequest};
 pub use prompts::{
     accessibility_prompt, html_prompt, ACCESSIBILITY_PROMPT_TEMPLATE, DISCOVERY_PROMPT_TEMPLATE,
