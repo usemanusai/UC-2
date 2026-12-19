@@ -21,10 +21,10 @@ filed verbatim as issues.
 | 4 | Converters (`uc-converters`) | 1 321 | ✅ Done |
 | 5 | Reporting, registry, personas, utilities | ~1 200 | ✅ Done |
 | 6 | Captcha services & integrations | ~990 | ✅ Done — providers, dispatcher, proxy bridge, OpenRouter client, discovery manager |
-| 7 | Browser kernel & stealth | ~4 300 | 🟨 Partial — launch, profile hygiene, tab pruning done; CDP session and stealth open |
+| 7 | Browser kernel & stealth | ~4 300 | 🟨 Partial — launch, profile hygiene, tab pruning, purge and HWID rotation done; Selenium fallbacks and socket/TLS stealth open |
 | 8 | Interaction engines | ~1 900 | 🟨 Partial — typing, pointer, scroll, network params, cookies, session registry, extension seeding and post-launch configuration done |
 | 9 | Discovery pipeline & squads | ~1 200 | 🟨 Partial — discovery bridge and CRX extension handling complete; squads open |
-| 10 | Orchestration, ingestion, delivery CLI | ~14 600 (minus UI) | ⬜ Planned |
+| 10 | Orchestration, ingestion, delivery CLI | ~14 600 (minus UI) | 🟨 Partial — ingestion, delivery, rule engine, locators, `check_account` and the run orchestrator done; results table, proxy/UA rotation and the daemon surface open |
 | 11 | Packaging, hardening, parity sign-off | — | ⬜ Planned |
 
 Definition of Done for **every** task: compiles with zero warnings; unit tests
@@ -295,6 +295,25 @@ Stories map to the source function clusters:
 - `P7-E4-T1` (M) `tab_monitor.py`: candidate ports, chunked brute-force scan
   10 000–20 000, `/json/list` parsing, 0.5 s loop, log format.
 - `P7-E4-T2` (S) `uc tab-monitor` background command with graceful shutdown.
+
+### P7-E5 · Hard isolation (`browser_reinstaller.py`, 282) — done
+- ✅ `P7-E5-T1` `full_purge`: automation Chrome identified by command-line
+  markers (`--remote-debugging-port`, `--disable-blink-features=automationcontrolled`,
+  `temp_sessions`) so a personal window survives, every ChromeDriver process
+  terminated, all four `undetected_chromedriver` caches deleted and recreated,
+  and the Chrome `User Data` tree removed.
+- ✅ `P7-E5-T2` `rotate_hwid`: encrypted `global_hwid` row in the vector-clock
+  registry, causal merge before the write, `MachineGuid` (`REG_SZ`) then
+  `DigitalProductId` (`REG_BINARY`, 164 bytes), clock advanced and persisted
+  afterwards, and the permission-denied path reported without recording.
+- ✅ `P7-E5-T3` Entropy gate: `DirichletBayesianUpdater` weights, stratified
+  reference, `vectorize_profile` over 50 bins, and the 10-attempt two-sided
+  divergence loop with the reference's fallback profile.
+- ✅ `P7-E5-T4` `reinstall_portable_chrome`: recursive wipe of the 14
+  fingerprint directories and 11 state files, creating the sandbox when absent.
+- ✅ `P7-E5-T5` `RegistryWriter` trait with a `winreg`-backed Windows
+  implementation, so the rotation flow is exercised by tests without elevation;
+  `uc browser purge` / `rotate-hwid` / `reinstall-portable` expose it.
 
 **Exit gate P7:** a scripted local HTTP fixture page can be launched, patched,
 driven (click/type/frame switch), and closed reliably 20× consecutively.

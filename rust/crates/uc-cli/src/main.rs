@@ -730,6 +730,36 @@ enum BrowserAction {
         #[arg(long)]
         json: bool,
     },
+    /// Kill automation Chrome, drop driver caches, and delete Chrome user data.
+    Purge {
+        /// Chrome user-data tree; defaults to the detected system profile.
+        #[arg(long)]
+        user_data: Option<PathBuf>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Rotate the Windows MachineGuid and DigitalProductId (requires admin).
+    RotateHwid {
+        /// Vector-clock node identity; derived from the host and pid when omitted.
+        #[arg(long)]
+        node_id: Option<String>,
+        /// Skip the entropy gate.
+        #[arg(long)]
+        eco: bool,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Wipe fingerprint-bearing state from an existing Chrome profile tree.
+    ReinstallPortable {
+        /// Profile tree to clean; created when missing.
+        #[arg(long)]
+        dir: PathBuf,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Extension preparation flags for `uc extensions`.
@@ -1971,6 +2001,137 @@ fn browser(action: BrowserAction) -> Result<()> {
                 );
             }
             browser.kill();
+            Ok(())
+        }
+        BrowserAction::Purge { user_data, json } => {
+            let options = uc_browser::PurgeOptions {
+                user_data: Some(user_data.unwrap_or_else(uc_env::paths::chrome_user_data_dir)),
+                driver_caches: None,
+                kill_processes: true,
+            };
+            let report = uc_browser::purge(&options);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "chrome_processes_killed": report.chrome_processes,
+                        "driver_caches": report
+                            .driver_caches
+                            .iter()
+                            .map(|path| path.display().to_string())
+                            .collect::<Vec<_>>(),
+                        "user_data": report
+                            .user_data
+                            .as_ref()
+                            .map(|path| path.display().to_string()),
+                        "user_data_removed": report.user_data_removed,
+                    }))?
+                );
+                return Ok(());
+            }
+            println!("chrome procs: {}", report.chrome_processes);
+            println!("driver cache: {}", report.driver_caches.len());
+            for cache in &report.driver_caches {
+                println!("  {}", cache.display());
+            }
+            match &report.user_data {
+                Some(path) => println!(
+                    "user data   : {} (removed={})",
+                    path.display(),
+                    report.user_data_removed
+                ),
+                None => println!("user data   : <none present>"),
+            }
+            Ok(())
+        }
+        BrowserAction::RotateHwid {
+            node_id,
+            eco,
+            json,
+        } => {
+            let options = uc_browser::HwidOptions {
+                node_id: node_id.as_deref(),
+                disable_entropy: eco,
+                base_dir: uc_env::install_root(),
+            };
+            let outcome = uc_browser::rotate_hwid_with(&options, &uc_browser::SystemRegistry);
+            if json {
+                let document = match &outcome {
+                    uc_browser::HwidOutcome::Rotated {
+                        guid,
+                        entropy_validated,
+                    } => serde_json::json!({
+                        "status": "rotated",
+                        "guid": guid,
+                        "entropy_validated": entropy_validated,
+                    }),
+                    uc_browser::HwidOutcome::SkippedByClock { guid } => serde_json::json!({
+                        "status": "skipped_by_clock",
+                        "guid": guid,
+                    }),
+                    uc_browser::HwidOutcome::UnsupportedPlatform => {
+                        serde_json::json!({"status": "unsupported_platform"})
+                    }
+                    uc_browser::HwidOutcome::PermissionDenied => {
+                        serde_json::json!({"status": "permission_denied"})
+                    }
+                    uc_browser::HwidOutcome::Failed(reason) => {
+                        serde_json::json!({"status": "failed", "error": reason})
+                    }
+                };
+                println!("{}", serde_json::to_string_pretty(&document)?);
+                return Ok(());
+            }
+            match outcome {
+                uc_browser::HwidOutcome::Rotated {
+                    guid,
+                    entropy_validated,
+                } => println!("rotated     : {guid} (entropy_validated={entropy_validated})"),
+                uc_browser::HwidOutcome::SkippedByClock { guid } => {
+                    println!("skipped     : another node already rotated ({guid:?})")
+                }
+                uc_browser::HwidOutcome::UnsupportedPlatform => {
+                    println!("unsupported : HWID rotation is Windows-only")
+                }
+                uc_browser::HwidOutcome::PermissionDenied => {
+                    println!("denied      : run as Administrator to rotate the HWID")
+                }
+                uc_browser::HwidOutcome::Failed(reason) => println!("failed      : {reason}"),
+            }
+            Ok(())
+        }
+        BrowserAction::ReinstallPortable { dir, json } => {
+            let report = uc_browser::wipe_fingerprint_state(&dir);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "dir": dir.display().to_string(),
+                        "created": report.created,
+                        "wiped_dirs": report
+                            .wiped_dirs
+                            .iter()
+                            .map(|path| path.display().to_string())
+                            .collect::<Vec<_>>(),
+                        "removed_files": report
+                            .removed_files
+                            .iter()
+                            .map(|path| path.display().to_string())
+                            .collect::<Vec<_>>(),
+                        "failures": report
+                            .failures
+                            .iter()
+                            .map(|path| path.display().to_string())
+                            .collect::<Vec<_>>(),
+                    }))?
+                );
+                return Ok(());
+            }
+            println!("dir         : {}", dir.display());
+            println!("created     : {}", report.created);
+            println!("wiped dirs  : {}", report.wiped_dirs.len());
+            println!("removed     : {}", report.removed_files.len());
+            println!("failures    : {}", report.failures.len());
             Ok(())
         }
     }
