@@ -6,8 +6,11 @@
 //! structured model calls: `discovery_bridge.py` and `discovery_manager.py`
 //! both delegate here instead of building their own requests.
 
+pub mod discovery;
 pub mod error;
 pub mod openrouter;
+#[cfg(test)]
+pub(crate) mod test_support;
 
 pub use error::{IntegrationError, IntegrationResult};
 pub use openrouter::{

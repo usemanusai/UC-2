@@ -23,7 +23,7 @@ filed verbatim as issues.
 | 6 | Captcha services & integrations | ~990 | 🟨 Partial — providers, dispatcher, proxy bridge, OpenRouter client done; discovery manager waits on the discovery bridge |
 | 7 | Browser kernel & stealth | ~4 300 | 🟨 Partial — launch, profile hygiene, tab pruning done; CDP session and stealth open |
 | 8 | Interaction engines | ~1 900 | 🟨 Partial — typing, pointer, scroll, network params, cookies, session registry, extension seeding and post-launch configuration done |
-| 9 | Discovery pipeline & squads | ~1 200 | ⬜ Planned |
+| 9 | Discovery pipeline & squads | ~1 200 | 🟨 Partial — AI query helper, HTML fallback extraction, prompt templates, and result cache done |
 | 10 | Orchestration, ingestion, delivery CLI | ~14 600 (minus UI) | ⬜ Planned |
 | 11 | Packaging, hardening, parity sign-off | — | ⬜ Planned |
 
@@ -391,16 +391,21 @@ tests; session concurrency test; navigator driven against fixture page.
 ## Phase 9 — Discovery pipeline & squads
 
 ### P9-E1 · Discovery bridge (`engine/core/discovery_bridge.py`, 1 018)
-- `P9-E1-T1` (M) `_ask_ai`: provider prompt construction, JSON extraction,
-  schema validation via `uc-core::discovery::parse_result`.
-- `P9-E1-T2` (L) `_capture_accessibility_tree`: CDP accessibility tree walk,
-  truncation rules, stable serialization.
-- `P9-E1-T3` (M) `_fetch_page_html`: request with UA/proxy, size cap, timeout.
-- `P9-E1-T4` (L) `_extract_dom_elements` + `_extract_attr`: tolerant HTML
-  parsing (no regex-only shortcuts), element ordering, attribute decoding.
-- `P9-E1-T5` (M) `run_and_validate` / `run_and_validate_cached`: retries,
-  validation gates, cache read/write (`_ensure_cache_table`, `_save_to_cache`,
-  `_load_from_cache`) with TTL.
+- ✅ `P9-E1-T1` `_ask_ai` (`uc-integrations::discovery::ask`): Claude proxy
+  first, then one pass over the keys, joined failure error. Schema validation
+  stays `uc-core::discovery::parse_result`.
+- ⬜ `P9-E1-T2` `_capture_accessibility_tree`: agent-browser subprocess
+  orchestration, accessibility tree snapshot, workflow-rule commands, and
+  rektCaptcha patching.
+- ✅ `P9-E1-T3` `_fetch_page_html`: Chrome user agent, 30 s timeout, empty
+  fallback (the Python fetcher takes no proxy argument).
+- ✅ `P9-E1-T4` `_extract_dom_elements` + `_extract_attr`: the reference is
+  regex-based, so the port keeps its exact patterns, ordering, and 150-element
+  cap rather than substituting a parser with different output.
+- 🟨 `P9-E1-T5` `run_and_validate` / `run_and_validate_cached`: the 7-day cache
+  (`_ensure_cache_table`, `_save_to_cache`, `_load_from_cache` with TTL) is
+  ported; the two-mode pipeline that tries the accessibility path before
+  falling back to HTML remains until P9-E1-T2 lands.
 - `P9-E1-T6` (M) `_patch_rektcaptcha_defaults` (shared with extension
   configurator) and `_run_agent_browser` subprocess contract.
 
