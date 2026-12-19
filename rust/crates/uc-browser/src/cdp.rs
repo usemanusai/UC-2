@@ -15,6 +15,8 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
@@ -32,12 +34,57 @@ pub struct CdpSession {
 impl CdpSession {
     /// Connect to a target's `webSocketDebuggerUrl`.
     pub async fn connect(web_socket_url: &str) -> BrowserResult<Self> {
-        let (stream, _response) = connect_async(web_socket_url).await.map_err(|error| {
-            BrowserError::Cdp {
+        Self::connect_with_origin(web_socket_url, None).await
+    }
+
+    /// Connect with an explicit `Origin` header.
+    ///
+    /// Chrome's extension targets and the Python configurator send
+    /// `Origin: http://127.0.0.1:<port>`; page targets accept requests without
+    /// one, so it is optional.
+    pub async fn connect_with_origin(
+        web_socket_url: &str,
+        origin: Option<&str>,
+    ) -> BrowserResult<Self> {
+        Self::connect_bounded(web_socket_url, origin, Duration::from_secs(30)).await
+    }
+
+    /// Connect with an `Origin` header and a bounded handshake.
+    ///
+    /// The handshake is bounded because Chrome can answer `/json/version` and
+    /// then stall the WebSocket upgrade; callers with their own deadline pass
+    /// the remaining budget here so they can never overrun it.
+    pub async fn connect_bounded(
+        web_socket_url: &str,
+        origin: Option<&str>,
+        connect_timeout: Duration,
+    ) -> BrowserResult<Self> {
+        let mut request = web_socket_url
+            .into_client_request()
+            .map_err(|error| BrowserError::Cdp {
                 method: "connect".to_string(),
                 message: error.to_string(),
+            })?;
+        if let Some(origin) = origin {
+            let header = HeaderValue::from_str(origin).map_err(|error| BrowserError::Cdp {
+                method: "connect".to_string(),
+                message: format!("invalid Origin header: {error}"),
+            })?;
+            request.headers_mut().insert("Origin", header);
+        }
+        let handshake = tokio::time::timeout(connect_timeout, connect_async(request));
+        let (stream, _response) = match handshake.await {
+            Ok(result) => result.map_err(|error| BrowserError::Cdp {
+                method: "connect".to_string(),
+                message: error.to_string(),
+            })?,
+            Err(_) => {
+                return Err(BrowserError::Cdp {
+                    method: "connect".to_string(),
+                    message: format!("handshake timed out after {connect_timeout:?}"),
+                })
             }
-        })?;
+        };
         Ok(CdpSession {
             stream,
             next_id: 0,
@@ -71,6 +118,11 @@ impl CdpSession {
     pub fn with_command_timeout(mut self, timeout: Duration) -> Self {
         self.command_timeout = timeout;
         self
+    }
+
+    /// Narrow the per-command timeout on an existing session.
+    pub fn set_command_timeout(&mut self, timeout: Duration) {
+        self.command_timeout = timeout;
     }
 
     /// Take every buffered event since the last drain.
@@ -298,6 +350,36 @@ mod tests {
     use super::*;
     use crate::launch::LaunchOptions;
     use crate::process::launch;
+
+
+    #[tokio::test]
+    async fn bounded_connect_times_out_on_a_stalled_handshake() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let port = listener.local_addr().expect("addr").port();
+        tokio::spawn(async move {
+            let _accepted = listener.accept().await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+
+        let started = tokio::time::Instant::now();
+        let error = match CdpSession::connect_bounded(
+            &format!("ws://127.0.0.1:{port}/devtools/page/stalled"),
+            None,
+            Duration::from_millis(300),
+        )
+        .await
+        {
+            Ok(_) => panic!("handshake must time out"),
+            Err(error) => error,
+        };
+        assert!(
+            error.to_string().contains("timed out"),
+            "unexpected error: {error}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
 
     #[tokio::test]
     async fn drives_a_real_page_over_cdp() {
