@@ -12,6 +12,7 @@
 //!   bubble while pinning the solver extensions.
 
 pub mod chrome;
+pub mod crx;
 pub mod driver_updater;
 pub mod error;
 pub mod extensions;
@@ -22,6 +23,14 @@ pub mod updater;
 pub use chrome::{
     chrome_major_version, find_chrome_binary, find_existing_chromedriver, parse_major_version,
     DriverConfig,
+};
+pub use crx::{
+    clean_manifest, default_unpack_root, discover_all_extension_dirs, inject_rektcaptcha_force_on,
+    load_chrome_extensions, manifest_summary, md5_hex, merge_load_extension_arg,
+    patch_rektcaptcha_defaults, recover_from_profile, remove_metadata, unpack_crx,
+    ExtensionLoadReport, InjectOutcome, PatchOutcome, FORBIDDEN_MANIFEST_KEY,
+    FORBIDDEN_METADATA_DIR, PROFILE_RECOVERY_SUFFIX, REKTCAPTCHA_FLAGS_OFF, REKTCAPTCHA_FLAGS_ON,
+    REKTCAPTCHA_FORCE_ON_CODE, REKTCAPTCHA_FORCE_ON_END, REKTCAPTCHA_FORCE_ON_START, UNPACK_ROOT,
 };
 pub use driver_updater::{
     chrome_for_testing_platform, driver_executable_name, select_download, ChromeDriverUpdater,

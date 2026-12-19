@@ -77,14 +77,14 @@ port. Release builds keep their defaults.
 | `uc captcha health [--url …] [--json]` | Claude proxy health probe and resulting solver config |
 | `uc driver update [--chrome PATH] [--force]` | Download and pin the chromedriver matching the installed Chrome |
 | `uc update check [--apply] [--json]` | GitHub release check, optional download and unpack over the install root |
-| `uc browser probe [--headed] [--url …] [--json]` | Launch Chrome, report DevTools state, prune to one tab, and exit |
+| `uc browser probe [--headed] [--url …] [--extensions] [--json]` | Launch Chrome, report DevTools state, prune to one tab, and exit; `--extensions` unpacks CRXs and passes `--load-extension` |
 | `uc browser eval "<js>" [--url …] [--await]` | Launch Chrome, attach over CDP, and print the evaluated result |
 | `uc browser find --field email [--url …] [--json]` | Resolve a login field with the heuristic corpus on a live page |
 | `uc browser type --selector "#q" --text "…" [--seed N]` | Type with persona-derived WPM, fBm jitter, and typo corrections |
 | `uc browser click --selector "#b" [--url …] [--seed N]` | Bézier cursor path with misclick/correction, then click |
 | `uc sessions create <id>` / `list` / `cleanup <id>` / `purge [--stale N]` | Isolated session registry: ports, profile directories, and stale cleanup |
 | `uc sessions isolate <account> [--extensions] [--profile-directory …]` | Account-scoped session with seeded `Preferences` and a `--load-extension` argument |
-| `uc extensions [--root …] [--json]` | Unpacked extension directories, Chrome IDs, and the load argument |
+| `uc extensions [--root …] [--prepare] [--no-rektcaptcha] [--json]` | Unpacked extension directories, Chrome IDs, and the load argument; `--prepare` unpacks CRXs, cleans manifests, and forces rektCaptcha on |
 | `uc ai json <prompt>` / `text` / `persona` | OpenRouter call with key rotation and JSON enforcement; keys from `--keys`, `OPENROUTER_API_KEYS`, `OPENROUTER_API_KEY`, or `--config` |
 | `uc discover <url> [--html-only] [--no-cache] [--headed] [--json]` | AI selector discovery through the accessibility path and HTML fallback, cached and persisted |
 | `uc extension-config --port N [--root …] [--timeout N] [--json]` | Post-launch pass: open each extension's `popup.html` and write its `chrome.storage.local` defaults |

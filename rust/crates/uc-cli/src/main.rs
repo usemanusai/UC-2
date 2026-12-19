@@ -196,6 +196,9 @@ enum Command {
         /// Project root holding `_ext_unpacked` and `chrome_extensions`.
         #[arg(long)]
         root: Option<PathBuf>,
+        /// Extension preparation flags.
+        #[command(flatten)]
+        prepare: ExtensionPrepareArgs,
         /// Emit JSON.
         #[arg(long)]
         json: bool,
@@ -720,10 +723,35 @@ enum BrowserAction {
         /// Profile directory; a throwaway path is used when omitted.
         #[arg(long)]
         profile: Option<PathBuf>,
+        /// Extension loading flags.
+        #[command(flatten)]
+        extension_load: ProbeExtensionArgs,
         /// Emit JSON.
         #[arg(long)]
         json: bool,
     },
+}
+
+/// Extension preparation flags for `uc extensions`.
+#[derive(Debug, Clone, Args)]
+struct ExtensionPrepareArgs {
+    /// Unpack CRX archives, clean manifests, and force rektCaptcha on.
+    #[arg(long)]
+    prepare: bool,
+    /// Leave rektCaptcha's defaults untouched while preparing.
+    #[arg(long)]
+    no_rektcaptcha: bool,
+}
+
+/// Extension loading flags for `uc browser probe`.
+#[derive(Debug, Clone, Args)]
+struct ProbeExtensionArgs {
+    /// Load the project's extensions through `--load-extension`.
+    #[arg(long)]
+    extensions: bool,
+    /// Project root holding the extension directories.
+    #[arg(long)]
+    root: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -805,7 +833,24 @@ enum CryptoAction {
     },
 }
 
+/// Stack reserved for the command tree.
+///
+/// clap's derived parser builds every subcommand's `Command` in one frame, and
+/// the full UC surface exceeds the 1 MiB Windows main-thread stack.
+const MAIN_STACK_BYTES: usize = 16 * 1024 * 1024;
+
 fn main() -> Result<()> {
+    let worker = std::thread::Builder::new()
+        .name("uc".to_string())
+        .stack_size(MAIN_STACK_BYTES)
+        .spawn(run)?;
+    match worker.join() {
+        Ok(result) => result,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+fn run() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -832,7 +877,11 @@ fn main() -> Result<()> {
         Command::Persona { seed, hour, json } => persona(seed, hour, json),
         Command::Network { action } => network(action),
         Command::Sessions { action } => sessions(action),
-        Command::Extensions { root, json } => extensions(root, json),
+        Command::Extensions {
+            root,
+            prepare,
+            json,
+        } => extensions(root, prepare.prepare, prepare.no_rektcaptcha, json),
         Command::Ai { action } => ai(action),
 
         Command::Discover {
@@ -1375,15 +1424,53 @@ fn sessions(action: SessionsAction) -> Result<()> {
     }
 }
 
-fn extensions(root: Option<PathBuf>, json: bool) -> Result<()> {
+fn extensions(
+    root: Option<PathBuf>,
+    prepare: bool,
+    no_rektcaptcha: bool,
+    json: bool,
+) -> Result<()> {
     let root = root.unwrap_or_else(uc_env::install_root);
-    let dirs = uc_env::discover_extension_dirs(&root);
-    if dirs.is_empty() && !json {
+    let prepared = prepare.then(|| {
+        uc_env::load_chrome_extensions(
+            &root,
+            uc_env::default_unpack_root(&root),
+            !no_rektcaptcha,
+        )
+    });
+    let dirs = match &prepared {
+        Some(report) => report.unique_dirs(),
+        None => uc_env::discover_extension_dirs(&root),
+    };
+    if dirs.is_empty() && prepared.is_none() && !json {
         println!("no unpacked extensions under {}", root.display());
         return Ok(());
     }
     let ids = uc_env::collect_extension_ids(&dirs);
-    let load_arg = uc_env::extension_load_arg(&dirs);
+    let load_arg = match &prepared {
+        Some(report) => report.load_extension_arg(),
+        None => uc_env::extension_load_arg(&dirs),
+    };
+    let failed: Vec<String> = prepared
+        .as_ref()
+        .map(|report| {
+            report
+                .failed
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    let recovered: Vec<String> = prepared
+        .as_ref()
+        .map(|report| {
+            report
+                .recovered
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
     if json {
         let rows: Vec<serde_json::Value> = ids
             .iter()
@@ -1393,8 +1480,11 @@ fn extensions(root: Option<PathBuf>, json: bool) -> Result<()> {
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "root": root.display().to_string(),
+                "prepared": prepared.is_some(),
                 "directories": dirs.len(),
                 "load_extension_arg": load_arg,
+                "failed": failed,
+                "recovered": recovered,
                 "extensions": rows,
             }))?
         );
@@ -1404,6 +1494,12 @@ fn extensions(root: Option<PathBuf>, json: bool) -> Result<()> {
     println!("dirs    : {}", dirs.len());
     if let Some(argument) = load_arg {
         println!("load arg: {argument}");
+    }
+    for path in &failed {
+        println!("failed  : {path}");
+    }
+    for path in &recovered {
+        println!("recovered: {path}");
     }
     for (id, name) in &ids {
         println!("{id}  {name}");
@@ -1622,7 +1718,12 @@ fn discover(options: DiscoverOptions) -> Result<()> {
             proxy: None,
             user_agent: None,
             headless: !options.headed,
-            extensions: uc_env::discover_extension_dirs(&root),
+            extensions: uc_env::load_chrome_extensions(
+                &root,
+                uc_env::default_unpack_root(&root),
+                true,
+            )
+            .unique_dirs(),
             developer_mode: true,
             fields_sequence: Vec::new(),
         })
@@ -1809,6 +1910,7 @@ fn browser(action: BrowserAction) -> Result<()> {
             headed,
             url,
             profile,
+            extension_load,
             json,
         } => {
             let binary = uc_env::find_chrome_binary()
@@ -1818,9 +1920,21 @@ fn browser(action: BrowserAction) -> Result<()> {
                     .join("temp_sessions")
                     .join(format!("_uc_probe_{}", std::process::id()))
             });
-            let options = LaunchOptions::new(binary, profile_dir)
+            let mut options = LaunchOptions::new(binary, profile_dir)
                 .with_headless(!headed)
                 .with_start_url(url.unwrap_or_else(|| "about:blank".to_string()));
+            if extension_load.extensions {
+                let root = extension_load.root.unwrap_or_else(uc_env::install_root);
+                let report = uc_env::load_chrome_extensions(
+                    &root,
+                    uc_env::default_unpack_root(&root),
+                    true,
+                );
+                if let Some(argument) = report.load_extension_arg() {
+                    options = options
+                        .with_extra_arguments(vec![format!("--load-extension={argument}")]);
+                }
+            }
             let runtime = runtime()?;
             let mut browser = runtime.block_on(launch(&options))?;
             let version = runtime.block_on(browser.version())?;

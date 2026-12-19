@@ -23,7 +23,7 @@ filed verbatim as issues.
 | 6 | Captcha services & integrations | ~990 | ✅ Done — providers, dispatcher, proxy bridge, OpenRouter client, discovery manager |
 | 7 | Browser kernel & stealth | ~4 300 | 🟨 Partial — launch, profile hygiene, tab pruning done; CDP session and stealth open |
 | 8 | Interaction engines | ~1 900 | 🟨 Partial — typing, pointer, scroll, network params, cookies, session registry, extension seeding and post-launch configuration done |
-| 9 | Discovery pipeline & squads | ~1 200 | 🟨 Partial — discovery bridge complete; squads and extension CRX handling open |
+| 9 | Discovery pipeline & squads | ~1 200 | 🟨 Partial — discovery bridge and CRX extension handling complete; squads open |
 | 10 | Orchestration, ingestion, delivery CLI | ~14 600 (minus UI) | ⬜ Planned |
 | 11 | Packaging, hardening, parity sign-off | — | ⬜ Planned |
 
@@ -419,8 +419,8 @@ tests; session concurrency test; navigator driven against fixture page.
 
 ### P9-E3 · Extension configurator (`extension_configurator.py`, 685) — done
 - ✅ `P9-E3-T1` directory discovery and manifest validation (`uc-env::extensions`);
-  CRX unpacking and `_patch_rektcaptcha_defaults` belong to the discovery
-  pipeline (`P9-E1`).
+  CRX unpacking and `_patch_rektcaptcha_defaults` live in `uc-env::crx`
+  (`P9-E5`).
 - ✅ `P9-E3-T2` extension loading args and developer-mode enablement.
 - ✅ `P9-E3-T3` `uc extensions` lists directories, derived IDs, and the load
   argument; `uc extension-config --port` runs the post-launch pass.
@@ -428,6 +428,29 @@ tests; session concurrency test; navigator driven against fixture page.
   `Target.getTargets`, `Target.createTarget` for `popup.html`,
   `Runtime.evaluate` `chrome.storage.local.set`, built-in ID exclusion, and the
   rektCaptcha auto-open/auto-solve defaults with the Python retry window.
+
+### P9-E5 · CRX unpacking & universal extension discovery (`validator_pro_v2.py`, 545) — done
+- ✅ `P9-E5-T1` `_unpack_crx_to_dir`: three-tier read (CRX3 header at
+  `12 + proto_len`, every `PK\x03\x04` offset, plain ZIP at 0), the
+  `<stem>_<md5(crx_path:mtime:size)[:8]>` cache directory under `_ext_unpacked/`,
+  reuse of a directory that already holds a manifest, cleanup on every failure,
+  and the reference's offset-count error message.
+- ✅ `P9-E5-T2` `_patch_rektcaptcha_defaults`: `recaptcha_auto_open:!1` /
+  `recaptcha_auto_solve:!1` flipped to `!0`, with the already-patched and
+  flags-missing branches reported separately.
+- ✅ `P9-E5-T3` `_discover_all_extension_dirs`: `_ext_unpacked` and
+  `chrome_extensions` first, then a recursive project walk that accepts only
+  manifests declaring `manifest_version` and prunes the 23 skipped directories
+  and 4 date/result prefixes.
+- ✅ `P9-E5-T4` `load_chrome_extensions`: CRX unpacking, installed-profile
+  recovery for a corrupt archive (`<ID>_from_profile`), `update_url` stripping,
+  `_metadata` removal, the async Auto-Force-On `chrome.storage.local` injection
+  with its marker block stripped before every re-inject, the global rektCaptcha
+  toggle, and the deduplicated comma-joined `--load-extension` value.
+- ✅ `P9-E5-T5` CLI wiring: `uc extensions --prepare [--no-rektcaptcha]` reports
+  directories, load argument, failures, and recovered extensions;
+  `uc browser probe --extensions` launches Chrome with the merged argument; and
+  discovery capture now prepares extensions instead of only listing them.
 
 **Exit gate P9:** fixture site discovery returns a validated `DiscoveryResult`;
 cache hit avoids a second model call; extension archive is patched and loadable.

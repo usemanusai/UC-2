@@ -4,7 +4,7 @@ Status of the Python → Rust port, measured file by file against the repository
 at `d94efa4`. “Parity” means the Rust module implements the same inputs,
 outputs, defaults, limits, and error strings, with tests asserting the contract.
 
-Ported surface: **14,293 of 35,455 Python lines (40.3%)**, or **68.5%** of the
+Ported surface: **14,838 of 35,455 Python lines (41.9%)**, or **71.1%** of the
 20,875 lines outside the 14,580-line Tkinter monolith, which is out of scope per
 the no-dashboard directive.
 
@@ -65,10 +65,11 @@ the no-dashboard directive.
 | `extension_configurator.py` (post-launch) | `uc-browser::extension_config` | `EXT_CONFIGS` registry with manifest name/description fragment matching, retrying `Target.getTargets` loop until the deadline, `Target.createTarget` for `popup.html`, `Runtime.enable` + `chrome.storage.local.set` promise injection with exception reporting, target close, built-in ID exclusion, and unmatched-extension-as-configured semantics. Unreachable Python helpers (`_activate_service_worker`, `_get_all_targets`, `_inject_storage`, `_get_or_create_target_ws`) have no call sites and are not ported |
 | `session_isolation.py` (`seed_profile_for_extensions`, `_collect_all_ext_dirs`, `get_extension_load_arg`, `get_isolated_session`) + `extension_configurator.py` (pre-launch half) | `uc-env::extensions`, `uc-browser::session` | Unpacked-extension discovery over `_ext_unpacked` then `chrome_extensions`, manifest validation, CRX `key` and `verified_contents.json` ID recovery, Chrome path-hash IDs (UTF-16LE upper-cased on Windows, UTF-8 elsewhere), `Preferences` seeding that skips the welcome flow and enables developer mode without touching `extensions.settings`, non-destructive toolbar pinning, comma-joined `--load-extension`, and the MD5 session key behind `get_isolated_session` |
 | `session_isolation.py` (registry core) | `uc-browser::session` | WAL registry schema, hardware-identity gate, profile reclamation with process kill, random 15000–25000 port allocation with bind check and 9222 fallback, encrypted directory/vector-clock columns, lookup, cleanup, purge-all, and stale purge. Extension seeding and `get_isolated_session` delegate to `uc-env::extensions`. |
+| `_unpack_crx_to_dir`, `_patch_rektcaptcha_defaults`, `_discover_all_extension_dirs`, `load_chrome_extensions` (`validator_pro_v2.py`) | `uc-env::crx` | Three-tier CRX3/ZIP unpack (`Cr24` v3 header, every `PK\x03\x04` offset, plain ZIP at 0) into `_ext_unpacked/<stem>_<md5[:8]>` with the modified-time+size hash and reuse path, rektCaptcha `!1`→`!0` default flip, `update_url` stripping and `_metadata` removal, the 23 skipped directories plus 4 skipped prefixes in the project-wide scan, async Auto-Force-On `chrome.storage.local` injection stripped and re-prepended idempotently, global rektCaptcha toggle, installed-extension recovery from Chrome profiles (`<ID>_from_profile`), and the merged comma-joined `--load-extension` value. `uc extensions --prepare` runs the whole pipeline |
 | `engine/kernel/browser_factory.py` (remaining) | — | Retry ladder, extension set, short-path matching, `prewarm`; module is scored only when complete |
 
-Tests: 329 total (90 browser, 53 core, 8 kernel, 24 math, 13 converters,
-21 reporting, 7 personas, 40 env, 18 captcha, 3 CLI, 52 integrations).
+Tests: 344 total (90 browser, 53 core, 8 kernel, 24 math, 13 converters,
+21 reporting, 7 personas, 55 env, 18 captcha, 3 CLI, 52 integrations).
 `cargo test` is green.
 
 ## Not yet ported
@@ -136,6 +137,10 @@ the remaining work is explicit.
 - **`uc ingest import` bootstraps the schema.** The reference expects the GUI
   to have called `setup_database` during startup; the CLI calls it before the
   first batch so a fresh database path works standalone.
+- **The CLI body runs on a 16 MiB stack thread.** clap's derived parser builds
+  every subcommand's `Command` in one frame, and the full UC surface overflows
+  the 1 MiB Windows main-thread stack; `uc` spawns `run()` on a named thread
+  with a larger stack, which changes nothing observable about the commands.
 
 - **Z3 replaced by a ground-constraint checker.** The Python verifier only adds
   concrete equalities before `solver.check()`, so satisfiability equals the
