@@ -238,6 +238,9 @@ impl ExtensionConfigurator {
             }
 
             for ext_id in custom_ids {
+                if Instant::now() >= deadline {
+                    break;
+                }
                 if configured.contains(&ext_id) {
                     continue;
                 }
@@ -403,10 +406,14 @@ impl ExtensionConfigurator {
                 // unmatched extension: Python propagates it and leaves the
                 // attempt unsuccessful so the loop retries. Only the
                 // description read is tolerated (Python wraps it separately).
+                // Every wait is narrowed to the remaining deadline before it
+                // starts, so one stalled read cannot push the next past it.
+                session.set_command_timeout(budget(deadline, Duration::from_secs(8)));
                 let name = session
                     .evaluate_string("chrome.runtime.getManifest().name")
                     .await?
                     .to_lowercase();
+                session.set_command_timeout(budget(deadline, Duration::from_secs(8)));
                 let description = session
                     .evaluate_string("chrome.runtime.getManifest().description")
                     .await
@@ -428,6 +435,7 @@ impl ExtensionConfigurator {
 
         let rule = &rules[index];
         tracing::info!("[ExtConfig] Injecting settings for '{}'...", rule.fragment);
+        session.set_command_timeout(budget(deadline, Duration::from_secs(8)));
         match session.evaluate(&storage_script(&rule.storage), true).await {
             Ok(_) => {
                 tracing::info!(
