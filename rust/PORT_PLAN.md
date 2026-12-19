@@ -459,10 +459,14 @@ cache hit avoids a second model call; extension archive is patched and loadable.
   migration set, and pool-backed writes are still open.
 
 ### P10-E2 · Action executor & lifecycle
-- `P10-E2-T1` (XL) `execute_rule_actions`: wait/click/type/scroll/submit,
-  `_find_element_in_frames`, `_safe_find_element`, render-time verification,
-  capture selectors, custom headers, capture settings.
-- `P10-E2-T2` (M) `trigger_lifecycle_hook`: named hooks with ordered dispatch.
+- `P10-E2-T1` (XL, **ported**) `execute_rule_actions` in `uc-browser::rules`:
+  all twenty actions (wait/click/type/scroll/submit, capture, session, logic,
+  AI input, vision, shadow DOM, network intercept, multi-tab, navigate, and
+  shortcuts) driven through `uc-browser::page`; `uc rules run <rule.json>
+  --url …` executes a rule file against a live page.
+- `P10-E2-T2` (M, **ported**) `trigger_lifecycle_hook`: named hooks with
+  ordered dispatch, URL pattern matching, `after_capture` value checks, and
+  `after_condition` JavaScript evaluation (`uc rules run --hook <name>`).
 - `P10-E2-T3` (M) `verify_element_render_time`, `_check_text_in_all_frames`,
   `_check_outer_html_in_all_frames` parity.
 

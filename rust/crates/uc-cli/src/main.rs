@@ -42,6 +42,7 @@ use uc_env::{chrome_major_version, chrome_user_data_dir, DriverConfig};
 use uc_personas::StealthPersonaGenerator;
 use uc_reporting::delivery::{truncate_message, TelegramClient, TelegramTransport};
 use uc_reporting::{export_table_to_csv, global_stats, render_summary, CaptchaStatsManager};
+use uc_browser::rules::{execute_rule_actions, trigger_lifecycle_hook, RuleAi, RuleContext};
 use uc_browser::{launch, CdpSession, LaunchOptions};
 use uc_integrations::discovery::agent_browser::{AgentBrowserRunner, CaptureOptions};
 use uc_integrations::discovery::ask::AiSettings;
@@ -288,6 +289,11 @@ enum Command {
         #[arg(long)]
         output: Option<PathBuf>,
     },
+    /// Run workflow rule actions against a live page.
+    Rules {
+        #[command(subcommand)]
+        action: RulesAction,
+    },
     /// Send Telegram notifications.
     Notify {
         #[command(subcommand)]
@@ -297,6 +303,36 @@ enum Command {
     Ingest {
         #[command(subcommand)]
         action: IngestAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RulesAction {
+    /// Execute a rule file (one rule object or an array of rules).
+    Run {
+        /// Rule JSON file.
+        file: PathBuf,
+        /// Page to open before running the actions.
+        #[arg(long)]
+        url: String,
+        /// Account login for `{email}` placeholders.
+        #[arg(long)]
+        email: Option<String>,
+        /// Account password for `{password}` placeholders.
+        #[arg(long)]
+        password: Option<String>,
+        /// Run lifecycle hooks for this timing name instead of the actions.
+        #[arg(long)]
+        hook: Option<String>,
+        /// Configuration file supplying OpenRouter keys for the AI actions.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Keep the browser window visible.
+        #[arg(long)]
+        headed: bool,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -769,6 +805,7 @@ fn main() -> Result<()> {
         Command::Captcha { action } => captcha(action),
         Command::Chrome { headless, debug_port, json } => chrome(headless, debug_port, json),
         Command::Convert { input, from, to, name, output } => convert(input, from, to, name, output),
+        Command::Rules { action } => rules(action),
         Command::Notify { action } => notify(action),
         Command::Ingest { action } => ingest(action),
     }
@@ -1912,6 +1949,130 @@ fn chrome(headless: bool, debug_port: u16, json: bool) -> Result<()> {
         ),
         _ => println!("version probe        : chrome not found; launcher will auto-locate"),
     }
+    Ok(())
+}
+
+fn rules(action: RulesAction) -> Result<()> {
+    match action {
+        RulesAction::Run {
+            file,
+            url,
+            email,
+            password,
+            hook,
+            config,
+            headed,
+            json,
+        } => rules_run(&file, &url, email, password, hook, config, headed, json),
+    }
+}
+
+struct OpenRouterAi {
+    client: uc_integrations::openrouter::OpenRouterClient,
+}
+
+impl RuleAi for OpenRouterAi {
+    async fn chat(
+        &mut self,
+        messages: serde_json::Value,
+        model: Option<&str>,
+        max_tokens: u32,
+        temperature: f64,
+    ) -> Result<String, String> {
+        self.client
+            .chat_messages(messages, model, temperature, Some(max_tokens), None)
+            .await
+            .map_err(|error| error.to_string())
+    }
+}
+
+fn rules_run(
+    file: &Path,
+    url: &str,
+    email: Option<String>,
+    password: Option<String>,
+    hook: Option<String>,
+    config: Option<PathBuf>,
+    headed: bool,
+    json: bool,
+) -> Result<()> {
+    let raw = std::fs::read_to_string(file)
+        .with_context(|| format!("reading {}", file.display()))?;
+    let document: serde_json::Value =
+        serde_json::from_str(&raw).with_context(|| format!("parsing {}", file.display()))?;
+    let rules = match document {
+        serde_json::Value::Array(items) => items,
+        other => vec![other],
+    };
+    if rules.is_empty() {
+        bail!("rule file holds no workflow rules");
+    }
+
+    let settings = match config {
+        Some(path) => AppConfig::from_file(&path)
+            .with_context(|| format!("loading settings from {}", path.display()))?,
+        None => get_config().as_ref().clone(),
+    };
+    let mut ai = OpenRouterAi {
+        client: uc_integrations::openrouter::OpenRouterClient::new(settings.openrouter_keys.clone()),
+    };
+
+    let binary = uc_env::find_chrome_binary()
+        .context("Chrome is not installed; install Chrome or set UC_CHROME_BINARY")?;
+    let profile_dir = uc_env::install_root()
+        .join("temp_sessions")
+        .join(format!("_uc_rules_{}", std::process::id()));
+    let options = LaunchOptions::new(binary, profile_dir)
+        .with_headless(!headed)
+        .with_start_url(url.to_string());
+    let runtime = runtime()?;
+    let outcome = runtime.block_on(async {
+        let browser = launch(&options).await.context("launching Chrome")?;
+        let mut page = CdpSession::attach(&browser, Some(url))
+            .await
+            .context("attaching to Chrome over CDP")?;
+        page.navigate(url).await.context("opening the target page")?;
+        page.wait_for_ready_state("complete", std::time::Duration::from_secs(30))
+            .await
+            .ok();
+        let mut ctx = RuleContext::new(email.unwrap_or_default(), password.unwrap_or_default());
+        match hook {
+            Some(hook) => {
+                let executed =
+                    trigger_lifecycle_hook(&mut page, &mut ai, &rules, &hook, &mut ctx).await;
+                Ok::<serde_json::Value, anyhow::Error>(serde_json::json!({
+                    "hook": hook,
+                    "matched": executed.len(),
+                    "matched_indexes": executed,
+                    "vision_result": ctx.vision_result,
+                }))
+            }
+            None => {
+                let mut aborted = Vec::new();
+                let mut screenshots = Vec::new();
+                for (index, rule) in rules.iter().enumerate() {
+                    let outcome = execute_rule_actions(&mut page, &mut ai, rule, &mut ctx).await;
+                    if let Some(path) = outcome.vision_screenshot {
+                        screenshots.push(path.display().to_string());
+                    }
+                    if outcome.aborted {
+                        aborted.push(index);
+                        break;
+                    }
+                }
+                Ok::<serde_json::Value, anyhow::Error>(serde_json::json!({
+                    "rules": rules.len(),
+                    "aborted": aborted,
+                    "vision_screenshots": screenshots,
+                    "vision_result": ctx.vision_result,
+                    "tab_extract": ctx.tab_extract,
+                }))
+            }
+        }
+    })?;
+
+    let _ = json;
+    println!("{}", serde_json::to_string_pretty(&outcome)?);
     Ok(())
 }
 

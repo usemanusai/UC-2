@@ -284,6 +284,85 @@ impl OpenRouterClient {
         Err(IntegrationError::AllAttemptsFailed(last_error))
     }
 
+    /// Send a prepared `messages` array and return the assistant text.
+    ///
+    /// `messages` may use multimodal content parts (text plus `image_url`), so
+    /// this is the entry point for the vision workflow action.
+    pub async fn chat_messages(
+        &self,
+        messages: Value,
+        model: Option<&str>,
+        temperature: f64,
+        max_tokens: Option<u32>,
+        max_retries: Option<usize>,
+    ) -> IntegrationResult<String> {
+        self.require_keys()?;
+        let chosen_model = model.unwrap_or(&self.default_model);
+        let attempts = max_retries.unwrap_or(MAX_RETRIES).max(1);
+        let mut last_error = "Unknown error".to_string();
+
+        for attempt in 0..attempts {
+            let key = self.current_key();
+            let mut payload = json!({
+                "model": chosen_model,
+                "messages": messages,
+                "temperature": temperature,
+            });
+            if let Some(max_tokens) = max_tokens {
+                payload["max_tokens"] = json!(max_tokens);
+            }
+            let response = match self.post(&key, &payload).await {
+                Ok(response) => response,
+                Err(error) => {
+                    last_error = format!("Request error on attempt {}: {error}", attempt + 1);
+                    tracing::warn!("[OpenRouter] {last_error}");
+                    self.backoff(attempt).await;
+                    continue;
+                }
+            };
+            let status = response.status();
+            if matches!(status.as_u16(), 429 | 401) {
+                tracing::warn!(
+                    "[OpenRouter] Key {} returned {status}; rotating key.",
+                    mask_key(&key)
+                );
+                self.rotate_key();
+                self.backoff(attempt).await;
+                continue;
+            }
+            if !status.is_success() {
+                last_error = format!("HTTP {status} on attempt {}", attempt + 1);
+                tracing::warn!("[OpenRouter] {last_error}");
+                self.backoff(attempt).await;
+                continue;
+            }
+            let body: Value = match response.json().await {
+                Ok(body) => body,
+                Err(error) => {
+                    last_error = format!("Bad response JSON on attempt {}: {error}", attempt + 1);
+                    self.backoff(attempt).await;
+                    continue;
+                }
+            };
+            if let Some(content) = body
+                .get("choices")
+                .and_then(|choices| choices.get(0))
+                .and_then(|choice| choice.get("message"))
+                .and_then(|message| message.get("content"))
+                .and_then(Value::as_str)
+            {
+                return Ok(content.to_string());
+            }
+            last_error = format!(
+                "Missing choices[0].message.content on attempt {}",
+                attempt + 1
+            );
+            self.backoff(attempt).await;
+        }
+
+        Err(IntegrationError::AllAttemptsFailed(last_error))
+    }
+
     async fn post(&self, key: &str, payload: &Value) -> IntegrationResult<reqwest::Response> {
         let response = self
             .http
