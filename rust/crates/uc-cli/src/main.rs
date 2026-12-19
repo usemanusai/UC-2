@@ -40,6 +40,7 @@ use uc_math::tda::{compute_persistence_homology, diagram_summary};
 use uc_env::driver_updater::ChromeDriverUpdater;
 use uc_env::{chrome_major_version, chrome_user_data_dir, DriverConfig};
 use uc_personas::StealthPersonaGenerator;
+use uc_reporting::delivery::{truncate_message, TelegramClient, TelegramTransport};
 use uc_reporting::{export_table_to_csv, global_stats, render_summary, CaptchaStatsManager};
 use uc_browser::{launch, CdpSession, LaunchOptions};
 use uc_integrations::discovery::agent_browser::{AgentBrowserRunner, CaptureOptions};
@@ -287,10 +288,44 @@ enum Command {
         #[arg(long)]
         output: Option<PathBuf>,
     },
+    /// Send Telegram notifications.
+    Notify {
+        #[command(subcommand)]
+        action: NotifyAction,
+    },
     /// Read credential dumps from stealer logs.
     Ingest {
         #[command(subcommand)]
         action: IngestAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum NotifyAction {
+    /// Send a text message.
+    Message {
+        /// Message text.
+        text: String,
+        /// Bot token; falls back to settings or TELEGRAM_BOT_TOKEN.
+        #[arg(long)]
+        token: Option<String>,
+        /// Chat id; falls back to settings or TELEGRAM_CHAT_ID.
+        #[arg(long)]
+        chat: Option<String>,
+    },
+    /// Send a photo with an optional caption.
+    Photo {
+        /// Image to send.
+        path: PathBuf,
+        /// Caption shown under the photo.
+        #[arg(long)]
+        caption: Option<String>,
+        /// Bot token; falls back to settings or TELEGRAM_BOT_TOKEN.
+        #[arg(long)]
+        token: Option<String>,
+        /// Chat id; falls back to settings or TELEGRAM_CHAT_ID.
+        #[arg(long)]
+        chat: Option<String>,
     },
 }
 
@@ -734,6 +769,7 @@ fn main() -> Result<()> {
         Command::Captcha { action } => captcha(action),
         Command::Chrome { headless, debug_port, json } => chrome(headless, debug_port, json),
         Command::Convert { input, from, to, name, output } => convert(input, from, to, name, output),
+        Command::Notify { action } => notify(action),
         Command::Ingest { action } => ingest(action),
     }
 }
@@ -1877,6 +1913,62 @@ fn chrome(headless: bool, debug_port: u16, json: bool) -> Result<()> {
         _ => println!("version probe        : chrome not found; launcher will auto-locate"),
     }
     Ok(())
+}
+
+fn notify(action: NotifyAction) -> Result<()> {
+    let config = get_config();
+    let (token, chat, kind) = match action {
+        NotifyAction::Message {
+            text,
+            token,
+            chat,
+        } => (token, chat, NotifyKind::Message { text }),
+        NotifyAction::Photo {
+            path,
+            caption,
+            token,
+            chat,
+        } => (token, chat, NotifyKind::Photo { path, caption }),
+    };
+    let token = token
+        .or_else(|| non_empty(&config.telegram_bot_token))
+        .or_else(|| non_empty(&std::env::var("TELEGRAM_BOT_TOKEN").unwrap_or_default()))
+        .context("no Telegram bot token; pass --token or set telegram_bot_token")?;
+    let chat = chat
+        .or_else(|| non_empty(&config.telegram_chat_id))
+        .or_else(|| non_empty(&std::env::var("TELEGRAM_CHAT_ID").unwrap_or_default()))
+        .context("no Telegram chat id; pass --chat or set telegram_chat_id")?;
+
+    let client = TelegramClient::new();
+    match kind {
+        NotifyKind::Message { text } => {
+            let message = truncate_message(&text);
+            client
+                .send_message(&token, &chat, &message)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            println!("sent message to chat {chat}");
+        }
+        NotifyKind::Photo { path, caption } => {
+            if !path.is_file() {
+                bail!("photo not found: {}", path.display());
+            }
+            client
+                .send_photo(&token, &chat, &path, caption.as_deref())
+                .map_err(|error| anyhow::anyhow!(error))?;
+            println!("sent photo {} to chat {chat}", path.display());
+        }
+    }
+    Ok(())
+}
+
+enum NotifyKind {
+    Message { text: String },
+    Photo { path: PathBuf, caption: Option<String> },
+}
+
+fn non_empty(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 fn ingest(action: IngestAction) -> Result<()> {

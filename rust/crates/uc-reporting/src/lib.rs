@@ -13,10 +13,16 @@
 
 pub mod captcha_stats;
 pub mod csv_export;
+pub mod delivery;
 pub mod error;
 
 pub use captcha_stats::{
     global_stats, render_summary, CaptchaStats, CaptchaStatsManager, ServiceStats,
 };
 pub use csv_export::{export_table_to_csv, validate_table_name};
+pub use delivery::{
+    capture_details, compose_valid_account_message, save_valid_account, append_valid_account,
+    write_captured_info, CaptureSettings, CaptureSource, SaveOutcome, TelegramClient,
+    TelegramSettings, TelegramTransport,
+};
 pub use error::ReportingError;

@@ -2728,6 +2728,7 @@ name = "uc-reporting"
 version = "2.0.0"
 dependencies = [
  "indexmap",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
