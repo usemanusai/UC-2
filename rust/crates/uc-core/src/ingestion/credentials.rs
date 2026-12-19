@@ -381,7 +381,7 @@ fn split_lines(text: &str) -> Vec<&str> {
 
 /// Resolve `path` to an absolute path without touching the filesystem,
 /// mirroring `os.path.abspath`.
-fn abspath(path: &Path) -> PathBuf {
+pub(crate) fn abspath(path: &Path) -> PathBuf {
     use std::path::Component;
 
     let joined = if path.is_absolute() {

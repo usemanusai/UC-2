@@ -441,9 +441,10 @@ cache hit avoids a second model call; extension archive is patched and loadable.
   separator heuristics, dedup, size caps. `uc-core::ingestion::credentials`
   with `uc ingest credentials <path> [--encoding …] [--limit N] [--json]`;
   the ingestion pipeline that consumes it is still open.
-- `P10-E1-T2` (L) `CookieFileDetector` + `_scan_archive_source`,
-  `_scan_folder_root`, `_scan_flat_cred_file`, `scan_sources_parallel`:
-  bounded parallelism, cancellation, progress statistics.
+- `P10-E1-T2` (L, **partial**) `CookieFileDetector` is ported in
+  `uc-core::ingestion::cookies` with `uc ingest cookies <path>`; the scanners
+  (`_scan_archive_source`, `_scan_folder_root`, `_scan_flat_cred_file`,
+  `scan_sources_parallel`) are still open.
 - `P10-E1-T3` (M) `IngestionPipeline` + `populate_db_from_log_scan_batch`:
   transactional batch insert, per-account cookie pairing, idempotency.
 - `P10-E1-T4` (M) DB schema/migrations for `accounts`, `results`, cookie paths,
