@@ -386,6 +386,11 @@ fn powershell_like_literal(value: &str) -> String {
         if matches!(character, '`' | '*' | '?' | '[' | ']') {
             escaped.push('`');
         }
+        // PowerShell single-quoted literals double embedded apostrophes;
+        // user-profile paths such as `O'Brien` depend on it.
+        if character == '\'' {
+            escaped.push('\'');
+        }
         escaped.push(character);
     }
     escaped
@@ -437,6 +442,13 @@ fn command_output(program: &str, arguments: &[&str], timeout: Duration) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn powershell_literal_escapes_quotes_and_wildcards() {
+        let escaped = powershell_like_literal(r"C:\Users\O'Brien\a*b");
+        assert_eq!(escaped, r"C:\Users\O''Brien\a`*b");
+    }
 
     #[test]
     fn normalizes_start_url_prefixes() {

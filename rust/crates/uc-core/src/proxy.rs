@@ -308,7 +308,7 @@ impl ProxySourceHandle {
             .is_err()
         {
             task.abort();
-            let _ = task.await;
+            let _ = tokio::time::timeout(Duration::from_millis(500), &mut task).await;
         }
     }
 }

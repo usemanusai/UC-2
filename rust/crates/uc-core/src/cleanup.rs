@@ -70,8 +70,10 @@ impl CleanupHandle {
             .await
             .is_err()
         {
+            // `sweep` is synchronous, so abort cannot preempt it. Keep the
+            // shutdown bounded: abort, reap briefly, then detach.
             task.abort();
-            let _ = task.await;
+            let _ = tokio::time::timeout(Duration::from_millis(500), &mut task).await;
         }
     }
 }

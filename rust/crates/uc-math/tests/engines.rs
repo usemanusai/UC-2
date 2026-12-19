@@ -402,6 +402,15 @@ fn persistence_keeps_positive_dimensional_features() {
         .filter(|(dimension, (_, death))| *dimension == 0 && death.is_infinite())
         .count();
     assert_eq!(essential_h0, 1);
+    let finite_h0 = pairs
+        .iter()
+        .filter(|(dimension, (_, death))| *dimension == 0 && !death.is_infinite())
+        .count();
+    assert_eq!(finite_h0, 3, "three vertices merge: {pairs:?}");
+    assert!(
+        pairs.iter().all(|(dimension, _)| *dimension < 2),
+        "the 2-skeleton must not report H2: {pairs:?}"
+    );
 }
 
 #[test]

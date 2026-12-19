@@ -180,7 +180,10 @@ pub fn compute_persistence_homology(
 
     let mut pairs: Vec<PersistencePair> = Vec::new();
     for (index, simplex) in simplices.iter().enumerate() {
-        if simplex.dimension > 2 {
+        // The complex is built to the 2-skeleton; Gudhi's default persistence
+        // reports homology in dimensions below the top construction dimension,
+        // so triangle-born H2 classes are not emitted.
+        if simplex.dimension >= 2 {
             continue;
         }
         // A class is created exactly when the *reduced* column is empty; the
