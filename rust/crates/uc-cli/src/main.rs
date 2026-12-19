@@ -2007,6 +2007,7 @@ fn browser(action: BrowserAction) -> Result<()> {
             let options = uc_browser::PurgeOptions {
                 user_data: Some(user_data.unwrap_or_else(uc_env::paths::chrome_user_data_dir)),
                 driver_caches: None,
+                kill_processes: true,
             };
             let report = uc_browser::purge(&options);
             if json {

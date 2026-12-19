@@ -240,6 +240,11 @@ pub struct PurgeOptions {
     pub user_data: Option<PathBuf>,
     /// Driver caches to delete and recreate; `None` uses every candidate.
     pub driver_caches: Option<Vec<PathBuf>>,
+    /// Terminate automation Chrome and ChromeDriver processes.
+    ///
+    /// Disabled by callers that only want the filesystem half, and by tests so
+    /// a purge never signals a browser another test is driving.
+    pub kill_processes: bool,
 }
 
 impl Default for PurgeOptions {
@@ -247,6 +252,7 @@ impl Default for PurgeOptions {
         PurgeOptions {
             user_data: Some(uc_env::paths::chrome_user_data_dir()),
             driver_caches: None,
+            kill_processes: true,
         }
     }
 }
@@ -354,7 +360,11 @@ pub fn kill_automation_processes() -> usize {
 /// Execute the purge described by `options`.
 pub fn purge(options: &PurgeOptions) -> PurgeReport {
     let mut report = PurgeReport {
-        chrome_processes: kill_automation_processes(),
+        chrome_processes: if options.kill_processes {
+            kill_automation_processes()
+        } else {
+            0
+        },
         ..PurgeReport::default()
     };
     report.driver_caches = match &options.driver_caches {
@@ -870,6 +880,7 @@ mod tests {
                 dir.path().join("undetected_chromedriver"),
                 dir.path().join("absent"),
             ]),
+            kill_processes: false,
         };
         let report = purge(&options);
         assert!(report.user_data_removed);
@@ -882,6 +893,7 @@ mod tests {
         let again = purge(&PurgeOptions {
             user_data: Some(user_data),
             driver_caches: Some(Vec::new()),
+            kill_processes: false,
         });
         assert!(!again.user_data_removed);
     }
