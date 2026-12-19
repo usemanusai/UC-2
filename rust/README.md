@@ -1,0 +1,105 @@
+# UC — Rust engine workspace
+
+A workspace port of the UC credential validator. Each crate maps to a Python
+package, keeps the original module boundaries, and is covered by tests that
+assert the numerical and structural contracts of its Python counterpart.
+
+```
+rust/
+├── crates/
+│   ├── uc-core/     engine/core + kernel/secure_string
+│   ├── uc-math/     engine/kernel/math_engine
+│   ├── uc-kernel/   engine/kernel (heuristics, selector corpus)
+│   ├── uc-converters/ engine/converters (native ↔ loli ↔ opk ↔ svb)
+│   ├── uc-reporting/  engine/reporting + engine/registry (CSV, captcha stats)
+│   ├── uc-personas/   engine/personas (circadian behavioural personas)
+│   ├── uc-env/        locator + engine/utils (Chrome, driver, updaters, prefs)
+│   ├── uc-captcha/    ai_captcha (providers, dispatcher, Claude proxy bridge)
+│   ├── uc-browser/    browser_factory launch kernel (profile, DevTools, pruning)
+│   └── uc-cli/        `uc` binary — replaces the Tkinter dashboard
+└── tools/generate_heuristics.py
+```
+
+## Build
+
+```powershell
+cd rust
+cargo build --release
+cargo test
+```
+
+The binary lands at `rust/target/release/uc.exe`.
+
+The workspace pins `stable` (`rust-toolchain.toml`) and caps parallelism at two
+jobs (`.cargo/config.toml`). Release `rustc` jobs reserve 1–2 GB of commit
+charge each; on a 16 GB Windows host with a default-sized paging file, the
+stock job count exhausts pageable memory and fails with
+`STATUS_STACK_BUFFER_OVERRUN` or `The paging file is too small` during rlib
+metadata mapping. `-j 2` is deliberate, not a workaround for a code defect — do
+not remove it without confirming the host's page file is large enough.
+
+CI (`.github/workflows/rust.yml`) builds and tests the workspace on Ubuntu and
+Windows, honouring `rust-toolchain.toml`. Browser integration tests skip when
+Chrome is not installed, so the suite stays green on runners without it.
+
+The workspace also sets `[profile.dev] debug = 0` for the same reason: the
+full-debuginfo test artifacts passed 4 GB and filled the build volume during the
+port. Release builds keep their defaults.
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `uc config [--path settings.json] [--json]` | Effective configuration (JSON or key=value settings, defaults otherwise) |
+| `uc heuristics [--field email]` | Corpus census and candidate resolution order |
+| `uc detect-error --kind captcha --text "…"` | Multilingual error-pattern detection, returns the settings patch |
+| `uc entropy <project-root> [--json]` | AICC, CDE, graph energy, Laplacian energy, 3-D CBO, refactoring alerts |
+| `uc verify actions.json` | Formal verification of a UI action sequence |
+| `uc tda points.json` | Vietoris–Rips persistence summary for a point cloud |
+| `uc fingerprint [--seed N]` | Gaussian-copula behavioural fingerprint |
+| `uc crypto encrypt/decrypt/derive` | AES-256-GCM envelope and Argon2id derivation |
+| `uc proxy proxies.txt --mode rotating` | Validate and rotate a proxy list |
+| `uc host` | RAM, cores, volume serial, identity integrity, key backend |
+| `uc convert cfg.loli --to native` | Configuration translation across native, `.loli`, `.svb`, `.opk` |
+| `uc stats [--path stats.json] [--json] [--reset]` | CAPTCHA solver counters by service (dashboard replacement) |
+| `uc export-csv results.sqlite hits out.csv` | SQLite table to CSV with the Python exporter's byte format |
+| `uc persona [--seed N] [--hour H] [--json]` | Circadian persona with keystroke, mouse, and latency parameters |
+| `uc chrome [--json]` | Chrome/ChromeDriver discovery, versions, and profile directory |
+| `uc captcha solve --task-type … [--params p.json]` | Create and poll a provider task; telemetry lands in `uc stats` |
+| `uc captcha health [--url …] [--json]` | Claude proxy health probe and resulting solver config |
+| `uc driver update [--chrome PATH] [--force]` | Download and pin the chromedriver matching the installed Chrome |
+| `uc update check [--apply] [--json]` | GitHub release check, optional download and unpack over the install root |
+| `uc browser probe [--headed] [--url …] [--json]` | Launch Chrome, report DevTools state, prune to one tab, and exit |
+| `uc browser eval "<js>" [--url …] [--await]` | Launch Chrome, attach over CDP, and print the evaluated result |
+| `uc browser find --field email [--url …] [--json]` | Resolve a login field with the heuristic corpus on a live page |
+| `uc browser type --selector "#q" --text "…" [--seed N]` | Type with persona-derived WPM, fBm jitter, and typo corrections |
+| `uc browser click --selector "#b" [--url …] [--seed N]` | Bézier cursor path with misclick/correction, then click |
+| `uc sessions create <id>` / `list` / `cleanup <id>` / `purge [--stale N]` | Isolated session registry: ports, profile directories, and stale cleanup |
+| `uc network params [--seed N] [--json]` | Spoofed TLS/TCP/HTTP2 parameters and the JA4 cipher order |
+| `uc network cookies cookies.json [--url …]` | Inject a cookie array into a fresh browser session over CDP |
+| `uc browser detect-error --kind invalid [--url …]` | Match an error category against live page text |
+
+`uc verify` exits with status 2 when the sequence is UNSAT, so it composes in
+scripts.
+
+## Design notes
+
+- **No Python interpreter dependency.** Structural entropy parses Python with
+  tree-sitter, so `uc entropy` analyses the original project directly.
+- **Native numerical stack.** Cholesky/eigen decompositions use `nalgebra`;
+  persistence homology, the Hungarian assignment, Mapper, TDA, and Zhang–Shasha
+  distance are implemented in-tree, replacing Gudhi/SciPy/scikit-learn/UMAP.
+- **Formal verification without Z3.** The Python model built ground equalities
+  for every coordinate and asked Z3 for satisfiability; the Rust checker
+  evaluates the same conjunction and reports failing step indices, which is the
+  information the unsat-core path recovered.
+- **Deterministic tests.** RNG-driven engines accept a seed so trajectories,
+  bootstrap intervals, and fingerprints are reproducible.
+- **Statistics stay JSON.** The Python captcha statistics manager persists a
+  JSON document with a `.tmp` + atomic replace; the Rust port keeps that format
+  instead of introducing a database, so existing `captcha_stats.json` files load
+  unchanged.
+
+See [PARITY.md](PARITY.md) for the module-by-module ledger and
+[PORT_PLAN.md](PORT_PLAN.md) for the full phased work breakdown (epics, stories,
+tasks, acceptance criteria, critical path).

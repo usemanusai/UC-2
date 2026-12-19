@@ -714,6 +714,41 @@ Private repository — all rights reserved.
 
 ---
 
+## Rust Engine (Port)
+
+A Rust workspace lives in `rust/` and ports the engine module-by-module. It
+builds with `cargo build --release` and produces `rust/target/release/uc.exe`,
+a composable CLI that replaces the dashboard surface.
+
+| Python source | Rust crate |
+|---|---|
+| `engine/core/*` | `uc-core` — configuration, event bus, SQLite pool, proxy rotation and refresh, cleanup daemon, discovery schema |
+| `engine/kernel/secure_string.py` | `uc-core::secure_string` — zeroized credential buffers, DPAPI / locked-map AES backends |
+| `engine/kernel/math_engine/*` | `uc-math` — structural entropy, Argon2id/AES crypto, fractional Langevin motion, EDF and stochastic scheduling, vector-clock state, TDA, formal verification, organic baselines |
+| `engine/kernel/heuristics.py` | `uc-kernel` — the complete selector corpus (510 selectors, 363 error patterns, 94 containers) and its resolver |
+| `engine/converters/config_converter.py` | `uc-converters` — native ↔ `.loli` / `.svb` / `.opk`, OPK parsing, selector derivation, KEYCHECK and PARSE mapping |
+| `engine/reporting/*`, `engine/registry/captcha_stats.py` | `uc-reporting` — CSV export and the JSON CAPTCHA statistics store |
+| `engine/personas/*` | `uc-personas` — circadian behavioural personas |
+| `locator.py`, `engine/utils/*` | `uc-env` — Chrome/driver discovery and pinning, updaters, profile seeding |
+| `ai_captcha/*` | `uc-captcha` — CapSolver/2Captcha/AntiCaptcha clients, dispatcher, Claude proxy bridge |
+| `engine/kernel/browser_factory.py`, `human_jitter.py`, `session_isolation.py`, `network_stealth.py` | `uc-browser` — launch kernel, CDP session, selector discovery, typing, pointer paths, sessions, network parameters |
+| `ProxyRotator`, `_fast_heuristic_*` | `uc-core::proxy`, `uc-kernel::heuristics` |
+
+Documentation:
+
+- [`rust/README.md`](rust/README.md) — build and command reference.
+- [`rust/PARITY.md`](rust/PARITY.md) — verified module ledger, tests, deliberate
+  deviations, and the remaining port surface.
+
+`cargo test` runs 155 tests covering the numerical engines, the corpus, proxy
+validation, event delivery, discovery validation, secure buffers, every
+configuration conversion direction, CAPTCHA clients, persona generation,
+Chrome discovery and driver pinning, profile/session isolation, and live Chrome
+launch, CDP navigation, field resolution, typing, pointer paths, and scrolling
+(browser tests skip when Chrome is absent).
+
+---
+
 ## Development Guidelines
 
 - **Architecture:** New core logic and class-based architecture should be placed within the `engine/` directory structure (e.g., `engine/kernel/` and `engine/core/`). AI agent configurations and journals (such as the Palette UX agent prompt) are stored in the `.Jules/` directory at the project root.

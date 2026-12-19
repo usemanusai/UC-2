@@ -1,0 +1,22 @@
+[package]
+name = "uc-captcha"
+description = "CAPTCHA service clients (CapSolver, 2Captcha, AntiCaptcha), the dispatching facade with solver telemetry, and the Claude proxy bridge."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true }
+reqwest = { workspace = true }
+uc-core = { path = "../uc-core" }
+uc-reporting = { path = "../uc-reporting" }
+uc-math = { path = "../uc-math" }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "io-util"] }
+uc-reporting = { path = "../uc-reporting" }

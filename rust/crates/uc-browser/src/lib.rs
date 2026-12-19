@@ -1,0 +1,42 @@
+//! Chrome process kernel for the UC validator.
+//!
+//! Port of the launch and hygiene half of `engine/kernel/browser_factory.py`.
+//! Python drives Chrome through Selenium/undetected-chromedriver; the Rust
+//! kernel launches the real Chrome binary with the same flags, the same profile
+//! guard, and the same DevTools readiness contract, then exposes the DevTools
+//! HTTP surface for target management. The WebSocket CDP session layer builds on
+//! top of this crate.
+//!
+//! Ported pieces:
+//!
+//! * `_launch_physical_chrome` → [`launch`] / [`LaunchOptions`]
+//! * `_unlock_profile` → [`prepare_profile`]
+//! * `_prune_tabs_to_one` → [`Browser::prune_tabs`] (DevTools `/json` instead of
+//!   Selenium window handles)
+//! * `_kill_chrome_processes_for_profile` → [`kill_chrome_processes_for_profile`]
+
+pub mod cdp;
+pub mod error;
+pub mod finder;
+pub mod interaction;
+pub mod network;
+pub mod session;
+pub mod launch;
+pub mod profile;
+pub mod process;
+
+pub use cdp::CdpSession;
+pub use finder::{detect_error, find_field, page_text, snapshot, BrowserProbe, DetectedError};
+pub use session::{find_free_port, SessionAllocation, SessionIsolationManager};
+pub use network::{
+    http2_settings, inject_cookies, inject_cookies_json, ja4_cipher_suites,
+    spoofed_network_parameters, CHROME_JA4_CIPHERS, HTTP2_WINDOW_UPDATE_DELTA,
+};
+pub use interaction::{
+    bezier_curve, bezier_curve_with_easing, bezier_path, move_mouse_stealth, scroll, type_text,
+    typing_operations, MouseOutcome, ScrollStats, TypingOp, TypingStats,
+};
+pub use error::{BrowserError, BrowserResult};
+pub use launch::{build_arguments, LaunchOptions};
+pub use process::{launch, Browser, TargetInfo};
+pub use profile::{prepare_profile, ProfileOutcome};

@@ -1,0 +1,30 @@
+[package]
+name = "uc-math"
+description = "Numerical and structural engines of the UC validator."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+uc-core = { path = "../uc-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true }
+rusqlite = { workspace = true }
+reqwest = { workspace = true, features = ["blocking"] }
+rand = { workspace = true }
+argon2 = { workspace = true }
+aes-gcm = { workspace = true }
+zeroize = { workspace = true }
+sysinfo = { workspace = true }
+
+nalgebra = { workspace = true }
+sha2 = { workspace = true }
+tree-sitter = "0.27.3"
+tree-sitter-python = "0.25.0"
+statrs = "0.19.1"
+md-5 = "0.11.0"

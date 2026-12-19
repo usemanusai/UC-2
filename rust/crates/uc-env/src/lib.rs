@@ -1,0 +1,35 @@
+//! Host integration for the UC validator.
+//!
+//! Ports the environment-facing Python modules:
+//!
+//! * `locator.py` — project-root resolution, absolute path joining, and the
+//!   Chrome user-data / executable locations.
+//! * `engine/utils/driver_config.py` — Chrome binary discovery (fixed paths,
+//!   then the Windows `BLBeacon` registry key), major-version extraction, and
+//!   the `DriverConfig` consumed by the browser factory.
+//! * `engine/utils/profile_editor.py` — the Chrome `Preferences` pre-seeder that
+//!   disables notification/pop-up prompts, sign-in, translate, and the restore
+//!   bubble while pinning the solver extensions.
+
+pub mod chrome;
+pub mod driver_updater;
+pub mod error;
+pub mod paths;
+pub mod profile;
+pub mod updater;
+
+pub use chrome::{
+    chrome_major_version, find_chrome_binary, find_existing_chromedriver, parse_major_version,
+    DriverConfig,
+};
+pub use driver_updater::{
+    chrome_for_testing_platform, driver_executable_name, select_download, ChromeDriverUpdater,
+    DriverDownload, KNOWN_GOOD_VERSIONS_URL,
+};
+pub use error::{EnvError, EnvResult};
+pub use paths::{absolute_path, chrome_exe_path, chrome_user_data_dir, install_root};
+pub use profile::ProfileEditor;
+pub use updater::{
+    apply_archive, pick_asset_url, version_tuple, ApplicationUpdater, UpdateInfo, UpdateSummary,
+    GITHUB_API_URL,
+};

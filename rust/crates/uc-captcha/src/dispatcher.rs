@@ -1,0 +1,193 @@
+//! Service selection, CAPTCHA type constants, and solver telemetry.
+//!
+//! Port of `ai_captcha/captcha_dispatcher.py`. Every attempt is recorded in the
+//! canonical [`CaptchaStatsManager`]: one request before the call, then exactly
+//! one success or failure with the elapsed wall time, regardless of whether the
+//! provider raised.
+
+use std::time::Instant;
+
+use serde_json::{Map, Value};
+
+use uc_core::config::CaptchaService;
+use uc_reporting::{global_stats, CaptchaStatsManager};
+
+use crate::providers::{
+    AntiCaptchaApi, CapsolverApi, TaskApi, TwoCaptchaApi, ANTICAPTCHA_BASE_URL, CAPSOLVER_BASE_URL,
+    TWOCAPTCHA_BASE_URL,
+};
+
+/// Fixed-length alphanumeric CAPTCHA.
+pub const TYPE_6CHAR: &str = "6char_alphanum";
+/// Free-text CAPTCHA with variable length.
+pub const TYPE_TEXT: &str = "text_variable";
+/// Arithmetic CAPTCHA.
+pub const TYPE_MATH: &str = "math_captcha";
+/// Grid image-selection CAPTCHA.
+pub const TYPE_IMG_SELECT: &str = "image_select";
+/// Audio CAPTCHA.
+pub const TYPE_AUDIO: &str = "audio_captcha";
+/// reCAPTCHA v2.
+pub const TYPE_RECAPTCHA: &str = "recaptcha_v2";
+/// hCaptcha.
+pub const TYPE_HCAPTCHA: &str = "hcaptcha";
+/// Let the solver decide.
+pub const TYPE_AUTO: &str = "auto";
+
+/// Routes solve requests to the configured provider and records telemetry.
+pub struct CaptchaDispatcher {
+    service: CaptchaService,
+    service_name: &'static str,
+    api: Option<TaskApi>,
+    stats: Option<&'static CaptchaStatsManager>,
+}
+
+impl CaptchaDispatcher {
+    /// Build a dispatcher for `service` (`"capsolver"`, `"2captcha"`,
+    /// `"anticaptcha"`, or `"local"`).
+    ///
+    /// An unrecognised service logs a warning and leaves the dispatcher without
+    /// a client, exactly like the Python constructor.
+    pub fn new(service: &str, api_key: impl Into<String>) -> Self {
+        let api_key = api_key.into();
+        let client = reqwest::Client::new();
+        let (parsed, service_name, api) = match service {
+            "capsolver" => (
+                CaptchaService::Capsolver,
+                "capsolver",
+                Some(CapsolverApi::with_client(client, api_key).task_api().clone()),
+            ),
+            "2captcha" => (
+                CaptchaService::Twocaptcha,
+                "2captcha",
+                Some(TwoCaptchaApi::with_client(client, api_key).task_api().clone()),
+            ),
+            "anticaptcha" => (
+                CaptchaService::Anticaptcha,
+                "anticaptcha",
+                Some(AntiCaptchaApi::with_client(client, api_key).task_api().clone()),
+            ),
+            other => {
+                tracing::warn!(
+                    "[CaptchaDispatcher] Unknown service {other:?} — no API client."
+                );
+                (CaptchaService::parse(other), "local", None)
+            }
+        };
+
+        CaptchaDispatcher {
+            service: parsed,
+            service_name,
+            api,
+            stats: Some(global_stats()),
+        }
+    }
+
+    /// Build a dispatcher around an existing task client (shared HTTP client or
+    /// a test endpoint).
+    pub fn from_task_api(service: CaptchaService, api: TaskApi) -> Self {
+        let service_name = match service {
+            CaptchaService::Capsolver => "capsolver",
+            CaptchaService::Twocaptcha => "2captcha",
+            CaptchaService::Anticaptcha => "anticaptcha",
+            CaptchaService::Local => "local",
+        };
+        CaptchaDispatcher {
+            service,
+            service_name,
+            api: Some(api),
+            stats: Some(global_stats()),
+        }
+    }
+
+    /// Replace the statistics store (tests, alternate report location).
+    pub fn with_stats(mut self, stats: &'static CaptchaStatsManager) -> Self {
+        self.stats = Some(stats);
+        self
+    }
+
+    /// Selected service.
+    pub fn service(&self) -> CaptchaService {
+        self.service
+    }
+
+    /// Service name used in telemetry (`capsolver`, `2captcha`, `anticaptcha`,
+    /// `local`).
+    pub fn service_name(&self) -> &'static str {
+        self.service_name
+    }
+
+    /// Whether a provider client is configured.
+    pub fn has_client(&self) -> bool {
+        self.api.is_some()
+    }
+
+    /// Dispatch one solve and record its outcome.
+    ///
+    /// Returns `None` on any failure, including a missing client, matching the
+    /// Python `Optional[str]` contract.
+    pub async fn solve(&self, task_type: &str, params: Map<String, Value>) -> Option<Value> {
+        let Some(api) = &self.api else {
+            tracing::error!(
+                "[CaptchaDispatcher] No API client configured for service {:?}.",
+                self.service_name
+            );
+            return None;
+        };
+
+        if let Some(stats) = self.stats {
+            stats.record_request(self.service_name);
+        }
+
+        let started = Instant::now();
+        let result = api.solve(task_type, params).await;
+        let elapsed = started.elapsed().as_secs_f64();
+
+        if let Some(stats) = self.stats {
+            match &result {
+                Ok(_) => stats.record_success(self.service_name, elapsed),
+                Err(_) => stats.record_failure(self.service_name, elapsed),
+            }
+        }
+
+        match result {
+            Ok(solution) => Some(solution),
+            Err(error) => {
+                tracing::error!(
+                    "[CaptchaDispatcher] Solve error ({}/{}): {error}",
+                    self.service_name,
+                    task_type
+                );
+                None
+            }
+        }
+    }
+}
+
+/// Build a dispatcher for `service`, preferring the first entry of `api_keys`.
+///
+/// `force_new` and `force_proxy` are accepted for signature parity with
+/// `ai_captcha.get_dispatcher`; the Python factory ignores both.
+pub fn get_dispatcher(
+    service: &str,
+    api_key: &str,
+    api_keys: Option<&[String]>,
+    _force_new: bool,
+    _force_proxy: bool,
+) -> CaptchaDispatcher {
+    let resolved = match api_keys {
+        Some(keys) if !keys.is_empty() => keys[0].clone(),
+        _ => api_key.to_string(),
+    };
+    CaptchaDispatcher::new(service, resolved)
+}
+
+/// Base URL for a provider, used by callers that build their own task client.
+pub fn provider_base_url(service: CaptchaService) -> Option<&'static str> {
+    match service {
+        CaptchaService::Capsolver => Some(CAPSOLVER_BASE_URL),
+        CaptchaService::Twocaptcha => Some(TWOCAPTCHA_BASE_URL),
+        CaptchaService::Anticaptcha => Some(ANTICAPTCHA_BASE_URL),
+        CaptchaService::Local => None,
+    }
+}
