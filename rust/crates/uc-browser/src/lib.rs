@@ -41,7 +41,8 @@ pub use interaction::{
 };
 pub use error::{BrowserError, BrowserResult};
 pub use extension_config::{
-    configure_extensions_post_launch, custom_extension_ids, extension_rules, rule_index_for_name,
+    configure_extensions_post_launch, custom_extension_ids, extension_rules, rule_index_for_manifest,
+    rule_index_for_name,
     storage_script, ConfigurationReport, ExtensionConfigurator, ExtensionRule,
     DEFAULT_CONFIGURE_TIMEOUT, KNOWN_DEFAULT_IDS,
 };

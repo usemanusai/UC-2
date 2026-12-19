@@ -113,10 +113,26 @@ pub fn custom_extension_ids(targets: &[Value]) -> Vec<String> {
 
 /// Index of the first rule whose fragment appears in `name`.
 pub fn rule_index_for_name(name: &str) -> Option<usize> {
+    rule_index_for_manifest(name, "")
+}
+
+/// Index of the first rule whose fragment appears in the manifest name or
+/// description, matching the Python fallback that reads both fields.
+pub fn rule_index_for_manifest(name: &str, description: &str) -> Option<usize> {
     let name = name.to_lowercase();
-    extension_rules()
-        .iter()
-        .position(|rule| name.contains(&rule.fragment.to_lowercase()))
+    let description = description.to_lowercase();
+    extension_rules().iter().position(|rule| {
+        let fragment = rule.fragment.to_lowercase();
+        name.contains(&fragment) || description.contains(&fragment)
+    })
+}
+
+/// Connection budget for one CDP handshake or command, bounded by `cap` and the
+/// configuration deadline. The Python configurator used five-second WebSocket
+/// operations (eight for the extension target); a pass may not outlive its own
+/// deadline either.
+fn budget(deadline: Instant, cap: Duration) -> Duration {
+    deadline.saturating_duration_since(Instant::now()).min(cap)
 }
 
 /// `chrome.storage.local.set` promise script for `storage`.
@@ -192,9 +208,15 @@ impl ExtensionConfigurator {
         let pre_mapped = self.pre_mapped_rules(ext_dirs);
         let mut configured: BTreeSet<String> = BTreeSet::new();
         let deadline = Instant::now() + timeout;
-        let mut browser = CdpSession::connect(&self.browser_ws_url).await?;
+        let mut browser = CdpSession::connect_bounded(
+            &self.browser_ws_url,
+            None,
+            budget(deadline, Duration::from_secs(5)),
+        )
+        .await?;
 
         while Instant::now() < deadline && configured.len() < rules.len() {
+            browser.set_command_timeout(budget(deadline, Duration::from_secs(5)));
             let targets = match browser.call("Target.getTargets", json!({})).await {
                 Ok(result) => result
                     .get("targetInfos")
@@ -223,6 +245,7 @@ impl ExtensionConfigurator {
                 tracing::info!(
                     "[ExtConfig] Discovered custom extension: {ext_id}. Opening background context..."
                 );
+                browser.set_command_timeout(budget(deadline, Duration::from_secs(5)));
                 let target_id = match browser
                     .call("Target.createTarget", json!({"url": popup_url}))
                     .await
@@ -245,7 +268,7 @@ impl ExtensionConfigurator {
                 sleep(Duration::from_millis(1_500)).await;
                 let target_ws_url = self.target_websocket_url(&target_id).await;
                 let success = match self
-                    .inject_into_target(&target_ws_url, &ext_id, &pre_mapped, &rules)
+                    .inject_into_target(&target_ws_url, &ext_id, &pre_mapped, &rules, deadline)
                     .await
                 {
                     Ok(configured_rule) => configured_rule,
@@ -257,6 +280,7 @@ impl ExtensionConfigurator {
                     }
                 };
 
+                browser.set_command_timeout(budget(deadline, Duration::from_secs(5)));
                 if let Err(error) = browser
                     .call("Target.closeTarget", json!({"targetId": target_id}))
                     .await
@@ -360,29 +384,35 @@ impl ExtensionConfigurator {
         ext_id: &str,
         pre_mapped: &BTreeMap<String, usize>,
         rules: &[ExtensionRule],
+        deadline: Instant,
     ) -> BrowserResult<bool> {
         let origin = format!("http://127.0.0.1:{}", self.port);
-        let mut session =
-            CdpSession::connect_with_origin(target_ws_url, Some(&origin)).await?;
+        let mut session = CdpSession::connect_bounded(
+            target_ws_url,
+            Some(&origin),
+            budget(deadline, Duration::from_secs(8)),
+        )
+        .await?;
+        session.set_command_timeout(budget(deadline, Duration::from_secs(8)));
         session.call("Runtime.enable", json!({})).await?;
 
         let matched = match pre_mapped.get(ext_id) {
             Some(index) => Some(*index),
             None => {
+                // A transport failure while reading the manifest is not an
+                // unmatched extension: Python propagates it and leaves the
+                // attempt unsuccessful so the loop retries. Only the
+                // description read is tolerated (Python wraps it separately).
                 let name = session
                     .evaluate_string("chrome.runtime.getManifest().name")
-                    .await
-                    .unwrap_or_default()
+                    .await?
                     .to_lowercase();
                 let description = session
                     .evaluate_string("chrome.runtime.getManifest().description")
                     .await
                     .unwrap_or_default()
                     .to_lowercase();
-                rules.iter().position(|rule| {
-                    let fragment = rule.fragment.to_lowercase();
-                    name.contains(&fragment) || description.contains(&fragment)
-                })
+                rule_index_for_manifest(&name, &description)
             }
         };
 
@@ -450,6 +480,11 @@ mod tests {
         assert_eq!(rule_index_for_name("Reviews-rektCaptcha-Solver"), Some(0));
         assert_eq!(rule_index_for_name("REKTCAPTCHA"), Some(0));
         assert_eq!(rule_index_for_name("Solver"), None);
+        assert_eq!(
+            rule_index_for_manifest("Solver", "Bypasses rektCaptcha automatically"),
+            Some(0)
+        );
+        assert_eq!(rule_index_for_manifest("", ""), None);
     }
 
     #[test]
