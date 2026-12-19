@@ -34,6 +34,10 @@ use uc_env::{chrome_major_version, chrome_user_data_dir, DriverConfig};
 use uc_personas::StealthPersonaGenerator;
 use uc_reporting::{export_table_to_csv, global_stats, render_summary, CaptchaStatsManager};
 use uc_browser::{launch, CdpSession, LaunchOptions};
+use uc_integrations::discovery::agent_browser::{AgentBrowserRunner, CaptureOptions};
+use uc_integrations::discovery::ask::AiSettings;
+use uc_integrations::discovery::cache::{default_cache_path, DiscoveryCache};
+use uc_integrations::discovery::DiscoveryManager;
 use uc_integrations::openrouter::{mask_key, OpenRouterClient, OpenRouterIntegration};
 use uc_captcha::dispatcher::CaptchaDispatcher;
 use uc_captcha::proxy_bridge::{is_proxy_healthy_at, proxy_defaults, build_proxy_config};
@@ -174,6 +178,35 @@ enum Command {
         #[arg(long)]
         root: Option<PathBuf>,
         /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Discover login selectors for a page with the AI pipeline.
+    Discover {
+        /// Login page URL.
+        url: String,
+        /// Settings file with keys, model, and Claude proxy configuration.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Comma-separated API keys; overrides the settings file.
+        #[arg(long)]
+        keys: Option<String>,
+        /// Model override.
+        #[arg(long)]
+        model: Option<String>,
+        /// Skip the accessibility capture and use the HTML fallback.
+        #[arg(long)]
+        html_only: bool,
+        /// Keep the browser window visible during capture.
+        #[arg(long)]
+        headed: bool,
+        /// Skip the SQLite result cache.
+        #[arg(long)]
+        no_cache: bool,
+        /// Project root for extension discovery and the default cache path.
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Emit the validated result as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -579,6 +612,30 @@ fn main() -> Result<()> {
         Command::Sessions { action } => sessions(action),
         Command::Extensions { root, json } => extensions(root, json),
         Command::Ai { action } => ai(action),
+
+        Command::Discover {
+            url,
+            config,
+            keys,
+            model,
+            html_only,
+            headed,
+            no_cache,
+            root,
+            json,
+        } => discover(
+            DiscoverOptions {
+                url,
+                config,
+                keys,
+                model,
+                html_only,
+                headed,
+                no_cache,
+                root,
+                json,
+            },
+        ),
         Command::ExtensionConfig {
             port,
             root,
@@ -1264,6 +1321,80 @@ fn extension_config(port: u16, root: Option<PathBuf>, timeout: u64, json: bool) 
             "not configured"
         }
     );
+    Ok(())
+}
+
+
+struct DiscoverOptions {
+    url: String,
+    config: Option<PathBuf>,
+    keys: Option<String>,
+    model: Option<String>,
+    html_only: bool,
+    headed: bool,
+    no_cache: bool,
+    root: Option<PathBuf>,
+    json: bool,
+}
+
+fn discover(options: DiscoverOptions) -> Result<()> {
+    let runtime = runtime()?;
+    let root = options.root.unwrap_or_else(uc_env::install_root);
+
+    let settings = match &options.config {
+        Some(path) => AppConfig::from_file(path)
+            .with_context(|| format!("loading settings from {}", path.display()))?,
+        None => get_config().as_ref().clone(),
+    };
+    let (resolved_keys, preferred_model) = resolve_ai_settings(options.keys, options.config.clone())?;
+
+    let ai = AiSettings {
+        api_keys: resolved_keys,
+        preferred_model: options.model.unwrap_or(preferred_model),
+        claude_proxy_url: settings.claude_proxy_url.clone(),
+        claude_proxy_model: settings.claude_proxy_model.clone(),
+        claude_proxy_enabled: settings.claude_proxy_enabled,
+        openrouter_url: None,
+    };
+
+    let capture = if options.html_only {
+        None
+    } else {
+        Some(CaptureOptions {
+            target_url: options.url.clone(),
+            proxy: None,
+            user_agent: None,
+            headless: !options.headed,
+            extensions: uc_env::discover_extension_dirs(&root),
+            developer_mode: true,
+            fields_sequence: Vec::new(),
+        })
+    };
+
+    let database_path = default_cache_path(&root);
+    let cache = if options.no_cache {
+        None
+    } else {
+        Some(DiscoveryCache::new(&database_path))
+    };
+    let manager = DiscoveryManager::new(ai, capture, AgentBrowserRunner::native(), cache, &database_path);
+
+    let result = runtime.block_on(manager.run(&options.url, &|message: &str| info!("{message}")));
+    let Some(result) = result else {
+        bail!("discovery produced no validated result for {}", options.url);
+    };
+
+    if options.json {
+        println!("{}", serde_json::to_string_pretty(&result.to_gui_dict())?);
+        return Ok(());
+    }
+    for (field, value) in result.to_gui_dict() {
+        println!("{field:<24} {value}");
+    }
+    let missing = result.missing_fields();
+    if !missing.is_empty() {
+        println!("missing                  {}", missing.join(", "));
+    }
     Ok(())
 }
 

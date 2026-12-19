@@ -20,7 +20,7 @@ filed verbatim as issues.
 | 3 | Heuristic kernel (`uc-kernel`) | ~725 + data | ✅ Done |
 | 4 | Converters (`uc-converters`) | 1 321 | ✅ Done |
 | 5 | Reporting, registry, personas, utilities | ~1 200 | ✅ Done |
-| 6 | Captcha services & integrations | ~990 | 🟨 Partial — providers, dispatcher, proxy bridge, OpenRouter client done; discovery manager waits on the discovery bridge |
+| 6 | Captcha services & integrations | ~990 | ✅ Done — providers, dispatcher, proxy bridge, OpenRouter client, discovery manager |
 | 7 | Browser kernel & stealth | ~4 300 | 🟨 Partial — launch, profile hygiene, tab pruning done; CDP session and stealth open |
 | 8 | Interaction engines | ~1 900 | 🟨 Partial — typing, pointer, scroll, network params, cookies, session registry, extension seeding and post-launch configuration done |
 | 9 | Discovery pipeline & squads | ~1 200 | 🟨 Partial — discovery bridge complete; squads and extension CRX handling open |
@@ -203,10 +203,9 @@ provider types are named constructors over it.
   decode-error break, text mode, persona wrapper; offline tests drive rotation
   and retries against a local mock server. The Python module has no token
   accounting to port.
-- ⬜ `P6-E4-T2` `engine/integrations/discovery_manager.py`: its cache read and
-  result persistence are thin SQLite helpers, but the pipeline it wraps
-  (`discovery_bridge.run_and_validate_cached`) is P9-E1 and unported, so the
-  manager lands with that module.
+- ✅ `P6-E4-T2` `uc-integrations::discovery::manager`: non-raising `run` over
+  the cached pipeline, provider/capture configuration, and persistence to the
+  `discovery_results` table with newest-first reads.
 
 **Exit gate P6:** live-call contract tests behind an opt-in feature flag
 (`--features live-network`) that are skipped without credentials; offline tests

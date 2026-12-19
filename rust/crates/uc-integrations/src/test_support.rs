@@ -134,3 +134,69 @@ fn parse_request(buffer: &[u8]) -> Option<RecordedRequest> {
         body,
     })
 }
+
+/// Write an `npx` shim that mirrors `SNAPSHOT_OUT` when set and exits zero.
+pub fn npx_shim(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::path::PathBuf;
+    if cfg!(windows) {
+        let path: PathBuf = dir.join("npx.cmd");
+        let content = ["@echo off",
+            "if not \"%SNAPSHOT_OUT%\"==\"\" echo %SNAPSHOT_OUT%",
+            "exit /b 0"]
+            .join("\r\n")
+            + "\r\n";
+        std::fs::write(&path, content).expect("shim");
+        path
+    } else {
+        let path: PathBuf = dir.join("npx");
+        std::fs::write(
+            &path,
+            "#!/bin/sh
+if [ -n \"$SNAPSHOT_OUT\" ]; then printf '%s' \"$SNAPSHOT_OUT\"; fi
+exit 0
+",
+        )
+        .expect("shim");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = std::fs::metadata(&path).expect("meta").permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(&path, permissions).expect("chmod");
+        }
+        path
+    }
+}
+
+/// Runner whose `npx` resolves to `dir`'s shim, optionally echoing a snapshot.
+pub fn agent_runner(
+    dir: &std::path::Path,
+    snapshot: Option<&str>,
+) -> crate::discovery::agent_browser::AgentBrowserRunner {
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    let existing = std::env::var("PATH").unwrap_or_default();
+    let mut runner = crate::discovery::agent_browser::AgentBrowserRunner::native()
+        .with_env("PATH", format!("{}{separator}{existing}", dir.display()));
+    if let Some(snapshot) = snapshot {
+        runner = runner.with_env("SNAPSHOT_OUT", snapshot);
+    }
+    runner
+}
+
+/// Canonical valid discovery payload.
+pub fn discovery_payload() -> String {
+    serde_json::json!({
+        "email_field": "#email",
+        "password_field": "#password",
+        "submit_button": "#submit",
+        "auth_pattern": 1,
+        "login_url": "https://login.test/",
+    })
+    .to_string()
+}
+
+/// Chat-completions envelope carrying `content` as the model reply.
+pub fn agent_reply(content: &str) -> String {
+    serde_json::json!({"choices": [{"message": {"role": "assistant", "content": content}}]})
+        .to_string()
+}

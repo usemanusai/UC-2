@@ -78,6 +78,7 @@ port. Release builds keep their defaults.
 | `uc sessions isolate <account> [--extensions] [--profile-directory …]` | Account-scoped session with seeded `Preferences` and a `--load-extension` argument |
 | `uc extensions [--root …] [--json]` | Unpacked extension directories, Chrome IDs, and the load argument |
 | `uc ai json <prompt>` / `text` / `persona` | OpenRouter call with key rotation and JSON enforcement; keys from `--keys`, `OPENROUTER_API_KEYS`, `OPENROUTER_API_KEY`, or `--config` |
+| `uc discover <url> [--html-only] [--no-cache] [--headed] [--json]` | AI selector discovery through the accessibility path and HTML fallback, cached and persisted |
 | `uc extension-config --port N [--root …] [--timeout N] [--json]` | Post-launch pass: open each extension's `popup.html` and write its `chrome.storage.local` defaults |
 | `uc network params [--seed N] [--json]` | Spoofed TLS/TCP/HTTP2 parameters and the JA4 cipher order |
 | `uc network cookies cookies.json [--url …]` | Inject a cookie array into a fresh browser session over CDP |
