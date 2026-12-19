@@ -33,6 +33,7 @@ pub mod session;
 pub mod launch;
 pub mod profile;
 pub mod process;
+pub mod reinstaller;
 
 pub use account::{
     matches_link, record_verdict, run_account_check, Account, CheckReport, CheckSettings,
@@ -75,4 +76,11 @@ pub use extension_config::{
 };
 pub use launch::{build_arguments, LaunchOptions};
 pub use process::{launch, Browser, TargetInfo};
+pub use reinstaller::{
+    is_automation_command_line, purge, rotate_hwid_with, should_rotate, uuid_v4,
+    wipe_fingerprint_state, BrowserReinstaller, HwidOptions, HwidOutcome, PortableReport,
+    PurgeOptions, PurgeReport, RegistryError, RegistryWriter, SystemRegistry, AUTOMATION_MARKERS,
+    DIGITAL_PRODUCT_ID_VALUE, FINGERPRINT_STATE_DIRS, FINGERPRINT_STATE_FILES, HWID_KEY,
+    MACHINE_GUID_VALUE, REGISTRY_CRYPTOGRAPHY, REGISTRY_CURRENT_VERSION,
+};
 pub use profile::{prepare_profile, ProfileOutcome};

@@ -210,6 +210,54 @@ impl ChromeDriverUpdater {
     }
 }
 
+/// Every directory `undetected_chromedriver` has ever cached a driver in.
+///
+/// Port of the candidate list in `purge_stale_chromedriver`: the Windows
+/// `APPDATA` and `LOCALAPPDATA` caches plus the two POSIX locations, so a tree
+/// created on either platform is cleared.
+pub fn driver_cache_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(root) = std::env::var_os("APPDATA") {
+        candidates.push(PathBuf::from(root).join("undetected_chromedriver"));
+    }
+    if let Some(root) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(root).join("undetected_chromedriver"));
+    }
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        let home = PathBuf::from(home);
+        candidates.push(
+            home.join(".local")
+                .join("share")
+                .join("undetected_chromedriver"),
+        );
+        candidates.push(home.join("undetected_chromedriver"));
+    }
+    candidates
+}
+
+/// Delete every cached driver and recreate each directory.
+///
+/// A fresh install is forced so the next launch downloads a driver matching the
+/// installed Chrome rather than reusing a stale one.
+pub fn purge_driver_caches() -> Vec<PathBuf> {
+    let mut purged = Vec::new();
+    for cache in driver_cache_candidates() {
+        if !cache.is_dir() {
+            continue;
+        }
+        if let Err(error) = std::fs::remove_dir_all(&cache) {
+            tracing::error!("[DriverCache] Failed to purge {}: {error}", cache.display());
+            continue;
+        }
+        if let Err(error) = std::fs::create_dir_all(&cache) {
+            tracing::warn!("[DriverCache] Recreating {} failed: {error}", cache.display());
+        }
+        tracing::info!("[DriverCache] Full purge of cache directory: {}", cache.display());
+        purged.push(cache);
+    }
+    purged
+}
+
 /// Platform key used by the Chrome-for-Testing index.
 pub fn chrome_for_testing_platform() -> &'static str {
     if cfg!(windows) {

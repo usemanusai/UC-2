@@ -4,7 +4,7 @@ Status of the Python → Rust port, measured file by file against the repository
 at `d94efa4`. “Parity” means the Rust module implements the same inputs,
 outputs, defaults, limits, and error strings, with tests asserting the contract.
 
-Ported surface: **14,838 of 35,455 Python lines (41.9%)**, or **71.1%** of the
+Ported surface: **15,120 of 35,455 Python lines (42.6%)**, or **72.4%** of the
 20,875 lines outside the 14,580-line Tkinter monolith, which is out of scope per
 the no-dashboard directive.
 
@@ -66,9 +66,10 @@ the no-dashboard directive.
 | `session_isolation.py` (`seed_profile_for_extensions`, `_collect_all_ext_dirs`, `get_extension_load_arg`, `get_isolated_session`) + `extension_configurator.py` (pre-launch half) | `uc-env::extensions`, `uc-browser::session` | Unpacked-extension discovery over `_ext_unpacked` then `chrome_extensions`, manifest validation, CRX `key` and `verified_contents.json` ID recovery, Chrome path-hash IDs (UTF-16LE upper-cased on Windows, UTF-8 elsewhere), `Preferences` seeding that skips the welcome flow and enables developer mode without touching `extensions.settings`, non-destructive toolbar pinning, comma-joined `--load-extension`, and the MD5 session key behind `get_isolated_session` |
 | `session_isolation.py` (registry core) | `uc-browser::session` | WAL registry schema, hardware-identity gate, profile reclamation with process kill, random 15000–25000 port allocation with bind check and 9222 fallback, encrypted directory/vector-clock columns, lookup, cleanup, purge-all, and stale purge. Extension seeding and `get_isolated_session` delegate to `uc-env::extensions`. |
 | `_unpack_crx_to_dir`, `_patch_rektcaptcha_defaults`, `_discover_all_extension_dirs`, `load_chrome_extensions` (`validator_pro_v2.py`) | `uc-env::crx` | Three-tier CRX3/ZIP unpack (`Cr24` v3 header, every `PK\x03\x04` offset, plain ZIP at 0) into `_ext_unpacked/<stem>_<md5[:8]>` with the modified-time+size hash and reuse path, rektCaptcha `!1`→`!0` default flip, `update_url` stripping and `_metadata` removal, the 23 skipped directories plus 4 skipped prefixes in the project-wide scan, async Auto-Force-On `chrome.storage.local` injection stripped and re-prepended idempotently, global rektCaptcha toggle, installed-extension recovery from Chrome profiles (`<ID>_from_profile`), and the merged comma-joined `--load-extension` value. `uc extensions --prepare` runs the whole pipeline |
+| `browser_reinstaller.py` | `uc-browser::reinstaller`, `uc-env::driver_updater` | Command-line-identified automation-Chrome kill (personal windows survive), driver-cache purge over the four `undetected_chromedriver` locations with recreation, Chrome `User Data` deletion, the 14 fingerprint directories plus 11 state files wiped recursively, and `MachineGuid`/`DigitalProductId` rotation guarded by the encrypted `global_hwid` vector clock with the two-sided divergence gate and the 10-attempt fallback. Registry access goes through a `RegistryWriter` trait so the flow is testable without elevation; `uc browser purge` / `rotate-hwid` / `reinstall-portable` expose it |
 | `engine/kernel/browser_factory.py` (remaining) | — | Retry ladder, extension set, short-path matching, `prewarm`; module is scored only when complete |
 
-Tests: 344 total (90 browser, 53 core, 8 kernel, 24 math, 13 converters,
+Tests: 352 total (98 browser, 53 core, 8 kernel, 24 math, 13 converters,
 21 reporting, 7 personas, 55 env, 18 captcha, 3 CLI, 52 integrations).
 `cargo test` is green.
 
