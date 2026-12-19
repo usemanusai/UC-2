@@ -22,7 +22,7 @@ filed verbatim as issues.
 | 5 | Reporting, registry, personas, utilities | ~1 200 | ✅ Done |
 | 6 | Captcha services & integrations | ~990 | 🟨 Partial — providers, dispatcher, proxy bridge done; OpenRouter/discovery manager open |
 | 7 | Browser kernel & stealth | ~4 300 | 🟨 Partial — launch, profile hygiene, tab pruning done; CDP session and stealth open |
-| 8 | Interaction engines | ~1 900 | 🟨 Partial — typing, pointer, scroll, network params, cookies, session registry done |
+| 8 | Interaction engines | ~1 900 | 🟨 Partial — typing, pointer, scroll, network params, cookies, session registry, extension seeding done |
 | 9 | Discovery pipeline & squads | ~1 200 | ⬜ Planned |
 | 10 | Orchestration, ingestion, delivery CLI | ~14 600 (minus UI) | ⬜ Planned |
 | 11 | Packaging, hardening, parity sign-off | — | ⬜ Planned |
@@ -346,8 +346,15 @@ driven (click/type/frame switch), and closed reliably 20× consecutively.
   vector-clock columns, lookup, cleanup, purge-all, stale purge, and registry
   snapshots. Tests cover allocation, clock increments, purge paths, and unique
   ports.
-- ⬜ Extension seeding (`seed_profile_for_extensions`), `get_extension_load_arg`,
-  and `get_isolated_session` remain and depend on the extension configurator.
+- ✅ Extension seeding (`uc-env::extensions`): discovery over `_ext_unpacked` and
+  `chrome_extensions`, manifest validation, CRX-key/`verified_contents`/path-hash
+  ID derivation for Windows and Unix, `Preferences` seeding (welcome-flow skip,
+  clean-exit markers, developer mode, privacy-sandbox consent) with
+  `extensions.settings` deliberately untouched, and non-destructive toolbar
+  pinning.
+- ✅ `get_extension_load_arg`/`get_isolated_session`: MD5 session key, port and
+  profile allocation, pre-launch seeding, comma-joined `--load-extension`, and
+  the `uc sessions isolate` / `uc extensions` CLI surfaces.
 - `P8-E3-T1` (L) Session directory allocation, profile seeding, Preferences
   write-ahead, toolbar pinning, cleanup registration.
 - `P8-E3-T2` (M) `SessionIsolationManager` DB schema and lifecycle (reuse
@@ -400,11 +407,15 @@ tests; session concurrency test; navigator driven against fixture page.
   fetch, DOM snapshot, selector validation.
 - `P9-E2-T3` (M) Journal/knowledge files contract (`discovery_squad/knowledge`).
 
-### P9-E3 · Extension configurator (`extension_configurator.py`, 685)
-- `P9-E3-T1` (L) CRX unpacking (header parse, ZIP fallback), `_patch_rektcaptcha_defaults`,
-  extension directory discovery, manifest validation.
-- `P9-E3-T2` (M) Chrome extension loading args and developer-mode enablement.
-- `P9-E3-T3` (S) `uc extension install/patch/list`.
+### P9-E3 · Extension configurator (`extension_configurator.py`, 685) — partial
+- ✅ `P9-E3-T1` directory discovery and manifest validation (`uc-env::extensions`);
+  CRX unpacking and `_patch_rektcaptcha_defaults` remain.
+- ✅ `P9-E3-T2` extension loading args and developer-mode enablement.
+- 🟨 `P9-E3-T3` `uc extensions` lists directories, derived IDs, and the load
+  argument; `install`/`patch` remain with CRX unpacking.
+- ⬜ Post-launch configuration: extension service-worker targets (active and
+  dormant), `Runtime.evaluate` `chrome.storage.local.set`, and the rektCaptcha
+  auto-open/auto-solve defaults with the Python retry window.
 
 **Exit gate P9:** fixture site discovery returns a validated `DiscoveryResult`;
 cache hit avoids a second model call; extension archive is patched and loadable.

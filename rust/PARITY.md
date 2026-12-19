@@ -4,7 +4,7 @@ Status of the Python → Rust port, measured file by file against the repository
 at `d94efa4`. “Parity” means the Rust module implements the same inputs,
 outputs, defaults, limits, and error strings, with tests asserting the contract.
 
-Ported surface: **7,851 of 35,455 Python lines (22.1%)**, or **37.6%** of the
+Ported surface: **8,197 of 35,455 Python lines (23.1%)**, or **39.3%** of the
 20,875 lines outside the 14,580-line Tkinter monolith, which is out of scope per
 the no-dashboard directive.
 
@@ -51,11 +51,12 @@ the no-dashboard directive.
 | `engine/kernel/browser_factory.py` (heuristic wiring) | `uc-browser::finder` | Corpus-driven field resolution through one `Runtime.evaluate` snapshot, `Probe` adaptation preserving kernel order/validation, page-text error matching with truncation, and container diagnostics |
 | `human_jitter.py` (typed input) | `uc-browser::interaction` | Cubic Bézier sampling with the Python easing default, QWERTY adjacency typo injection (4% per word, 150–300 ms pause, backspace, correction), WPM variance 50–250%, fBm delay noise (H=0.60, σ=0.8), 15% cognitive pauses, shifted-symbol weighting; CDP `Input.insertText`/`dispatchKeyEvent` replace `send_keys`. Randomized-control-point cursor paths, sine ease-in-out, 1–5 ms event pauses, 5% misclick-and-correct branch with viewport clamping, and fBm-modulated scrolling are ported; HID injection remains |
 | `network_stealth.py` (fingerprint + cookies) | `uc-browser::network` | HTTP/2 settings and window-update constants, entropy-driven JA4 cipher ordering, Gaussian-copula network parameters, CDP cookie injection with per-cookie tolerance. Socket/h2 patches, TLS context construction, proxy IP extraction, and GeoLite2 ASN checks remain |
-| `session_isolation.py` (registry core) | `uc-browser::session` | WAL registry schema, hardware-identity gate, profile reclamation with process kill, random 15000–25000 port allocation with bind check and 9222 fallback, encrypted directory/vector-clock columns, lookup, cleanup, purge-all, and stale purge. Extension seeding and `get_isolated_session` remain |
+| `session_isolation.py` (`seed_profile_for_extensions`, `_collect_all_ext_dirs`, `get_extension_load_arg`, `get_isolated_session`) + `extension_configurator.py` (pre-launch half) | `uc-env::extensions`, `uc-browser::session` | Unpacked-extension discovery over `_ext_unpacked` then `chrome_extensions`, manifest validation, CRX `key` and `verified_contents.json` ID recovery, Chrome path-hash IDs (UTF-16LE upper-cased on Windows, UTF-8 elsewhere), `Preferences` seeding that skips the welcome flow and enables developer mode without touching `extensions.settings`, non-destructive toolbar pinning, comma-joined `--load-extension`, and the MD5 session key behind `get_isolated_session` |
+| `session_isolation.py` (registry core) | `uc-browser::session` | WAL registry schema, hardware-identity gate, profile reclamation with process kill, random 15000–25000 port allocation with bind check and 9222 fallback, encrypted directory/vector-clock columns, lookup, cleanup, purge-all, and stale purge. Extension seeding and `get_isolated_session` delegate to `uc-env::extensions`. |
 | `engine/kernel/browser_factory.py` (remaining) | — | Retry ladder, extension set, short-path matching, `prewarm`; module is scored only when complete |
 
-Tests: 155 total (36 browser, 13 core, 8 kernel, 22 math, 11 converters,
-14 reporting, 7 personas, 26 env, 18 captcha). `cargo test` is green.
+Tests: 177 total (40 browser, 13 core, 8 kernel, 24 math, 11 converters,
+14 reporting, 7 personas, 40 env, 18 captcha, 2 CLI). `cargo test` is green.
 
 ## Not yet ported
 
@@ -69,11 +70,10 @@ the remaining work is explicit.
 | `engine/kernel/cloudflare_solver.py` | CDP frame clicking and Turnstile/interstitial interaction |
 | `engine/kernel/human_jitter.py` | Bézier cursor drift and Gaussian typing driven by the ported Langevin engine |
 | `engine/kernel/network_stealth.py` | Header ordering, TLS/HTTP2 fingerprint shaping |
-| `engine/kernel/session_isolation.py` | Chrome Preferences seeding and toolbar pinning |
 | `engine/kernel/hid_spoof.py` | Registry-level hardware ID rotation |
 | `engine/kernel/selector_discoverer.py`, `keyboard_navigator.py` | CDP selector discovery; tab/arrow-key navigation |
 | `engine/core/discovery_bridge.py`, `engine/integrations/*` | CrewAI squads, OpenRouter, Claude proxy orchestration |
-| `browser_reinstaller.py`, `extension_configurator.py` | CRX unpacking and rektCaptcha patching |
+| `browser_reinstaller.py`, `extension_configurator.py` (post-launch half) | CRX unpacking and patching; CDP service-worker discovery, `chrome.storage.local` injection, and rektCaptcha auto-open/auto-solve defaults |
 | `engine/integrations/openrouter_integration.py`, `discovery_manager` | Key rotation, token accounting, discovery orchestration (P6-E4) |
 | `validator_pro_v2.py` orchestration | `check_account`, ingestion pipeline, Telegram reporting, DB bootstrap |
 | Tkinter dashboard (`validator_pro_v2.py` widgets) | Out of scope per the “no dashboard/UI” directive |

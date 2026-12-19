@@ -75,6 +75,8 @@ port. Release builds keep their defaults.
 | `uc browser type --selector "#q" --text "…" [--seed N]` | Type with persona-derived WPM, fBm jitter, and typo corrections |
 | `uc browser click --selector "#b" [--url …] [--seed N]` | Bézier cursor path with misclick/correction, then click |
 | `uc sessions create <id>` / `list` / `cleanup <id>` / `purge [--stale N]` | Isolated session registry: ports, profile directories, and stale cleanup |
+| `uc sessions isolate <account> [--extensions] [--profile-directory …]` | Account-scoped session with seeded `Preferences` and a `--load-extension` argument |
+| `uc extensions [--root …] [--json]` | Unpacked extension directories, Chrome IDs, and the load argument |
 | `uc network params [--seed N] [--json]` | Spoofed TLS/TCP/HTTP2 parameters and the JA4 cipher order |
 | `uc network cookies cookies.json [--url …]` | Inject a cookie array into a fresh browser session over CDP |
 | `uc browser detect-error --kind invalid [--url …]` | Match an error category against live page text |
