@@ -182,6 +182,21 @@ enum Command {
         #[command(subcommand)]
         action: AiAction,
     },
+    /// Configure extension storage on a running Chrome (post-launch pass).
+    ExtensionConfig {
+        /// Chrome debugging port of the running instance.
+        #[arg(long)]
+        port: u16,
+        /// Project root holding the extension directories.
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Seconds to wait for extension targets.
+        #[arg(long, default_value_t = 20)]
+        timeout: u64,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Chrome process kernel diagnostics.
     Browser {
         #[command(subcommand)]
@@ -564,6 +579,12 @@ fn main() -> Result<()> {
         Command::Sessions { action } => sessions(action),
         Command::Extensions { root, json } => extensions(root, json),
         Command::Ai { action } => ai(action),
+        Command::ExtensionConfig {
+            port,
+            root,
+            timeout,
+            json,
+        } => extension_config(port, root, timeout, json),
         Command::Browser { action } => browser(action),
         Command::Update { action } => update(action),
         Command::Driver { action } => driver(action),
@@ -1203,6 +1224,47 @@ fn ai(action: AiAction) -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn extension_config(port: u16, root: Option<PathBuf>, timeout: u64, json: bool) -> Result<()> {
+    let runtime = runtime()?;
+    let root = root.unwrap_or_else(uc_env::install_root);
+    let dirs = uc_env::discover_extension_dirs(&root);
+    let report = runtime.block_on(uc_browser::configure_extensions_post_launch(
+        port,
+        &dirs,
+        Some(std::time::Duration::from_secs(timeout)),
+    ));
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "debug_port": report.debug_port,
+                "configured": report.configured,
+                "expected": report.expected,
+                "success": report.success(),
+                "error": report.error,
+            }))?
+        );
+        return Ok(());
+    }
+    println!("port       : {}", report.debug_port);
+    println!("configured : {}", report.configured.len());
+    for id in &report.configured {
+        println!("  {id}");
+    }
+    if let Some(error) = &report.error {
+        println!("error      : {error}");
+    }
+    println!(
+        "result     : {}",
+        if report.success() {
+            "configured"
+        } else {
+            "not configured"
+        }
+    );
+    Ok(())
 }
 
 fn cdp_session<T>(

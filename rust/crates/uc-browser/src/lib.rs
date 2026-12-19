@@ -17,6 +17,7 @@
 
 pub mod cdp;
 pub mod error;
+pub mod extension_config;
 pub mod finder;
 pub mod interaction;
 pub mod network;
@@ -39,6 +40,12 @@ pub use interaction::{
     typing_operations, MouseOutcome, ScrollStats, TypingOp, TypingStats,
 };
 pub use error::{BrowserError, BrowserResult};
+pub use extension_config::{
+    configure_extensions_post_launch, custom_extension_ids, extension_rules, rule_index_for_manifest,
+    rule_index_for_name,
+    storage_script, ConfigurationReport, ExtensionConfigurator, ExtensionRule,
+    DEFAULT_CONFIGURE_TIMEOUT, KNOWN_DEFAULT_IDS,
+};
 pub use launch::{build_arguments, LaunchOptions};
 pub use process::{launch, Browser, TargetInfo};
 pub use profile::{prepare_profile, ProfileOutcome};

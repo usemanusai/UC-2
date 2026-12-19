@@ -213,6 +213,10 @@ mod tests {
         let mut session = CdpSession::attach(&browser, Some("data:text/html"))
             .await
             .expect("attach");
+        session
+            .wait_for_ready_state("complete", Duration::from_secs(30))
+            .await
+            .expect("ready");
 
         let email = find_field(&mut session, FieldKind::Email)
             .await
