@@ -8,6 +8,7 @@
 
 pub mod cookies;
 pub mod credentials;
+pub mod pipeline;
 pub mod scanner;
 
 pub use credentials::{CredentialFileDetector, CredentialPair, PASSWORD_FILE_VARIANTS};

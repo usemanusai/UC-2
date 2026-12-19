@@ -448,10 +448,15 @@ cache hit avoids a second model call; extension archive is patched and loadable.
   workers, cancellation, and order-preserving global dedup. RAR archives are
   reported and skipped because no in-process reader exists, matching the
   reference's behaviour when `rarfile` is absent.
-- `P10-E1-T3` (M) `IngestionPipeline` + `populate_db_from_log_scan_batch`:
-  transactional batch insert, per-account cookie pairing, idempotency.
-- `P10-E1-T4` (M) DB schema/migrations for `accounts`, `results`, cookie paths,
-  indexes, and corruption handling (`_handle_db_corruption`, retries).
+- `P10-E1-T3` (M, **ported**) `IngestionPipeline` +
+  `populate_db_from_log_scan_batch` in `uc-core::ingestion::pipeline`:
+  validation with the 5% threshold, 500-record batches, cookie back-fill,
+  AES-GCM field encryption, HMAC tokens, idempotency; `uc ingest import
+  <sources…> --db accounts.db [--dry-run]`.
+- `P10-E1-T4` (M, **partial**) `accounts` schema, column migration, token index,
+  `.corrupt.<epoch>` rotation, `account_already_checked`, and
+  `get_cookie_path_for_account` are ported; the `results` table, the broader
+  migration set, and pool-backed writes are still open.
 
 ### P10-E2 · Action executor & lifecycle
 - `P10-E2-T1` (XL) `execute_rule_actions`: wait/click/type/scroll/submit,

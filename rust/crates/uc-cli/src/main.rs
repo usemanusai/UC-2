@@ -15,6 +15,9 @@ use tracing::info;
 use uc_core::config::{get_config, AppConfig};
 use uc_core::ingestion::cookies::{Cookie, CookieFileDetector};
 use uc_core::ingestion::credentials::{mask_password, CredentialFileDetector, CredentialPair};
+use uc_core::ingestion::pipeline::{
+    populate_db_from_log_scan_batch, setup_database, IngestionPipeline, ScannedRecord,
+};
 use uc_core::ingestion::scanner::{
     scan_sources_parallel, ScanCallbacks, ScanDelta, ScanHit, ScanOptions,
 };
@@ -338,6 +341,29 @@ enum IngestAction {
         /// Stop after this many distinct credentials.
         #[arg(long)]
         limit: Option<usize>,
+    },
+    /// Scan sources, validate the batch, and write it into an accounts database.
+    Import {
+        /// Folders, credential files, or `.zip` archives.
+        sources: Vec<String>,
+        /// SQLite database receiving the accounts.
+        #[arg(long)]
+        db: PathBuf,
+        /// Concurrent source workers.
+        #[arg(long, default_value_t = 4)]
+        workers: usize,
+        /// Recurse at most this many directory levels.
+        #[arg(long)]
+        max_depth: Option<usize>,
+        /// Encoding to try first for credential files.
+        #[arg(long, default_value = "auto")]
+        encoding: String,
+        /// Validate the batch without writing to the database.
+        #[arg(long)]
+        dry_run: bool,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -1870,7 +1896,77 @@ fn ingest(action: IngestAction) -> Result<()> {
             json,
             limit,
         } => ingest_scan(&sources, workers, max_depth, &encoding, json, limit),
+        IngestAction::Import {
+            sources,
+            db,
+            workers,
+            max_depth,
+            encoding,
+            dry_run,
+            json,
+        } => ingest_import(&sources, &db, workers, max_depth, &encoding, dry_run, json),
     }
+}
+
+fn ingest_import(
+    sources: &[String],
+    db: &Path,
+    workers: usize,
+    max_depth: Option<usize>,
+    encoding: &str,
+    dry_run: bool,
+    json: bool,
+) -> Result<()> {
+    if sources.is_empty() {
+        bail!("no sources given");
+    }
+    let (hits, _totals) = collect_scan(sources, workers, max_depth, encoding);
+    let records: Vec<ScannedRecord> = hits.into_iter().map(ScannedRecord::from).collect();
+    let valid = IngestionPipeline::process(&records)
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+
+    if dry_run {
+        if json {
+            let document = serde_json::json!({
+                "sources": sources.len(),
+                "validated": valid.len(),
+                "rejected": records.len() - valid.len(),
+                "dry_run": true,
+            });
+            println!("{}", serde_json::to_string_pretty(&document)?);
+        } else {
+            println!(
+                "{} record(s) validated, {} rejected (dry run; nothing written)",
+                valid.len(),
+                records.len() - valid.len()
+            );
+        }
+        return Ok(());
+    }
+
+    setup_database(db).with_context(|| format!("preparing {}", db.display()))?;
+    let (inserted, updated) = populate_db_from_log_scan_batch(&records, db, true)
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    if json {
+        let document = serde_json::json!({
+            "sources": sources.len(),
+            "db": db.display().to_string(),
+            "validated": valid.len(),
+            "rejected": records.len() - valid.len(),
+            "inserted": inserted,
+            "updated": updated,
+        });
+        println!("{}", serde_json::to_string_pretty(&document)?);
+    } else {
+        println!(
+            "{} inserted, {} back-filled cookie path(s) into {}; {} rejected",
+            inserted,
+            updated,
+            db.display(),
+            records.len() - valid.len()
+        );
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -1880,17 +1976,12 @@ struct ScanTotals {
     errors: usize,
 }
 
-fn ingest_scan(
+fn collect_scan(
     sources: &[String],
     workers: usize,
     max_depth: Option<usize>,
     encoding: &str,
-    json: bool,
-    limit: Option<usize>,
-) -> Result<()> {
-    if sources.is_empty() {
-        bail!("no sources given");
-    }
+) -> (Vec<ScanHit>, ScanTotals) {
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let totals = std::sync::Mutex::new(ScanTotals::default());
     let log = |message: &str| eprintln!("{message}");
@@ -1911,11 +2002,26 @@ fn ingest_scan(
     options.workers = workers;
     options.max_depth = max_depth;
     options.encoding = encoding.to_string();
-    let mut hits: Vec<ScanHit> = scan_sources_parallel(sources, &options);
+    let hits = scan_sources_parallel(sources, &options);
+    let totals = totals.into_inner().expect("scan totals");
+    (hits, totals)
+}
+
+fn ingest_scan(
+    sources: &[String],
+    workers: usize,
+    max_depth: Option<usize>,
+    encoding: &str,
+    json: bool,
+    limit: Option<usize>,
+) -> Result<()> {
+    if sources.is_empty() {
+        bail!("no sources given");
+    }
+    let (mut hits, totals) = collect_scan(sources, workers, max_depth, encoding);
     if let Some(limit) = limit {
         hits.truncate(limit);
     }
-    let totals = totals.into_inner().expect("scan totals");
 
     if json {
         let entries: Vec<serde_json::Value> = hits

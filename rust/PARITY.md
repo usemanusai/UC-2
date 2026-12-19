@@ -4,7 +4,7 @@ Status of the Python → Rust port, measured file by file against the repository
 at `d94efa4`. “Parity” means the Rust module implements the same inputs,
 outputs, defaults, limits, and error strings, with tests asserting the contract.
 
-Ported surface: **10,900 of 35,455 Python lines (30.7%)**, or **52.2%** of the
+Ported surface: **11,300 of 35,455 Python lines (31.9%)**, or **54.1%** of the
 20,875 lines outside the 14,580-line Tkinter monolith, which is out of scope per
 the no-dashboard directive.
 
@@ -36,6 +36,9 @@ the no-dashboard directive.
 | `engine/core/discovery_bridge.py` | `uc-integrations::discovery` | Two-mode `run_and_validate` (accessibility first, HTML fallback on any capture or model failure, fatal HTML-mode model errors, schema errors surfaced) and `run_and_validate_cached` (cache read before any work, write-back with swallowed failures) `_run_agent_browser` argument normalisation, global-flag hoisting, `&&` command chaining, offline→online retry, stealth env, process timeout; `_capture_accessibility_tree` cleanup/pre-warm/open/snapshot sequence, developer-mode toggle script, workflow-rule commands, extension loading; `_patch_rektcaptcha_defaults`; snapshot JSON parsing; plus the AI query, HTML fallback, prompts, and cache above. The runner prefers `pwsh` and falls back to Windows PowerShell 5.1, chaining with `; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }` there because 5.1 rejects `&&`; the reference hard-codes an optional binary. Extension directories are rektCaptcha-patched before loading |
  `_ask_ai` with the Claude proxy first and a single pass over the OpenRouter keys, one joined failure error, its own model/headers/defaults; `_fetch_page_html` with the Chrome user agent, 30 s timeout, and empty-string fallback; regex `_extract_dom_elements`/`_extract_attr` for inputs, buttons, button-like links, forms, selects and error containers with the 150-element cap; both prompt templates; and the 7-day `discovery_cache` with prune-on-read |
 | `engine/reporting/csv_exporter.py` | `uc-reporting::csv_export` | `^[A-Za-z_][A-Za-z0-9_]*$` guard raising `InvalidTableName`, `False` on empty table or failure, column order from the statement, `None` → empty field, Python float/bytes repr, minimal quoting, CRLF terminators, no file written when empty |
+| `IngestionPipeline`, `populate_db_from_log_scan_batch`, `populate_db_from_log_scan` (`validator_pro_v2.py`) | `uc-core::ingestion::pipeline` | Email/password/honeypot validation with the 5% batch rejection and its exact message, 500-record `INSERT OR IGNORE` batches with `cookie_path` back-fill through `credential_token`, AES-256-GCM field encryption for archive records under a per-process key, HMAC-SHA256 tokens, WAL/NORMAL pragmas with a 30 s busy timeout, and corruption rotation |
+| `_encrypt_field`, `_decrypt_field`, `_credential_token` (`validator_pro_v2.py`) | `uc-core::ingestion::pipeline` | `nonce(12) ‖ ciphertext ‖ tag(16)` blobs with a fresh nonce per call, legacy short blobs returned as UTF-8 or empty on decode failure, and the 64-character lowercase HMAC token over `email:password` |
+| `setup_database`, `_handle_db_corruption`, `account_already_checked`, `get_cookie_path_for_account` (`validator_pro_v2.py`) | `uc-core::ingestion::pipeline` | `accounts` table with `cookie_path`/`credential_token` column migrations and the token index, `.corrupt.<epoch>` rotation with removal fallback, and token-keyed reads that only return cookie paths that still exist |
 | `_scan_archive_source`, `_scan_folder_root`, `_scan_flat_cred_file`, `scan_sources_parallel`, `scan_logs_folder` (`validator_pro_v2.py`) | `uc-core::ingestion::scanner` | In-memory ZIP member scan for `Passwords/creds/credentials.txt` names, RAR reported and skipped, depth-limited folder walk with per-directory credential and cookie pairing, `[ZIP]`/`[RAR]` prefix stripping, worker clamp to sources and 32, cooperative cancellation, and order-preserving global dedup where a cookie path beats none; `uc ingest scan` prints masked results |
 | `CookieFileDetector` (`validator_pro_v2.py`) | `uc-core::ingestion::cookies` | JSON array or `cookies`/`Cookies`/`data` wrapper, Netscape rows with `int(float(expires))`, Chrome `cookies` and Firefox `moz_cookies` jars read from a temporary copy with the FILETIME → Unix conversion, header-gated text detection, adaptive `.json` scanning, and `uc ingest cookies` with redacted values |
 | `CredentialFileDetector` (`validator_pro_v2.py`) | `uc-core::ingestion::credentials` | 27 file-name variants, five separators (`email`, `:`, `|`, tab, redline blocks), 31 null passwords, label-skip list, URL/JSON/length rejects, case-insensitive login dedup, UTF-8 → UTF-16 (BOM) → Latin-1 → CP1252 decode chain, and `uc ingest credentials` with masked output |
@@ -63,7 +66,7 @@ the no-dashboard directive.
 | `session_isolation.py` (registry core) | `uc-browser::session` | WAL registry schema, hardware-identity gate, profile reclamation with process kill, random 15000–25000 port allocation with bind check and 9222 fallback, encrypted directory/vector-clock columns, lookup, cleanup, purge-all, and stale purge. Extension seeding and `get_isolated_session` delegate to `uc-env::extensions`. |
 | `engine/kernel/browser_factory.py` (remaining) | — | Retry ladder, extension set, short-path matching, `prewarm`; module is scored only when complete |
 
-Tests: 264 total (46 browser, 40 core, 8 kernel, 24 math, 13 converters,
+Tests: 276 total (46 browser, 52 core, 8 kernel, 24 math, 13 converters,
 14 reporting, 7 personas, 40 env, 18 captcha, 2 CLI, 52 integrations).
 `cargo test` is green.
 
@@ -86,6 +89,16 @@ the remaining work is explicit.
 | Tkinter dashboard (`validator_pro_v2.py` widgets) | Out of scope per the “no dashboard/UI” directive |
 
 ## Deliberate deviations
+
+- **Archive records stay marked through the parallel scan.** The reference's
+  `_scan_archive_source` tags its records `is_archive=True`, but
+  `scan_sources_parallel` rebuilds each result as `{email, password,
+  cookie_path}`, dropping the flag so archive passwords reach SQLite in
+  cleartext. The Rust scanner keeps the flag through the merge, so archive
+  records are encrypted as the zero-trust mandate intends.
+- **`uc ingest import` bootstraps the schema.** The reference expects the GUI
+  to have called `setup_database` during startup; the CLI calls it before the
+  first batch so a fresh database path works standalone.
 
 - **Z3 replaced by a ground-constraint checker.** The Python verifier only adds
   concrete equalities before `solver.check()`, so satisfiability equals the

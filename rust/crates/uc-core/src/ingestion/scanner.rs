@@ -34,6 +34,8 @@ pub struct ScanHit {
     pub password: String,
     /// Cookie jar paired with the credential, when the source carried one.
     pub cookie_path: Option<PathBuf>,
+    /// Whether the hit came from an archive, which triggers field encryption.
+    pub is_archive: bool,
 }
 
 /// Counters a scan reports as it progresses.
@@ -132,7 +134,8 @@ pub fn scan_sources_parallel(sources: &[String], options: &ScanOptions<'_>) -> V
 
     let workers = options.workers.clamp(1, MAX_WORKERS).min(sources.len());
     let cursor = Arc::new(Mutex::new(0usize));
-    let collected: Arc<Mutex<Vec<(String, String, Option<PathBuf>)>>> = Arc::new(Mutex::new(Vec::new()));
+    let collected: Arc<Mutex<Vec<(String, String, Option<PathBuf>, bool)>>> =
+        Arc::new(Mutex::new(Vec::new()));
     let index: Arc<Mutex<HashMap<(String, String), usize>>> = Arc::new(Mutex::new(HashMap::new()));
     let cancel = options.cancel;
 
@@ -169,10 +172,16 @@ pub fn scan_sources_parallel(sources: &[String], options: &ScanOptions<'_>) -> V
                                 if hit.cookie_path.is_some() && slot.2.is_none() {
                                     slot.2 = hit.cookie_path;
                                 }
+                                slot.3 |= hit.is_archive;
                             }
                             None => {
                                 index.insert(key, collected.len());
-                                collected.push((hit.email, hit.password, hit.cookie_path));
+                                collected.push((
+                                    hit.email,
+                                    hit.password,
+                                    hit.cookie_path,
+                                    hit.is_archive,
+                                ));
                             }
                         }
                     }
@@ -186,10 +195,11 @@ pub fn scan_sources_parallel(sources: &[String], options: &ScanOptions<'_>) -> V
         .unwrap_or_else(|shared| shared.lock().expect("scan results").clone());
     let hits: Vec<ScanHit> = collected
         .into_iter()
-        .map(|(email, password, cookie_path)| ScanHit {
+        .map(|(email, password, cookie_path, is_archive)| ScanHit {
             email,
             password,
             cookie_path,
+            is_archive,
         })
         .collect();
     (options.callbacks.log)(&format!(
@@ -275,6 +285,7 @@ pub fn scan_flat_cred_file(
                 email: pair.login,
                 password: pair.password,
                 cookie_path: None,
+                is_archive: false,
             });
         }
     }
@@ -405,6 +416,7 @@ pub fn scan_folder_root(
             email,
             password,
             cookie_path,
+            is_archive: false,
         })
         .collect()
 }
@@ -529,6 +541,7 @@ pub fn scan_archive_source(
                 email: pair.login,
                 password: pair.password,
                 cookie_path: None,
+                is_archive: true,
             });
         }
     }
@@ -649,6 +662,20 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].email, "zip@test.dev");
         assert_eq!(hits[0].cookie_path, None);
+    }
+
+    #[test]
+    fn archive_hits_keep_the_archive_flag_through_the_merge() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let archive = dir.path().join("logs.zip");
+        zip_archive(&archive, &[("Passwords.txt", "zip@test.dev:secret
+")]);
+        let cancel = AtomicBool::new(false);
+        let callbacks = silent_callbacks();
+        let options = ScanOptions::new(&cancel, &callbacks);
+        let hits = scan_sources_parallel(&[archive.to_string_lossy().into_owned()], &options);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].is_archive);
     }
 
     #[test]
