@@ -300,6 +300,48 @@ pub async fn type_text(
     Ok(true)
 }
 
+/// Capture the element matching `selector` as PNG bytes.
+///
+/// The clip rectangle comes from `getBoundingClientRect`, so the result matches
+/// Selenium's `element.screenshot_as_png`.
+pub async fn element_png(
+    page: &mut impl AutomationPage,
+    selector: &str,
+) -> Result<Vec<u8>, String> {
+    let rect = page
+        .js(&format!(
+            "(() => {{ const el = document.querySelector({}); if (!el) return null; const r = el.getBoundingClientRect(); return {{x: r.left, y: r.top, width: r.width, height: r.height}}; }})()",
+            js_string(selector)
+        ))
+        .await?;
+    let number = |key: &str| rect.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+    let width = number("width");
+    let height = number("height");
+    if width <= 0.0 || height <= 0.0 {
+        return Err(format!("selector '{selector}' has no visible box"));
+    }
+    let response = page
+        .cdp(
+            "Page.captureScreenshot",
+            json!({
+                "format": "png",
+                "clip": {
+                    "x": number("x"),
+                    "y": number("y"),
+                    "width": width,
+                    "height": height,
+                    "scale": 1,
+                }
+            }),
+        )
+        .await?;
+    let encoded = response
+        .get("data")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Page.captureScreenshot returned no data".to_string())?;
+    base64_decode(encoded).ok_or_else(|| "screenshot payload is not valid base64".to_string())
+}
+
 /// Click the first element matching `selector`.
 pub async fn click(page: &mut impl AutomationPage, selector: &str) -> Result<bool, String> {
     let value = page

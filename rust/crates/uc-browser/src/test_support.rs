@@ -26,6 +26,10 @@ pub struct ScriptedPage {
     scripts: Vec<String>,
     cdp_calls: Vec<(String, serde_json::Value)>,
     cdp_replies: std::collections::VecDeque<Result<serde_json::Value, String>>,
+    url: String,
+    ready_state: String,
+    captcha_widget: bool,
+    element_healthy: bool,
 }
 
 impl ScriptedPage {
@@ -39,6 +43,10 @@ impl ScriptedPage {
             scripts: Vec::new(),
             cdp_calls: Vec::new(),
             cdp_replies: std::collections::VecDeque::new(),
+            url: "https://app.test/login".to_string(),
+            ready_state: "complete".to_string(),
+            captcha_widget: false,
+            element_healthy: true,
         }
     }
 
@@ -65,6 +73,16 @@ impl ScriptedPage {
     /// Queue a failure.
     pub fn fail(&mut self, message: &str) {
         self.replies.push_back(Err(message.to_string()));
+    }
+
+    /// Set the URL reported by `location.href` probes.
+    pub fn set_url(&mut self, url: &str) {
+        self.url = url.to_string();
+    }
+
+    /// Set the value reported by `document.readyState` probes.
+    pub fn set_ready_state(&mut self, state: &str) {
+        self.ready_state = state.to_string();
     }
 
     /// Queue one DevTools reply.
@@ -108,6 +126,35 @@ impl Default for ScriptedPage {
 impl crate::page::AutomationPage for ScriptedPage {
     async fn js(&mut self, script: &str) -> Result<serde_json::Value, String> {
         self.scripts.push(script.to_string());
+        // Queued replies win; the probes below only answer when the queue is empty.
+        if self.replies.is_empty() {
+            if script.contains("rectCount") {
+                return Ok(if self.element_healthy {
+                    serde_json::json!({
+                        "rectCount": 1, "width": 140, "height": 32, "x": 20, "y": 40,
+                        "opacity": "1", "display": "block", "visibility": "visible",
+                        "left": "", "top": "", "textIndent": "0px", "mutated": false
+                    })
+                } else {
+                    serde_json::Value::Null
+                });
+            }
+            if script.contains("getBoundingClientRect") || script.contains("getClientRects") {
+                return Ok(serde_json::json!({"x": 20, "y": 40, "width": 140, "height": 32}));
+            }
+            if script.contains("location.href") {
+                return Ok(serde_json::Value::String(self.url.clone()));
+            }
+            if script.contains("document.readyState") {
+                return Ok(serde_json::Value::String(self.ready_state.clone()));
+            }
+            if script.contains("iframe[src*=") {
+                return Ok(serde_json::Value::Bool(self.captcha_widget));
+            }
+            if script.contains("g-recaptcha-response") {
+                return Ok(serde_json::Value::Null);
+            }
+        }
         match self.replies.pop_front() {
             Some(reply) => reply,
             None => Ok(self.fallback.clone()),
@@ -127,6 +174,11 @@ impl crate::page::AutomationPage for ScriptedPage {
             }
         }
         self.cdp_calls.push((method.to_string(), params));
+        if method == "Page.captureScreenshot" && self.cdp_replies.is_empty() {
+            return Ok(serde_json::json!({
+                "data": crate::page::base64_encode(b"PNGDATA")
+            }));
+        }
         match self.cdp_replies.pop_front() {
             Some(reply) => reply,
             None => Ok(serde_json::Value::Null),
