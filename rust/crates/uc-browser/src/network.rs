@@ -158,6 +158,7 @@ mod tests {
 
     #[tokio::test]
     async fn injects_cookies_into_a_real_browser() {
+        let _browser_guard = crate::test_support::chrome_test_lock();
         let Some(binary) = uc_env::find_chrome_binary() else {
             eprintln!("Chrome not installed; skipping cookie smoke test.");
             return;
