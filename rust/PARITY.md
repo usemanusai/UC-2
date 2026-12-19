@@ -37,6 +37,7 @@ the no-dashboard directive.
 | `engine/registry/captcha_stats.py` | `uc-reporting::captcha_stats` | Process-wide singleton (`OnceLock`) over `Mutex<CaptchaStats>`, JSON document with `indent=4`, `.tmp` + atomic replace, lenient load (missing keys defaulted), `record_request`/`success`/`failure`/`attempt`, deep-copy `get_stats`, `reset` |
 | `engine/registry/gui_captcha_stats.py` | `uc-reporting::render_summary` | Dashboard data path reimplemented as text for `uc stats`; widgets intentionally omitted per the no-UI directive |
 | `engine/personas/persona_generator.py` | `uc-personas::generator` | Full corpora (47 first names, 40 last names, 15 professions, 4 devices, 4 temperaments), circadian bands, beta/lognormal/gauss/uniform sampling, all clamps, tuple ranges, backstory synthesis, exact output keys (`type` first) |
+| `engine/integrations/openrouter_integration.py` | `uc-integrations::openrouter` | Single chat-completions client with trimmed key list, round-robin rotation on 429/401, 2 s/4 s/8 s exponential backoff, `response_format: json_object`, `HTTP-Referer`/`X-Title` headers, fence stripping, JSON-decode break (no retry), text mode without JSON enforcement, and the persona wrapper with its fallback document. Seeded with the Python defaults; the em-dash site title is a hyphen because HTTP headers are ASCII |
 | `locator.py` | `uc-env::paths` | Installation root (`UC_ROOT` → exe dir), absolute-path joining, Chrome `User Data` precedence, Chrome executable fallback |
 | `engine/utils/driver_config.py` | `uc-env::chrome` | Chrome discovery via standard paths and the `BLBeacon` registry key, PowerShell/`--version` probes, major-version parsing, driver cache lookup, `DriverConfig` |
 | `engine/utils/profile_editor.py` | `uc-env::profile` | Full Preferences template, extension pins, atomic seed, recursive merge, profile removal; unknown keys preserved on merge |
@@ -74,7 +75,7 @@ the remaining work is explicit.
 | `engine/kernel/selector_discoverer.py`, `keyboard_navigator.py` | CDP selector discovery; tab/arrow-key navigation |
 | `engine/core/discovery_bridge.py`, `engine/integrations/*` | CrewAI squads, OpenRouter, Claude proxy orchestration |
 | `browser_reinstaller.py`, `extension_configurator.py` (post-launch half) | CRX unpacking and patching; CDP service-worker discovery, `chrome.storage.local` injection, and rektCaptcha auto-open/auto-solve defaults |
-| `engine/integrations/openrouter_integration.py`, `discovery_manager` | Key rotation, token accounting, discovery orchestration (P6-E4) |
+| `engine/integrations/discovery_manager.py` | Discovery orchestration and result persistence; depends on the unported discovery bridge (P9-E1) |
 | `validator_pro_v2.py` orchestration | `check_account`, ingestion pipeline, Telegram reporting, DB bootstrap |
 | Tkinter dashboard (`validator_pro_v2.py` widgets) | Out of scope per the “no dashboard/UI” directive |
 

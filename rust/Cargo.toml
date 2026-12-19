@@ -10,6 +10,7 @@ members = [
     "crates/uc-env",
     "crates/uc-captcha",
     "crates/uc-browser",
+    "crates/uc-integrations",
     "crates/uc-cli",
 ]
 

@@ -21,6 +21,7 @@ uc-personas = { path = "../uc-personas" }
 uc-env = { path = "../uc-env" }
 uc-captcha = { path = "../uc-captcha" }
 uc-browser = { path = "../uc-browser" }
+uc-integrations = { path = "../uc-integrations" }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

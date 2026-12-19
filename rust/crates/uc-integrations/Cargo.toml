@@ -1,0 +1,20 @@
+[package]
+name = "uc-integrations"
+description = "AI service integrations: the OpenRouter chat client with key rotation, and the discovery orchestrator layered over it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true }
+reqwest = { workspace = true }
+uc-personas = { path = "../uc-personas" }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "io-util", "macros", "rt-multi-thread"] }
