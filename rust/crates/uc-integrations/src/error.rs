@@ -32,6 +32,14 @@ pub enum IntegrationError {
     /// The discovery cache could not be read or written.
     #[error("discovery cache error: {0}")]
     Cache(String),
+
+    /// The HTML-mode model call failed, which is fatal for the pipeline.
+    #[error("{0}")]
+    Pipeline(String),
+
+    /// The model output failed schema validation.
+    #[error("{0}")]
+    Validation(String),
 }
 
 /// Convenience alias for integration results.
