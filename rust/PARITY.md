@@ -4,7 +4,7 @@ Status of the Python → Rust port, measured file by file against the repository
 at `d94efa4`. “Parity” means the Rust module implements the same inputs,
 outputs, defaults, limits, and error strings, with tests asserting the contract.
 
-Ported surface: **8,871 of 35,455 Python lines (25.0%)**, or **42.5%** of the
+Ported surface: **9,195 of 35,455 Python lines (25.9%)**, or **44.0%** of the
 20,875 lines outside the 14,580-line Tkinter monolith, which is out of scope per
 the no-dashboard directive.
 
@@ -33,7 +33,8 @@ the no-dashboard directive.
 | `ProxyRotator` (`validator_pro_v2.py`) | `uc-core::proxy::ProxyRotator` | Exact validation regex, round-robin/random, 3-failure skip, scheme formatting, failure counters |
 
 | `engine/converters/config_converter.py` | `uc-converters` | Native ↔ `.loli` / `.svb` / `.opk`; OPK ZIP layouts, plain-text fallback, selector derivation from JSON/form bodies, EXECUTEJS analysis, KEYCHECK mapping, PARSE blocks, FIELD transforms, headers, proxy credentials, CAPTCHA dispatch; JSON key order preserved |
-| `engine/core/discovery_bridge.py` (AI query, HTML fallback, prompts, cache) | `uc-integrations::discovery` | `_ask_ai` with the Claude proxy first and a single pass over the OpenRouter keys, one joined failure error, its own model/headers/defaults; `_fetch_page_html` with the Chrome user agent, 30 s timeout, and empty-string fallback; regex `_extract_dom_elements`/`_extract_attr` for inputs, buttons, button-like links, forms, selects and error containers with the 150-element cap; both prompt templates; and the 7-day `discovery_cache` with prune-on-read |
+| `engine/core/discovery_bridge.py` (everything but `run_and_validate`) | `uc-integrations::discovery` | `_run_agent_browser` argument normalisation, global-flag hoisting, `&&` command chaining, offline→online retry, stealth env, process timeout; `_capture_accessibility_tree` cleanup/pre-warm/open/snapshot sequence, developer-mode toggle script, workflow-rule commands, extension loading; `_patch_rektcaptcha_defaults`; snapshot JSON parsing; plus the AI query, HTML fallback, prompts, and cache above. The runner prefers `pwsh` and falls back to Windows PowerShell 5.1, since the reference hard-codes an optional binary |
+ `_ask_ai` with the Claude proxy first and a single pass over the OpenRouter keys, one joined failure error, its own model/headers/defaults; `_fetch_page_html` with the Chrome user agent, 30 s timeout, and empty-string fallback; regex `_extract_dom_elements`/`_extract_attr` for inputs, buttons, button-like links, forms, selects and error containers with the 150-element cap; both prompt templates; and the 7-day `discovery_cache` with prune-on-read |
 | `engine/reporting/csv_exporter.py` | `uc-reporting::csv_export` | `^[A-Za-z_][A-Za-z0-9_]*$` guard raising `InvalidTableName`, `False` on empty table or failure, column order from the statement, `None` → empty field, Python float/bytes repr, minimal quoting, CRLF terminators, no file written when empty |
 | `engine/registry/captcha_stats.py` | `uc-reporting::captcha_stats` | Process-wide singleton (`OnceLock`) over `Mutex<CaptchaStats>`, JSON document with `indent=4`, `.tmp` + atomic replace, lenient load (missing keys defaulted), `record_request`/`success`/`failure`/`attempt`, deep-copy `get_stats`, `reset` |
 | `engine/registry/gui_captcha_stats.py` | `uc-reporting::render_summary` | Dashboard data path reimplemented as text for `uc stats`; widgets intentionally omitted per the no-UI directive |
@@ -57,8 +58,8 @@ the no-dashboard directive.
 | `session_isolation.py` (registry core) | `uc-browser::session` | WAL registry schema, hardware-identity gate, profile reclamation with process kill, random 15000–25000 port allocation with bind check and 9222 fallback, encrypted directory/vector-clock columns, lookup, cleanup, purge-all, and stale purge. Extension seeding and `get_isolated_session` delegate to `uc-env::extensions`. |
 | `engine/kernel/browser_factory.py` (remaining) | — | Retry ladder, extension set, short-path matching, `prewarm`; module is scored only when complete |
 
-Tests: 205 total (40 browser, 13 core, 8 kernel, 24 math, 11 converters,
-14 reporting, 7 personas, 40 env, 18 captcha, 4 CLI, 26 integrations).
+Tests: 218 total (40 browser, 13 core, 8 kernel, 24 math, 11 converters,
+14 reporting, 7 personas, 40 env, 18 captcha, 4 CLI, 39 integrations).
 `cargo test` is green.
 
 ## Not yet ported
@@ -75,7 +76,7 @@ the remaining work is explicit.
 | `engine/kernel/network_stealth.py` | Header ordering, TLS/HTTP2 fingerprint shaping |
 | `engine/kernel/hid_spoof.py` | Registry-level hardware ID rotation |
 | `engine/kernel/selector_discoverer.py`, `keyboard_navigator.py` | CDP selector discovery; tab/arrow-key navigation |
-| `engine/core/discovery_bridge.py` (remainder) | agent-browser capture (`_capture_accessibility_tree`, `_run_agent_browser`, rektCaptcha patching) and the `run_and_validate` pipeline |
+| `engine/core/discovery_bridge.py` (remainder) | the `run_and_validate` / `run_and_validate_cached` pipeline that scores the accessibility path against the HTML fallback |
 | `browser_reinstaller.py`, `extension_configurator.py` (post-launch half) | CRX unpacking and patching; CDP service-worker discovery, `chrome.storage.local` injection, and rektCaptcha auto-open/auto-solve defaults |
 | `engine/integrations/discovery_manager.py` | Discovery orchestration and result persistence; depends on the unported discovery bridge (P9-E1) |
 | `validator_pro_v2.py` orchestration | `check_account`, ingestion pipeline, Telegram reporting, DB bootstrap |
