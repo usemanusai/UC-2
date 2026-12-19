@@ -112,9 +112,16 @@ impl CdpSession {
             BrowserError::DevTools(format!("target {} exposes no WebSocket URL", target.id))
         })?;
         let mut session = Self::connect(&url).await?;
-        session
+        if let Err(error) = session
             .wait_for_ready_state("complete", Duration::from_secs(30))
-            .await?;
+            .await
+        {
+            // A page that never reaches "complete" (long polling, a stuck
+            // subresource) must not fail the attach: the Python validator logs
+            // "Page load wait timed out" and keeps going, and every action has
+            // its own readiness or timeout.
+            tracing::warn!("[CDP] Page load wait timed out for {}: {error}", target.id);
+        }
         Ok(session)
     }
 
