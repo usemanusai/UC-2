@@ -354,7 +354,7 @@ pub fn kill_chrome_processes_for_profile(user_data_dir: impl AsRef<Path>) -> usi
 
     #[cfg(windows)]
     {
-        let escaped = directory.replace('\'', "''");
+        let escaped = powershell_like_literal(&directory);
         let script = format!(
             "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | Where-Object {{ $_.CommandLine -like '*{escaped}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force; Write-Output $_.ProcessId }}"
         );
@@ -366,15 +366,46 @@ pub fn kill_chrome_processes_for_profile(user_data_dir: impl AsRef<Path>) -> usi
 
     #[cfg(not(windows))]
     {
-        let Some(pids) = command_output("pgrep", &["-f", &directory], Duration::from_secs(10)) else {
+        let pattern = posix_regex_literal(&directory);
+        let Some(pids) = command_output("pgrep", &["-f", &pattern], Duration::from_secs(10)) else {
             return 0;
         };
         let count = pids.lines().filter(|line| !line.trim().is_empty()).count();
         if count > 0 {
-            let _ = command_output("pkill", &["-f", &directory], Duration::from_secs(10));
+            let _ = command_output("pkill", &["-f", &pattern], Duration::from_secs(10));
         }
         count
     }
+}
+
+/// Escape PowerShell wildcard metacharacters for a `-like` literal.
+#[cfg(windows)]
+fn powershell_like_literal(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        if matches!(character, '`' | '*' | '?' | '[' | ']') {
+            escaped.push('`');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
+/// Escape POSIX extended-regex metacharacters so `pgrep -f`/`pkill -f` match the
+/// profile path literally instead of treating dots and brackets as operators.
+#[cfg(not(windows))]
+fn posix_regex_literal(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        if matches!(
+            character,
+            '\\' | '.' | '[' | ']' | '(' | ')' | '{' | '}' | '*' | '+' | '?' | '^' | '$' | '|'
+        ) {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
 }
 
 fn command_output(program: &str, arguments: &[&str], timeout: Duration) -> Option<String> {

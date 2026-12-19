@@ -1026,35 +1026,38 @@ pub fn derive_selectors_from_body(body: &str) -> (Option<String>, Option<String>
 }
 
 fn urldecode(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
+    // Decode into bytes first so multi-byte UTF-8 sequences (and malformed
+    // percent escapes) are handled without slicing at non-character boundaries.
     let bytes = value.as_bytes();
+    let mut decoded: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut index = 0usize;
     while index < bytes.len() {
         match bytes[index] {
             b'%' if index + 2 < bytes.len() => {
-                let hex = &value[index + 1..index + 3];
-                match u8::from_str_radix(hex, 16) {
-                    Ok(byte) => {
-                        out.push(byte as char);
+                let high = (bytes[index + 1] as char).to_digit(16);
+                let low = (bytes[index + 2] as char).to_digit(16);
+                match (high, low) {
+                    (Some(high), Some(low)) => {
+                        decoded.push((high * 16 + low) as u8);
                         index += 3;
                     }
-                    Err(_) => {
-                        out.push('%');
+                    _ => {
+                        decoded.push(b'%');
                         index += 1;
                     }
                 }
             }
             b'+' => {
-                out.push(' ');
+                decoded.push(b' ');
                 index += 1;
             }
             other => {
-                out.push(other as char);
+                decoded.push(other);
                 index += 1;
             }
         }
     }
-    out
+    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 /// Extract DOM selectors from an `EXECUTEJS` block.
@@ -1137,5 +1140,24 @@ pub fn parse_any(raw: &str, format: ConfigFormat) -> Result<NativeConfig, Conver
         ConfigFormat::Opk => Err(ConverterError::Unsupported(
             "OPK input must be supplied as archive bytes".to_string(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod urldecode_tests {
+    use super::urldecode;
+
+    #[test]
+    fn decodes_utf8_percent_sequences() {
+        assert_eq!(urldecode("%C3%A9"), "é");
+        assert_eq!(urldecode("a+b%20c"), "a b c");
+        assert_eq!(urldecode("naïve"), "naïve");
+    }
+
+    #[test]
+    fn malformed_escapes_do_not_panic() {
+        assert_eq!(urldecode("%€"), "%€");
+        assert_eq!(urldecode("%zz"), "%zz");
+        assert_eq!(urldecode("%"), "%");
     }
 }

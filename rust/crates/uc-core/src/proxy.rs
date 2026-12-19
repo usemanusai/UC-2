@@ -283,19 +283,33 @@ pub struct ProxySourceWorker {
     rotator: Arc<ProxyRotator>,
     proxy_mode: RotationMode,
     stop: Arc<Notify>,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Handle returned by [`ProxySourceWorker::spawn`].
 pub struct ProxySourceHandle {
     stop: Arc<Notify>,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl ProxySourceHandle {
     /// Signal the worker to stop and await its exit.
+    ///
+    /// The cancellation flag is persistent, so a stop issued before the worker
+    /// is first polled (or while it is fetching) is still observed.
     pub async fn stop(self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         self.stop.notify_waiters();
-        let _ = tokio::time::timeout(Duration::from_secs(5), self.task).await;
+        let mut task = self.task;
+        if tokio::time::timeout(Duration::from_secs(5), &mut task)
+            .await
+            .is_err()
+        {
+            task.abort();
+            let _ = task.await;
+        }
     }
 }
 
@@ -313,19 +327,22 @@ impl ProxySourceWorker {
             rotator,
             proxy_mode,
             stop: Arc::new(Notify::new()),
+            cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
     /// Start the refresh loop.
     pub fn spawn(self) -> ProxySourceHandle {
         let stop = self.stop.clone();
+        let cancelled = self.cancelled.clone();
+        let cancelled_handle = cancelled.clone();
         let task = tokio::spawn(async move {
             info!(
                 "ProxySourceWorker started. Fetching from {} every {}s.",
                 self.source_url,
                 self.update_interval.as_secs()
             );
-            loop {
+            while !cancelled.load(std::sync::atomic::Ordering::SeqCst) {
                 if let Err(err) = self.fetch_and_update().await {
                     error!("ProxySourceWorker failed to update proxies: {err}");
                 }
@@ -336,7 +353,11 @@ impl ProxySourceWorker {
             }
             info!("ProxySourceWorker stopped.");
         });
-        ProxySourceHandle { stop, task }
+        ProxySourceHandle {
+            stop,
+            cancelled: cancelled_handle,
+            task,
+        }
     }
 
     async fn fetch_and_update(&self) -> UcResult<()> {

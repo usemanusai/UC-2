@@ -381,6 +381,40 @@ fn verification_rejects_bounds_and_order() {
     assert!(report.unsat_core.iter().any(|entry| entry.contains("email_before_password")));
 }
 
+#[test]
+fn persistence_keeps_positive_dimensional_features() {
+    let points = vec![
+        vec![0.0, 0.0],
+        vec![1.0, 0.0],
+        vec![1.0, 1.0],
+        vec![0.0, 1.0],
+    ];
+    let pairs = compute_persistence_homology(&points, 2.0).expect("homology");
+
+    let h1: Vec<_> = pairs.iter().filter(|(dimension, _)| *dimension == 1).collect();
+    assert_eq!(h1.len(), 1, "square should have one H1 class: {pairs:?}");
+    let (birth, death) = h1[0].1;
+    assert!((birth - 1.0).abs() < 1e-9, "birth {birth}");
+    assert!((death - 2f64.sqrt()).abs() < 1e-9, "death {death}");
+
+    let essential_h0 = pairs
+        .iter()
+        .filter(|(dimension, (_, death))| *dimension == 0 && death.is_infinite())
+        .count();
+    assert_eq!(essential_h0, 1);
+}
+
+#[test]
+fn non_interactive_actions_ignore_supplied_coordinates() {
+    let verifier = ActionVerifier::new(1920, 1080);
+    let actions: Vec<UiAction> = serde_json::from_str(
+        r#"[{"type":"wait","timestamp":0},{"type":"submit","timestamp":400}]"#,
+    )
+    .expect("actions");
+    let report = verifier.verify_sequence(&actions);
+    assert!(report.is_valid, "{}", report.message);
+}
+
 fn tempfile_dir() -> std::path::PathBuf {
     let base = std::env::temp_dir().join(format!("uc-math-tests-{}", std::process::id()));
     std::fs::create_dir_all(&base).unwrap();

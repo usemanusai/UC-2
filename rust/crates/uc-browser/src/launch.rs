@@ -149,10 +149,18 @@ fn absolute_lowercase(path: &Path) -> String {
             .map(|cwd| cwd.join(path))
             .unwrap_or_else(|_| path.to_path_buf())
     };
-    // `os.path.abspath` collapses trailing separators; rebuild from components.
+    // Resolve symlinks when possible, then collapse `.`/`..` lexically so
+    // `.../User Data/Default/..` cannot slip past the isolation guard.
+    let resolved = std::fs::canonicalize(&absolute).unwrap_or(absolute);
     let mut collapsed = std::path::PathBuf::new();
-    for component in absolute.components() {
-        collapsed.push(component.as_os_str());
+    for component in resolved.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                collapsed.pop();
+            }
+            other => collapsed.push(other.as_os_str()),
+        }
     }
     let normalized = collapsed.to_string_lossy().replace('/', "\\");
     if cfg!(windows) {
@@ -318,6 +326,13 @@ mod tests {
             default
         ));
         assert!(!redirects_default_profile(Path::new(""), default));
+        assert!(
+            redirects_default_profile(
+                &default.join("Default").join(".."),
+                default
+            ),
+            "parent components must not bypass the guard"
+        );
     }
 
     #[test]
