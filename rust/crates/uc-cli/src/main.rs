@@ -43,8 +43,12 @@ use uc_personas::StealthPersonaGenerator;
 use uc_reporting::delivery::{truncate_message, TelegramClient, TelegramTransport};
 use uc_reporting::{export_table_to_csv, global_stats, render_summary, CaptchaStatsManager};
 use uc_browser::account::{
-    record_verdict, run_account_check, Account, CheckSettings, NoDiscovery, NoHooks,
+    record_verdict, run_account_check, Account, CheckReport, CheckSettings, NoDiscovery, NoHooks,
     ResultSink, SelectorSet, Verdict,
+};
+use uc_browser::orchestrator::{
+    run_account_checks, AccountRunner, OrchestrationSettings, ProgressReporter, RunControl,
+    ScheduledAccount,
 };
 use uc_browser::locators::{ensure_session, safe_find, text_in_all_frames};
 use uc_browser::rules::{execute_rule_actions, trigger_lifecycle_hook, RuleAi, RuleContext};
@@ -314,6 +318,9 @@ enum Command {
         /// Pacing and last-resort options.
         #[command(flatten)]
         pacing: CheckPacingArgs,
+        /// Accounts database used to skip completed logins and record new ones.
+        #[arg(long)]
+        db: Option<PathBuf>,
         /// Only check the first N accounts.
         #[arg(long)]
         limit: Option<usize>,
@@ -870,6 +877,7 @@ fn main() -> Result<()> {
             selectors,
             links,
             pacing,
+            db,
             limit,
             headed,
             json,
@@ -880,6 +888,7 @@ fn main() -> Result<()> {
             selectors,
             links,
             pacing,
+            db,
             limit,
             headed,
             json,
@@ -2135,6 +2144,7 @@ struct CheckArgs {
     selectors: CheckSelectorArgs,
     links: CheckLinkArgs,
     pacing: CheckPacingArgs,
+    db: Option<PathBuf>,
     limit: Option<usize>,
     headed: bool,
     json: bool,
@@ -2222,47 +2232,57 @@ fn check_accounts(args: CheckArgs) -> Result<()> {
     let binary = uc_env::find_chrome_binary()
         .context("Chrome is not installed; install Chrome or set UC_CHROME_BINARY")?;
     let sink = ResultSink::new(args.results.clone());
+    let db = args.db.clone();
+    let control = RunControl::new();
     let runtime = runtime()?;
-    let outcomes = runtime.block_on(async {
-        let mut outcomes = Vec::new();
-        for (position, account) in accounts.iter().enumerate() {
-            let profile_dir = uc_env::install_root()
-                .join("temp_sessions")
-                .join(format!("_uc_check_{}_{}", std::process::id(), position));
-            let options = LaunchOptions::new(binary.clone(), profile_dir)
-                .with_headless(!args.headed)
-                .with_start_url(args.url.clone());
-            let browser = launch(&options).await.context("launching Chrome")?;
-            let mut page = CdpSession::attach(&browser, Some(args.url.as_str()))
-                .await
-                .context("attaching to Chrome over CDP")?;
-            let mut solver = VisionCaptchaSolver {
-                client: uc_integrations::openrouter::OpenRouterClient::new(
-                    config.openrouter_keys.clone(),
+    let mut runner = ChromeRunner {
+        binary,
+        url: args.url.clone(),
+        settings: settings.clone(),
+        keys: config.openrouter_keys.clone(),
+        model: vision_model(&config),
+        headed: args.headed,
+    };
+    let mut reporter = ConsoleReporter { json: args.json };
+    let summary = runtime.block_on(async {
+        run_account_checks(
+            &mut runner,
+            &accounts,
+            &OrchestrationSettings::default(),
+            &control,
+            &mut reporter,
+            |account| match db.as_deref() {
+                Some(path) => uc_core::ingestion::pipeline::account_already_checked(
+                    &account.email,
+                    &account.password,
+                    path,
+                    true,
                 ),
-                model: vision_model(&config),
-            };
-            let mut discovery = NoDiscovery;
-            let mut hooks = NoHooks;
-            let report = run_account_check(
-                &mut page,
-                &mut solver,
-                &mut discovery,
-                &mut hooks,
-                account,
-                &args.url,
-                &settings,
-            )
-            .await;
-            let files = record_verdict(&sink, &report.verdict, account);
-            outcomes.push((account.clone(), report, files));
-            let _ = browser.prune_tabs(None, None).await;
-            drop(browser);
-        }
-        Ok::<Vec<(Account, uc_browser::account::CheckReport, Vec<std::path::PathBuf>)>, anyhow::Error>(
-            outcomes,
+                None => false,
+            },
         )
-    })?;
+        .await
+    });
+
+    let outcomes: Vec<(Account, CheckReport, Vec<std::path::PathBuf>)> = summary
+        .results
+        .iter()
+        .map(|(account, report)| {
+            let files = record_verdict(&sink, &report.verdict, account);
+            if let Some(path) = db.as_deref() {
+                if report.verdict.is_valid() {
+                    let _ = uc_core::ingestion::pipeline::mark_account_checked(
+                        &account.email,
+                        &account.password,
+                        None,
+                        path,
+                        true,
+                    );
+                }
+            }
+            (account.clone(), report.clone(), files)
+        })
+        .collect();
 
     for (account, report, files) in &outcomes {
         if args.json {
@@ -2298,9 +2318,127 @@ fn check_accounts(args: CheckArgs) -> Result<()> {
         .filter(|(_, report, _)| report.verdict.is_valid())
         .count();
     if !args.json {
-        println!("{valid} valid of {} checked", outcomes.len());
+        println!(
+            "{valid} valid of {} checked, {} skipped{}",
+            outcomes.len(),
+            summary.skipped,
+            if summary.stopped { ", stopped early" } else { "" }
+        );
     }
     Ok(())
+}
+
+struct ChromeRunner {
+    binary: PathBuf,
+    url: String,
+    settings: CheckSettings,
+    keys: Vec<String>,
+    model: String,
+    headed: bool,
+}
+
+impl AccountRunner for ChromeRunner {
+    async fn run(&mut self, account: &Account, _index: usize, _total: usize) -> CheckReport {
+        let profile_dir = uc_env::install_root()
+            .join("temp_sessions")
+            .join(format!(
+                "_uc_check_{}_{}",
+                std::process::id(),
+                account
+                    .email
+                    .chars()
+                    .map(|character| if character.is_ascii_alphanumeric() {
+                        character
+                    } else {
+                        '_'
+                    })
+                    .collect::<String>()
+            ));
+        let options = LaunchOptions::new(self.binary.clone(), profile_dir)
+            .with_headless(!self.headed)
+            .with_start_url(self.url.clone());
+        let browser = match launch(&options).await {
+            Ok(browser) => browser,
+            Err(error) => {
+                return CheckReport {
+                    verdict: Verdict::Aborted(format!("launching Chrome failed: {error}")),
+                    final_url: String::new(),
+                    diagnostics: Vec::new(),
+                }
+            }
+        };
+        let mut page = match CdpSession::attach(&browser, Some(self.url.as_str())).await {
+            Ok(page) => page,
+            Err(error) => {
+                return CheckReport {
+                    verdict: Verdict::Aborted(format!("attaching over CDP failed: {error}")),
+                    final_url: String::new(),
+                    diagnostics: Vec::new(),
+                };
+            }
+        };
+        let mut solver = VisionCaptchaSolver {
+            client: uc_integrations::openrouter::OpenRouterClient::new(self.keys.clone()),
+            model: self.model.clone(),
+        };
+        let mut discovery = NoDiscovery;
+        let mut hooks = NoHooks;
+        let report = run_account_check(
+            &mut page,
+            &mut solver,
+            &mut discovery,
+            &mut hooks,
+            account,
+            &self.url,
+            &self.settings,
+        )
+        .await;
+        let _ = browser.prune_tabs(None, None).await;
+        drop(browser);
+        report
+    }
+}
+
+struct ConsoleReporter {
+    json: bool,
+}
+
+impl ProgressReporter for ConsoleReporter {
+    fn started(&mut self, scheduled: &ScheduledAccount, total: usize) {
+        if !self.json {
+            eprintln!(
+                "Checking account {}/{}: {}",
+                scheduled.index, total, scheduled.account.email
+            );
+        }
+    }
+
+    fn finished(&mut self, scheduled: &ScheduledAccount, report: &CheckReport) {
+        if !self.json {
+            eprintln!("{}: {}", scheduled.account.email, report.verdict.label());
+        }
+    }
+
+    fn skipped(&mut self, scheduled: &ScheduledAccount) {
+        if !self.json {
+            eprintln!(
+                "Skipping already-checked account: {}",
+                scheduled.account.email
+            );
+        }
+    }
+
+    fn paused(&mut self) {
+        if !self.json {
+            eprintln!("Script is paused. Waiting to resume...");
+        }
+    }
+
+    fn stopped(&mut self, remaining: usize) {
+        if !self.json {
+            eprintln!("Force Stop activated. {remaining} account(s) not checked.");
+        }
+    }
 }
 
 fn vision_model(config: &AppConfig) -> String {

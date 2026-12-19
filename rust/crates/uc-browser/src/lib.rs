@@ -25,6 +25,7 @@ pub mod finder;
 pub mod interaction;
 pub mod keyboard_nav;
 pub mod locators;
+pub mod orchestrator;
 pub mod page;
 pub mod rules;
 pub mod network;
@@ -51,6 +52,10 @@ pub use keyboard_nav::{tab_and_enter_dismiss, KeyboardNavOptions};
 pub use locators::{
     ensure_session, find_in_frames, html_to_dom_node, safe_find, text_in_all_frames,
     topological_fallback, verify_render_time, FramePath, Located, LocatorError, RenderVerdict,
+};
+pub use orchestrator::{
+    plan_schedule, run_account_checks, AccountRunner, OrchestrationSettings, ProgressReporter,
+    RunControl, RunSummary, ScheduledAccount, SilentReporter,
 };
 pub use page::{AutomationPage, LogLevel};
 pub use rules::{

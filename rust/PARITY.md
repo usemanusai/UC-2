@@ -4,7 +4,7 @@ Status of the Python → Rust port, measured file by file against the repository
 at `d94efa4`. “Parity” means the Rust module implements the same inputs,
 outputs, defaults, limits, and error strings, with tests asserting the contract.
 
-Ported surface: **13,744 of 35,455 Python lines (38.8%)**, or **65.8%** of the
+Ported surface: **14,293 of 35,455 Python lines (40.3%)**, or **68.5%** of the
 20,875 lines outside the 14,580-line Tkinter monolith, which is out of scope per
 the no-dashboard directive.
 
@@ -67,7 +67,7 @@ the no-dashboard directive.
 | `session_isolation.py` (registry core) | `uc-browser::session` | WAL registry schema, hardware-identity gate, profile reclamation with process kill, random 15000–25000 port allocation with bind check and 9222 fallback, encrypted directory/vector-clock columns, lookup, cleanup, purge-all, and stale purge. Extension seeding and `get_isolated_session` delegate to `uc-env::extensions`. |
 | `engine/kernel/browser_factory.py` (remaining) | — | Retry ladder, extension set, short-path matching, `prewarm`; module is scored only when complete |
 
-Tests: 322 total (84 browser, 52 core, 8 kernel, 24 math, 13 converters,
+Tests: 329 total (90 browser, 53 core, 8 kernel, 24 math, 13 converters,
 21 reporting, 7 personas, 40 env, 18 captcha, 3 CLI, 52 integrations).
 `cargo test` is green.
 
@@ -81,6 +81,8 @@ the remaining work is explicit.
 | `engine/kernel/browser_factory.py` (remainder) | Selenium/undetected-chromedriver fallbacks, retry ladder, driver attach, extension set injection, 8.3 short-path matching |
 | `engine/kernel/stealth_adapter.py` | Selenium-driverless, Camoufox, and Patchright driver wrappers |
 | `engine/kernel/cloudflare_solver.py` | CDP frame clicking and Turnstile/interstitial interaction |
+| `check_accounts_logic` (`validator_pro_v2.py`) | `uc-browser::orchestrator` | Earliest-deadline-first schedule with premium/VIP logins at priority 0 and a one-second deadline, standard accounts at `5 + 5·index`, the pause loop that polls every second and stops on a stop request, the already-checked filter, the two-second idle delay between accounts, and ordered result collection; `uc check` drives it with one browser per account |
+| `mark_account_checked` (`validator_pro_v2.py`) | `uc-core::ingestion::pipeline` | `INSERT OR IGNORE` then a token-keyed `checked = 1` update that also writes the cookie path when one is supplied, honouring the database-enabled flag |
 | `check_account` (`validator_pro_v2.py`) | `uc-browser::account` | The field sequence in reference order — session bring-up, email and password through explicit → heuristic → AI-discovery → Tab/Enter tiers, optional next steps with the single-page skip, optional CAPTCHA solve loop with previous-attempt feedback, submit with the unbounded reCAPTCHA/hCaptcha token wait — and the verdict rules: CAPTCHA markers, custom link, 2FA link, valid link, invalid, plus static-link validation with capture selectors, logged-in indicators, and diagnostic dumps; `uc check` runs it over a credential file |
 | `_find_element_in_frames`, `_safe_find_element`, `verify_element_render_time`, `_check_text_in_all_frames`, `_check_outer_html_in_all_frames`, `html_to_dom_node`, `_ensure_browser_session` (`validator_pro_v2.py`) | `uc-browser::locators` | Depth-first frame search through DevTools isolated worlds, 500 ms polling with the reference timeout message, render-time verification (display, size, opacity/display/visibility, `-999` offsets, negative coordinates, mouseover mutation) with the exact risk weights and 0.6 threshold, SimHash pre-filter plus ZSS tree-edit-distance topological fallback over an HTML→`DomNode` builder, text and `outerHTML` search across frames, and session bring-up that skips redundant navigation and waits for `interactive`/`complete` with three retries |
 | `engine/kernel/keyboard_navigator.py` | `uc-browser::keyboard_nav` | Overlay detection with the `z-index >= 100` visibility test, ESC soft dismiss, Tab loop with the accept/reject keyword table and close-icon markers, Enter on a match, and the optional arrow-key tail |
