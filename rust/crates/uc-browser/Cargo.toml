@@ -1,0 +1,28 @@
+[package]
+name = "uc-browser"
+description = "Chrome process kernel: profile hygiene, launch pipeline with DevTools readiness, and tab pruning (CDP replacement for the Selenium launcher)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+rand = { workspace = true }
+uc-env = { path = "../uc-env" }
+uc-kernel = { path = "../uc-kernel" }
+uc-math = { path = "../uc-math" }
+uc-personas = { path = "../uc-personas" }
+rusqlite = { workspace = true }
+tokio-tungstenite = "0.30"
+futures-util = "0.3"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+tempfile = "3"

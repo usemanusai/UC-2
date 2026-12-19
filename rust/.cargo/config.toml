@@ -1,0 +1,9 @@
+# Build-host safeguards.
+#
+# Each rustc release job can reserve 1–2 GB of commit charge. On a 16 GB host
+# with a small Windows paging file, the default parallel job count exhausts
+# pageable memory and rustc fails with STATUS_STACK_BUFFER_OVERRUN or
+# "The paging file is too small" while mmapping rlib metadata. Two jobs keep
+# the link reliable; raise it only on hosts with a larger page file.
+[build]
+jobs = 2

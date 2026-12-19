@@ -1,0 +1,17 @@
+[package]
+name = "uc-personas"
+description = "Stealth persona synthesis: circadian alertness, temperament pools, keystroke and mouse dynamics, cognitive latencies."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+rand = { workspace = true }
+rand_distr = { workspace = true }
+chrono = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

@@ -1,0 +1,1373 @@
+//! Command-line entry point for the Rust UC validator.
+//!
+//! Replaces the Tkinter dashboard with composable commands. Every command is a
+//! thin façade over the ported engine crates; no behaviour lives here that the
+//! modules do not already own.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+use clap::{Parser, Subcommand};
+use rand::SeedableRng;
+use tracing::info;
+
+use uc_core::config::{get_config, AppConfig};
+use uc_core::proxy::{validate_proxy, RotationMode, ProxyRotator};
+use uc_kernel::heuristics::{
+    corpus_counts, error_patterns_for, selectors_for, ErrorKind, FieldKind, HeuristicDetector,
+    HeuristicFinder, Probe, ProbedElement,
+};
+use uc_kernel::KernelError;
+use uc_converters::{
+    ConfigFormat, ConversionPayload, from_opk_bytes, parse_loli_or_svb, parse_native,
+    serialize_loli, serialize_native, serialize_opk, serialize_svb,
+};
+use uc_math::crypto::{decrypt_string, derive_key_argon2id, encrypt_string};
+use uc_math::entropy::{
+    load_telemetry_distributions, synthesize_behavioral_fingerprint, CalibrationMode,
+    StructuralEntropyMonitor,
+};
+use uc_math::tda::{compute_persistence_homology, diagram_summary};
+use uc_env::driver_updater::ChromeDriverUpdater;
+use uc_env::{chrome_major_version, chrome_user_data_dir, DriverConfig};
+use uc_personas::StealthPersonaGenerator;
+use uc_reporting::{export_table_to_csv, global_stats, render_summary, CaptchaStatsManager};
+use uc_browser::{launch, CdpSession, LaunchOptions};
+use uc_captcha::dispatcher::CaptchaDispatcher;
+use uc_captcha::proxy_bridge::{is_proxy_healthy_at, proxy_defaults, build_proxy_config};
+use uc_math::verification::{ActionVerifier, UiAction};
+
+/// UC validator command line.
+#[derive(Debug, Parser)]
+#[command(
+    name = "uc",
+    about = "UC — undetected credential validator (Rust engine)",
+    version
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Print the effective configuration (defaults plus an optional settings file).
+    Config {
+        /// Settings JSON or key=value file.
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// Emit JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect the heuristic selector corpus.
+    Heuristics {
+        /// Field role whose candidate order should be printed.
+        #[arg(long)]
+        field: Option<String>,
+    },
+    /// Detect an error category in already-extracted page text.
+    DetectError {
+        /// `invalid` or `captcha`.
+        #[arg(long)]
+        kind: String,
+        /// Text to scan (multilingual patterns).
+        #[arg(long)]
+        text: String,
+    },
+    /// Structural entropy scan of a Python project.
+    Entropy {
+        /// Project root.
+        path: PathBuf,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Formal verification of a UI action sequence.
+    Verify {
+        /// JSON array of actions.
+        actions: PathBuf,
+        /// Viewport width.
+        #[arg(long, default_value_t = 1920)]
+        width: i64,
+        /// Viewport height.
+        #[arg(long, default_value_t = 1080)]
+        height: i64,
+    },
+    /// Persistence homology summary for a 2-D point cloud.
+    Tda {
+        /// JSON array of points.
+        points: PathBuf,
+        /// Maximum Rips edge length.
+        #[arg(long, default_value_t = 1000.0)]
+        max_edge_length: f64,
+    },
+    /// Synthesise a Gaussian-copula behavioural fingerprint.
+    Fingerprint {
+        /// Seed for reproducible output.
+        #[arg(long)]
+        seed: Option<u64>,
+    },
+    /// Encrypt or decrypt a value with the hardware-bound key.
+    Crypto {
+        #[command(subcommand)]
+        action: CryptoAction,
+    },
+    /// Validate a proxy list file.
+    Proxy {
+        /// File containing proxies (comments and blanks allowed).
+        path: PathBuf,
+        /// Rotation mode used for selection.
+        #[arg(long, default_value = "static")]
+        mode: String,
+    },
+    /// Report host capability and security backend status.
+    Host,
+    /// CAPTCHA solver statistics (replaces the Tkinter dashboard).
+    Stats {
+        /// Statistics document; defaults to the per-user data directory.
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// Emit the raw JSON document.
+        #[arg(long)]
+        json: bool,
+        /// Zero every counter before reporting.
+        #[arg(long)]
+        reset: bool,
+    },
+    /// Export a SQLite table to CSV.
+    ExportCsv {
+        /// SQLite database file.
+        db: PathBuf,
+        /// Table to export (validated identifier).
+        table: String,
+        /// Destination CSV path.
+        output: PathBuf,
+    },
+    /// Synthesise a stealth persona.
+    Persona {
+        /// Seed for reproducible output.
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Local hour (0-23) driving circadian alertness; defaults to now.
+        #[arg(long)]
+        hour: Option<u32>,
+        /// Emit JSON instead of a summary.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Network fingerprint parameters and cookie warm-up.
+    Network {
+        #[command(subcommand)]
+        action: NetworkAction,
+    },
+    /// Isolated session registry.
+    Sessions {
+        #[command(subcommand)]
+        action: SessionsAction,
+    },
+    /// Chrome process kernel diagnostics.
+    Browser {
+        #[command(subcommand)]
+        action: BrowserAction,
+    },
+    /// Application self-update against GitHub releases.
+    Update {
+        #[command(subcommand)]
+        action: UpdateAction,
+    },
+    /// Managed ChromeDriver installation.
+    Driver {
+        #[command(subcommand)]
+        action: DriverAction,
+    },
+    /// CAPTCHA solving and proxy health.
+    Captcha {
+        #[command(subcommand)]
+        action: CaptchaAction,
+    },
+    /// Inspect Chrome, ChromeDriver, and profile discovery.
+    Chrome {
+        /// Resolve the configuration as if launching headless.
+        #[arg(long)]
+        headless: bool,
+        /// Remote debugging port to attach to.
+        #[arg(long, default_value_t = 0)]
+        debug_port: u16,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Convert configuration files between native, .loli, .opk, and .svb.
+    Convert {
+        /// Input configuration file.
+        input: PathBuf,
+        /// Source format (inferred from the extension when omitted).
+        #[arg(long)]
+        from: Option<String>,
+        /// Target format: native, loli, opk, or svb.
+        #[arg(long, default_value = "loli")]
+        to: String,
+        /// Configuration name embedded in exported metadata.
+        #[arg(long, default_value = "ConvertedConfig")]
+        name: String,
+        /// Output path; stdout when omitted for text formats.
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum NetworkAction {
+    /// Print the spoofed network parameters and cipher order.
+    Params {
+        /// Seed for reproducible parameters.
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inject a cookie JSON array into a fresh browser session.
+    Cookies {
+        /// JSON array of cookie objects.
+        file: PathBuf,
+        /// Page to open before injecting.
+        #[arg(long)]
+        url: Option<String>,
+        /// Keep the browser window visible.
+        #[arg(long)]
+        headed: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SessionsAction {
+    /// List registered sessions.
+    List {
+        /// Session root; defaults to <install>/temp_sessions.
+        #[arg(long)]
+        base: Option<PathBuf>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Allocate a session with its port and profile directory.
+    Create {
+        /// Session identifier.
+        id: String,
+        /// Session root; defaults to <install>/temp_sessions.
+        #[arg(long)]
+        base: Option<PathBuf>,
+    },
+    /// Remove a single session.
+    Cleanup {
+        /// Session identifier.
+        id: String,
+        #[arg(long)]
+        base: Option<PathBuf>,
+    },
+    /// Purge every session, or those older than --stale seconds.
+    Purge {
+        /// Only remove sessions older than this many seconds.
+        #[arg(long)]
+        stale: Option<u64>,
+        #[arg(long)]
+        base: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum BrowserAction {
+    /// Move the cursor along a Bézier path and click an element.
+    Click {
+        /// CSS selector of the target element.
+        #[arg(long)]
+        selector: String,
+        /// Page to open; defaults to about:blank.
+        #[arg(long)]
+        url: Option<String>,
+        /// Keep the browser window visible.
+        #[arg(long)]
+        headed: bool,
+        /// Seed for the path and misclick decision.
+        #[arg(long)]
+        seed: Option<u64>,
+    },
+    /// Focus an element and type with persona-derived timing.
+    Type {
+        /// CSS selector of the target input.
+        #[arg(long)]
+        selector: String,
+        /// Text to type.
+        #[arg(long)]
+        text: String,
+        /// Page to open; defaults to about:blank.
+        #[arg(long)]
+        url: Option<String>,
+        /// Keep the browser window visible.
+        #[arg(long)]
+        headed: bool,
+        /// Persona seed; a default persona is generated when omitted.
+        #[arg(long)]
+        seed: Option<u64>,
+    },
+    /// Resolve a login field against the heuristic corpus on a live page.
+    Find {
+        /// email, password, submit, or next.
+        #[arg(long)]
+        field: String,
+        /// Page to inspect.
+        #[arg(long)]
+        url: Option<String>,
+        /// Keep the browser window visible.
+        #[arg(long)]
+        headed: bool,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Match an error category against a live page's text.
+    DetectError {
+        /// invalid or captcha.
+        #[arg(long)]
+        kind: String,
+        /// Page to inspect.
+        #[arg(long)]
+        url: Option<String>,
+        /// Keep the browser window visible.
+        #[arg(long)]
+        headed: bool,
+    },
+    /// Attach over CDP, evaluate a script against a page, and exit.
+    Eval {
+        /// JavaScript expression; promises are awaited with --await.
+        script: String,
+        /// Page to open and evaluate in.
+        #[arg(long)]
+        url: Option<String>,
+        /// Keep the browser window visible.
+        #[arg(long)]
+        headed: bool,
+        /// Await the expression when it returns a promise.
+        #[arg(long)]
+        await_promise: bool,
+    },
+    /// Launch Chrome, report DevTools state, prune tabs, and exit.
+    Probe {
+        /// Keep the browser window visible.
+        #[arg(long)]
+        headed: bool,
+        /// Page to open; defaults to about:blank.
+        #[arg(long)]
+        url: Option<String>,
+        /// Profile directory; a throwaway path is used when omitted.
+        #[arg(long)]
+        profile: Option<PathBuf>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum UpdateAction {
+    /// Query the latest release and optionally apply it.
+    Check {
+        /// Download and unpack the release over the installation root.
+        #[arg(long)]
+        apply: bool,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DriverAction {
+    /// Ensure the cached chromedriver matches the installed Chrome.
+    Update {
+        /// Chrome binary to match; auto-detected when omitted.
+        #[arg(long)]
+        chrome: Option<PathBuf>,
+        /// Re-download even when the cached driver already matches.
+        #[arg(long)]
+        force: bool,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CaptchaAction {
+    /// Create a provider task and poll until it is ready.
+    Solve {
+        /// capsolver, 2captcha, or anticaptcha.
+        #[arg(long, default_value = "capsolver")]
+        service: String,
+        /// Provider task type (for example ReCaptchaV2TaskProxyLess).
+        #[arg(long)]
+        task_type: String,
+        /// JSON object merged into the task payload.
+        #[arg(long)]
+        params: Option<PathBuf>,
+        /// API key; falls back to CAPSOLVER_API_KEY / TWOCAPTCHA_API_KEY /
+        /// ANTICAPTCHA_API_KEY.
+        #[arg(long)]
+        api_key: Option<String>,
+    },
+    /// Probe the Claude proxy health endpoint.
+    Health {
+        /// Proxy base URL; defaults to ANTHROPIC_BASE_URL or localhost:8080.
+        #[arg(long)]
+        url: Option<String>,
+        /// Emit JSON, including the solver configuration when healthy.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CryptoAction {
+    /// Encrypt UTF-8 text and print the base64 envelope.
+    Encrypt {
+        #[arg(long)]
+        text: String,
+    },
+    /// Decrypt a base64 envelope, or echo plain input unchanged.
+    Decrypt {
+        #[arg(long)]
+        text: String,
+    },
+    /// Derive a 32-byte Argon2id key (base64) from password and salt.
+    Derive {
+        #[arg(long)]
+        password: String,
+        #[arg(long)]
+        salt: String,
+    },
+}
+
+fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .with_target(false)
+        .init();
+
+    let cli = Cli::parse();
+    match cli.command {
+        Command::Config { path, json } => print_config(path, json),
+        Command::Heuristics { field } => print_heuristics(field),
+        Command::DetectError { kind, text } => detect_error(kind, text),
+        Command::Entropy { path, json } => entropy_scan(path, json),
+        Command::Verify { actions, width, height } => verify(actions, width, height),
+        Command::Tda { points, max_edge_length } => tda(points, max_edge_length),
+        Command::Fingerprint { seed } => fingerprint(seed),
+        Command::Crypto { action } => crypto(action),
+        Command::Proxy { path, mode } => proxy(path, mode),
+        Command::Host => host_report(),
+        Command::Stats { path, json, reset } => stats(path, json, reset),
+        Command::ExportCsv { db, table, output } => export_csv(db, table, output),
+        Command::Persona { seed, hour, json } => persona(seed, hour, json),
+        Command::Network { action } => network(action),
+        Command::Sessions { action } => sessions(action),
+        Command::Browser { action } => browser(action),
+        Command::Update { action } => update(action),
+        Command::Driver { action } => driver(action),
+        Command::Captcha { action } => captcha(action),
+        Command::Chrome { headless, debug_port, json } => chrome(headless, debug_port, json),
+        Command::Convert { input, from, to, name, output } => convert(input, from, to, name, output),
+    }
+}
+
+fn print_config(path: Option<PathBuf>, json: bool) -> Result<()> {
+    let config = match path {
+        Some(path) => AppConfig::from_file(&path)
+            .with_context(|| format!("loading settings from {}", path.display()))?,
+        None => get_config().as_ref().clone(),
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&config)?);
+    } else {
+        println!("openrouter_keys      : {:?}", config.openrouter_keys);
+        println!("preferred_model      : {}", config.preferred_model);
+        println!("claude_proxy_enabled : {}", config.claude_proxy_enabled);
+        println!("claude_proxy_url     : {}", config.claude_proxy_url);
+        println!("headless             : {}", config.headless);
+        println!("thread_count         : {}", config.thread_count);
+        println!("debug_port_base      : {}", config.debug_port_base);
+        println!("chrome_binary        : {:?}", config.chrome_binary);
+        println!("user_agent           : {}", config.user_agent);
+        println!("extensions_dir       : {}", config.extensions_dir);
+        println!("captcha_service      : {:?}", config.captcha_service);
+        println!("use_rekt_captcha     : {}", config.use_rekt_captcha);
+        println!("proxy_mode           : {:?}", config.proxy_mode);
+        println!("proxy_list           : {} entries", config.proxy_list.len());
+        println!("temp_sessions_dir    : {}", config.temp_sessions_dir);
+        println!("session_max_age      : {}s", config.session_max_age);
+        println!("telegram_enabled     : {}", !config.telegram_bot_token.is_empty());
+        println!("output_dir           : {}", config.output_dir);
+    }
+    Ok(())
+}
+
+fn print_heuristics(field: Option<String>) -> Result<()> {
+    let counts = corpus_counts();
+    println!("{}", serde_json::to_string_pretty(&counts)?);
+    if let Some(field) = field {
+        let kind = FieldKind::parse(&field)
+            .with_context(|| format!("unknown field role '{field}'"))?;
+        let selectors = selectors_for(kind);
+        println!(
+            "\ncandidate order for '{}' ({} selectors):",
+            kind.key(),
+            selectors.len()
+        );
+        for (index, selector) in selectors.iter().enumerate() {
+            println!("{:>3}. {}", index + 1, selector);
+        }
+    }
+    Ok(())
+}
+
+fn detect_error(kind: String, text: String) -> Result<()> {
+    let category = ErrorKind::parse(&kind)
+        .with_context(|| format!("unknown error category '{kind}'"))?;
+    let mut detector = HeuristicDetector::new();
+    match detector.match_text(category, &text) {
+        Some(pattern) => {
+            println!("detected: {}", pattern);
+            let settings = detector.settings();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(settings)?
+            );
+        }
+        None => {
+            println!("no '{}' pattern matched", category.key());
+            let patterns = error_patterns_for(category);
+            println!("checked {} multilingual patterns", patterns.len());
+        }
+    }
+    Ok(())
+}
+
+fn entropy_scan(path: PathBuf, json: bool) -> Result<()> {
+    let root = Path::new(&path);
+    if !root.exists() {
+        bail!("project root does not exist: {}", root.display());
+    }
+    let monitor = StructuralEntropyMonitor::new(root);
+    let scan = monitor.scan_project();
+    if json {
+        println!("{}", serde_json::to_string_pretty(&scan)?);
+        return Ok(());
+    }
+    println!("files analysed     : {}", scan.files_count);
+    println!("graph energy       : {:.6}", scan.graph_energy);
+    println!("laplacian energy   : {:.6}", scan.laplacian_energy);
+    println!("mean AICC          : {:.6}", scan.mean_aicc);
+    println!("mean CDE           : {:.6}", scan.mean_cde);
+    println!("refactoring alerts : {}", scan.refactoring_alerts.len());
+    for alert in &scan.refactoring_alerts {
+        println!(
+            "  - {} (CBO {:.2}, RFC {}): {}",
+            alert.file,
+            alert.cbo,
+            alert.rfc,
+            alert.reason
+        );
+    }
+    Ok(())
+}
+
+fn verify(path: PathBuf, width: i64, height: i64) -> Result<()> {
+    let actions: Vec<UiAction> = serde_json::from_str(
+        &std::fs::read_to_string(&path)
+            .with_context(|| format!("reading actions from {}", path.display()))?,
+    )
+    .with_context(|| format!("parsing actions JSON from {}", path.display()))?;
+    let verifier = ActionVerifier::new(width, height);
+    let report = verifier.verify_sequence(&actions);
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    if !report.is_valid {
+        std::process::exit(2);
+    }
+    Ok(())
+}
+
+fn tda(path: PathBuf, max_edge_length: f64) -> Result<()> {
+    let points: Vec<Vec<f64>> = serde_json::from_str(
+        &std::fs::read_to_string(&path)
+            .with_context(|| format!("reading points from {}", path.display()))?,
+    )
+    .with_context(|| format!("parsing points JSON from {}", path.display()))?;
+    let pairs = compute_persistence_homology(&points, max_edge_length)?;
+    let summary = diagram_summary(&pairs);
+    println!("{}", serde_json::to_string_pretty(&summary)?);
+    println!("{}", serde_json::to_string_pretty(&pairs)?);
+    Ok(())
+}
+
+fn fingerprint(seed: Option<u64>) -> Result<()> {
+    let fingerprint = synthesize_behavioral_fingerprint(None, seed);
+    println!("{}", serde_json::to_string_pretty(&fingerprint)?);
+    Ok(())
+}
+
+fn crypto(action: CryptoAction) -> Result<()> {
+    match action {
+        CryptoAction::Encrypt { text } => {
+            println!("{}", encrypt_string(&text)?);
+        }
+        CryptoAction::Decrypt { text } => {
+            println!("{}", decrypt_string(&text)?);
+        }
+        CryptoAction::Derive { password, salt } => {
+            let key = derive_key_argon2id(password.as_bytes(), salt.as_bytes())?;
+            println!("{}", uc_core::secure_string::base64_encode(&key));
+        }
+    }
+    Ok(())
+}
+
+fn proxy(path: PathBuf, mode: String) -> Result<()> {
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("reading proxy list {}", path.display()))?;
+    let raw: Vec<String> = text.lines().map(str::to_string).collect();
+    let rotation = RotationMode::parse(&mode);
+    let rotator = ProxyRotator::new();
+    let accepted = rotator.load(&raw, rotation);
+    let rejected = raw
+        .iter()
+        .filter(|line| !line.trim().is_empty() && !line.trim().starts_with('#'))
+        .filter(|line| validate_proxy(line).is_none())
+        .count();
+    println!("mode        : {}", rotation.as_str());
+    println!("accepted    : {}", accepted);
+    println!("rejected    : {}", rejected);
+    for proxy_type in ["HTTP", "SOCKS5"] {
+        match rotator.get_next(proxy_type) {
+            Some(next) => println!("next {proxy_type:<6}: {}", next),
+            None => println!("next {proxy_type:<6}: <none>"),
+        }
+    }
+    Ok(())
+}
+
+fn host_report() -> Result<()> {
+    let (available_kb, cores) = uc_math::crypto::audit_host_capabilities();
+    let store = uc_core::secure_string::TpmKeyStore::new();
+    let distribution = load_telemetry_distributions(
+        &std::env::current_dir()?,
+        CalibrationMode::ThreatMimicry,
+        50,
+    );
+    let report = serde_json::json!({
+        "available_ram_kib": available_kb,
+        "cores": cores,
+        "total_ram_mib": uc_math::crypto::get_total_ram_mib(),
+        "volume_serial": uc_math::crypto::get_volume_serial(),
+        "identity_integrity": uc_math::crypto::verify_identity_integrity(),
+        "key_backend": store.backend().to_string(),
+        "telemetry_bins": {
+            "d1": distribution.d1.len(),
+            "d2": distribution.d2.len(),
+            "d3": distribution.d3.len(),
+            "d4": distribution.d4.len(),
+        },
+        "config_thread_count": get_config().thread_count,
+        "browser": {
+            "chrome_binary": uc_env::find_chrome_binary(),
+            "chrome_version": uc_env::find_chrome_binary()
+                .as_deref()
+                .and_then(chrome_major_version),
+            "chromedriver": uc_env::find_existing_chromedriver(),
+            "chromedriver_version": uc_env::find_existing_chromedriver()
+                .as_deref()
+                .and_then(uc_env::chrome::chromedriver_major_version),
+            "session_root": uc_env::install_root().join("temp_sessions"),
+        },
+    });
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    info!("host report complete");
+    Ok(())
+}
+
+fn stats(path: Option<PathBuf>, json: bool, reset: bool) -> Result<()> {
+    let path = path.unwrap_or_else(|| global_stats().filepath().to_path_buf());
+    let manager = CaptchaStatsManager::new(path);
+    if reset {
+        manager.reset();
+    }
+    let snapshot = manager.get_stats();
+    if json {
+        println!("{}", serde_json::to_string_pretty(&snapshot)?);
+    } else {
+        println!("document: {}", manager.filepath().display());
+        print!("{}", render_summary(&snapshot));
+    }
+    Ok(())
+}
+
+fn export_csv(db: PathBuf, table: String, output: PathBuf) -> Result<()> {
+    let exported = export_table_to_csv(&db, &table, &output)?;
+    if exported {
+        println!("exported table '{table}' to {}", output.display());
+        Ok(())
+    } else {
+        bail!("export produced no rows (see log output for the failure detail)")
+    }
+}
+
+fn persona(seed: Option<u64>, hour: Option<u32>, json: bool) -> Result<()> {
+    let persona = match (seed, hour) {
+        (Some(seed), Some(hour)) => StealthPersonaGenerator::generate_seeded(seed, hour),
+        (Some(seed), None) => StealthPersonaGenerator::generate_seeded_now(seed),
+        (None, Some(hour)) => StealthPersonaGenerator::generate_for_hour(hour),
+        (None, None) => StealthPersonaGenerator::generate(),
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&persona)?);
+        return Ok(());
+    }
+    println!("name                     : {}", persona.name);
+    println!("type                     : {}", persona.temperament);
+    println!("wpm                      : {}", persona.wpm);
+    println!("hesitation               : {}", persona.hesitation);
+    println!("curve offset             : {} px", persona.curve_offset);
+    println!("scroll aggressiveness    : {}", persona.scroll_aggressiveness);
+    println!("overshoot probability    : {}", persona.overshoot_probability);
+    println!("mistake rate             : {}", persona.mistake_rate);
+    println!("focus slips              : {}", persona.focus_slips);
+    println!("reading delay multiplier : {}", persona.reading_delay_multiplier);
+    println!("mouse style              : {}", persona.mouse_style);
+    println!(
+        "dwell time               : {}..{} ms",
+        persona.keystroke_dynamics.dwell_time_range.0,
+        persona.keystroke_dynamics.dwell_time_range.1
+    );
+    println!(
+        "flight time              : {}..{} ms",
+        persona.keystroke_dynamics.flight_time_range.0,
+        persona.keystroke_dynamics.flight_time_range.1
+    );
+    println!(
+        "error correction         : {} ms",
+        persona.keystroke_dynamics.error_correction_delay
+    );
+    println!(
+        "jerk minimisation        : {}",
+        persona.mouse_dynamics.jerk_minimization_factor
+    );
+    println!(
+        "micro tremor             : {} px",
+        persona.mouse_dynamics.micro_tremor_amplitude
+    );
+    println!(
+        "submovements             : {}",
+        persona.mouse_dynamics.submovement_count
+    );
+    println!(
+        "focus to type            : {} s",
+        persona.cognitive_latencies.focus_to_type_delay
+    );
+    println!(
+        "post completion pause    : {} s",
+        persona.cognitive_latencies.post_completion_pause
+    );
+    println!("backstory                : {}", persona.backstory);
+    Ok(())
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("building async runtime")
+}
+
+fn network(action: NetworkAction) -> Result<()> {
+    match action {
+        NetworkAction::Params { seed, json } => {
+            let parameters = uc_browser::spoofed_network_parameters(seed);
+            let extensions = parameters
+                .get("tls_extension_count")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(12);
+            let ciphers = uc_browser::ja4_cipher_suites(extensions);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "parameters": parameters,
+                        "http2_settings": uc_browser::http2_settings(),
+                        "http2_window_update_delta": uc_browser::HTTP2_WINDOW_UPDATE_DELTA,
+                        "ja4_ciphers": ciphers,
+                    }))?
+                );
+            } else {
+                println!("{}", serde_json::to_string_pretty(&parameters)?);
+                println!("tls extensions : {extensions}");
+                println!("ja4 ciphers    : {}", ciphers.join(", "));
+                println!("http2 window   : {}", uc_browser::HTTP2_WINDOW_UPDATE_DELTA);
+            }
+            Ok(())
+        }
+        NetworkAction::Cookies { file, url, headed } => {
+            let raw = std::fs::read_to_string(&file)
+                .with_context(|| format!("reading {}", file.display()))?;
+            let page = url.unwrap_or_else(|| "about:blank".to_string());
+            let injected = cdp_session(page, headed, |runtime, session| {
+                Ok(runtime.block_on(uc_browser::inject_cookies_json(session, &raw))?)
+            })?;
+            println!("injected {injected} cookie(s)");
+            Ok(())
+        }
+    }
+}
+
+fn sessions_base(base: Option<PathBuf>) -> PathBuf {
+    base.unwrap_or_else(|| uc_env::install_root().join("temp_sessions"))
+}
+
+fn sessions(action: SessionsAction) -> Result<()> {
+    match action {
+        SessionsAction::List { base, json } => {
+            let manager = uc_browser::SessionIsolationManager::new(sessions_base(base))?;
+            let rows = manager.registry_rows()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rows)?);
+            } else if rows.is_empty() {
+                println!("no sessions registered");
+            } else {
+                for row in &rows {
+                    println!(
+                        "{:<24} port {:<6} node {:<28} updated {}",
+                        row["key"].as_str().unwrap_or_default(),
+                        row["port"].as_i64().unwrap_or(0),
+                        row["last_node"].as_str().unwrap_or_default(),
+                        row["updated_at"].as_f64().unwrap_or(0.0),
+                    );
+                }
+            }
+            Ok(())
+        }
+        SessionsAction::Create { id, base } => {
+            let manager = uc_browser::SessionIsolationManager::new(sessions_base(base))?;
+            let allocation = manager.create_session(&id)?;
+            println!("session : {}", allocation.session_id);
+            println!("port    : {}", allocation.port);
+            println!("profile : {}", allocation.data_dir.display());
+            Ok(())
+        }
+        SessionsAction::Cleanup { id, base } => {
+            let manager = uc_browser::SessionIsolationManager::new(sessions_base(base))?;
+            manager.cleanup_session(&id)?;
+            println!("cleaned up session '{id}'");
+            Ok(())
+        }
+        SessionsAction::Purge { stale, base } => {
+            let manager = uc_browser::SessionIsolationManager::new(sessions_base(base))?;
+            let removed = match stale {
+                Some(seconds) => manager.purge_stale_sessions(std::time::Duration::from_secs(seconds))?,
+                None => manager.purge_all()?,
+            };
+            println!("removed {removed} session director(ies)");
+            Ok(())
+        }
+    }
+}
+
+fn cdp_session<T>(
+    start_url: String,
+    headed: bool,
+    action: impl FnOnce(&tokio::runtime::Runtime, &mut CdpSession) -> Result<T>,
+) -> Result<T> {
+    let binary = uc_env::find_chrome_binary()
+        .context("Chrome is not installed; install Chrome first")?;
+    let profile_dir = uc_env::install_root()
+        .join("temp_sessions")
+        .join(format!("_uc_session_{}", std::process::id()));
+    let options = LaunchOptions::new(binary, profile_dir)
+        .with_headless(!headed)
+        .with_start_url(start_url.clone());
+    let runtime = runtime()?;
+    let mut browser = runtime.block_on(launch(&options))?;
+    runtime.block_on(browser.prune_tabs(None, Some(&start_url)))?;
+    let mut session = runtime.block_on(CdpSession::attach(&browser, Some(&start_url)))?;
+    let result = action(&runtime, &mut session);
+    browser.kill();
+    result
+}
+
+fn browser(action: BrowserAction) -> Result<()> {
+    match action {
+        BrowserAction::Click {
+            selector,
+            url,
+            headed,
+            seed,
+        } => {
+            let page = url.unwrap_or_else(|| "about:blank".to_string());
+            let mut rng = match seed {
+                Some(seed) => rand::rngs::StdRng::seed_from_u64(seed),
+                None => rand::rngs::StdRng::from_rng(&mut rand::rng()),
+            };
+            let outcome = cdp_session(page, headed, |runtime, session| {
+                let geometry = runtime.block_on(session.evaluate(
+                    &format!(
+                        "(() => {{ const el = document.querySelector({}); if (!el) return null; const r = el.getBoundingClientRect(); return {{x: r.x + r.width / 2, y: r.y + r.height / 2, width: r.width, height: r.height}}; }})()",
+                        serde_json::to_string(&selector)?
+                    ),
+                    false,
+                ))?;
+                if geometry.is_null() {
+                    bail!("selector '{selector}' did not match an element");
+                }
+                let x = geometry.get("x").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+                let y = geometry.get("y").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+                let width = geometry.get("width").and_then(serde_json::Value::as_f64).unwrap_or(100.0);
+                let height = geometry.get("height").and_then(serde_json::Value::as_f64).unwrap_or(30.0);
+                let outcome = runtime.block_on(uc_browser::move_mouse_stealth(
+                    session,
+                    (0.0, 0.0),
+                    (x, y),
+                    (width, height),
+                    true,
+                    &mut rng,
+                ))?;
+                runtime.block_on(session.click_at(x, y))?;
+                Ok(outcome)
+            })?;
+            println!("misclicked : {}", outcome.misclicked);
+            println!("points     : {}", outcome.points);
+            Ok(())
+        }
+        BrowserAction::Type {
+            selector,
+            text,
+            url,
+            headed,
+            seed,
+        } => {
+            let page = url.unwrap_or_else(|| "about:blank".to_string());
+            let persona = match seed {
+                Some(seed) => uc_personas::StealthPersonaGenerator::generate_seeded_now(seed),
+                None => uc_personas::StealthPersonaGenerator::generate(),
+            };
+            let mut rng = match seed {
+                Some(seed) => rand::rngs::StdRng::seed_from_u64(seed),
+                None => rand::rngs::StdRng::from_rng(&mut rand::rng()),
+            };
+            let stats = cdp_session(page, headed, |runtime, session| {
+                runtime.block_on(uc_browser::interaction::focus_selector(session, &selector))?;
+                Ok(runtime.block_on(uc_browser::type_text(session, &text, &persona, &mut rng))?)
+            })?;
+            println!("wpm         : {}", stats.wpm);
+            println!("characters  : {}", stats.characters);
+            println!("corrections : {}", stats.corrections);
+            Ok(())
+        }
+        BrowserAction::Find {
+            field,
+            url,
+            headed,
+            json,
+        } => {
+            let kind = uc_kernel::heuristics::FieldKind::parse(&field)
+                .with_context(|| format!("unknown field role '{field}'"))?;
+            let page = url.unwrap_or_else(|| "about:blank".to_string());
+            let found = cdp_session(page, headed, |runtime, session| {
+                Ok(runtime.block_on(uc_browser::find_field(session, kind))?)
+            })?;
+            match found {
+                Some(candidate) => {
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&candidate)?);
+                    } else {
+                        println!("selector : {}", candidate.selector);
+                        println!("tag      : {}", candidate.element.tag);
+                        println!("displayed: {}", candidate.element.displayed);
+                        println!("enabled  : {}", candidate.element.enabled);
+                    }
+                    Ok(())
+                }
+                None => bail!("no '{}' field matched the heuristic corpus", kind.key()),
+            }
+        }
+        BrowserAction::DetectError {
+            kind,
+            url,
+            headed,
+        } => {
+            let category = uc_kernel::heuristics::ErrorKind::parse(&kind)
+                .with_context(|| format!("unknown error category '{kind}'"))?;
+            let page = url.unwrap_or_else(|| "about:blank".to_string());
+            let detected = cdp_session(page, headed, |runtime, session| {
+                Ok(runtime.block_on(uc_browser::detect_error(session, category))?)
+            })?;
+            match detected {
+                Some(detected) => {
+                    println!("pattern : {}", detected.pattern);
+                    println!("text    : {}", detected.text);
+                    Ok(())
+                }
+                None => bail!("no '{}' pattern matched the page text", category.key()),
+            }
+        }
+        BrowserAction::Eval {
+            script,
+            url,
+            headed,
+            await_promise,
+        } => {
+            let page = url.unwrap_or_else(|| "about:blank".to_string());
+            let value = cdp_session(page, headed, |runtime, session| {
+                Ok(runtime.block_on(session.evaluate(&script, await_promise))?)
+            })?;
+            println!("{}", serde_json::to_string_pretty(&value)?);
+            Ok(())
+        }
+        BrowserAction::Probe {
+            headed,
+            url,
+            profile,
+            json,
+        } => {
+            let binary = uc_env::find_chrome_binary()
+                .context("Chrome is not installed; install Chrome or set UC_CHROME_BINARY")?;
+            let profile_dir = profile.unwrap_or_else(|| {
+                uc_env::install_root()
+                    .join("temp_sessions")
+                    .join(format!("_uc_probe_{}", std::process::id()))
+            });
+            let options = LaunchOptions::new(binary, profile_dir)
+                .with_headless(!headed)
+                .with_start_url(url.unwrap_or_else(|| "about:blank".to_string()));
+            let runtime = runtime()?;
+            let mut browser = runtime.block_on(launch(&options))?;
+            let version = runtime.block_on(browser.version())?;
+            let kept = runtime.block_on(browser.prune_tabs(None, options.start_url.as_deref()))?;
+            let targets = runtime.block_on(browser.targets())?;
+            let banner = version
+                .get("Browser")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("<unknown>");
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "port": browser.port(),
+                        "pid": browser.pid(),
+                        "browser": banner,
+                        "profile": browser.user_data_dir(),
+                        "pruned_to": kept,
+                        "page_targets": targets.iter().filter(|target| target.target_type == "page").count(),
+                    }))?
+                );
+            } else {
+                println!("browser  : {banner}");
+                println!("port     : {}", browser.port());
+                println!("pid      : {}", browser.pid());
+                println!("profile  : {}", browser.user_data_dir().display());
+                println!("pruned to: {kept:?}");
+                println!(
+                    "pages    : {}",
+                    targets
+                        .iter()
+                        .filter(|target| target.target_type == "page")
+                        .count()
+                );
+            }
+            browser.kill();
+            Ok(())
+        }
+    }
+}
+
+fn update(action: UpdateAction) -> Result<()> {
+    match action {
+        UpdateAction::Check { apply, json } => {
+            let updater = uc_env::updater::ApplicationUpdater::new(
+                env!("CARGO_PKG_VERSION"),
+                uc_env::install_root(),
+            )?
+            .with_auto_download(apply);
+            let info = runtime()?.block_on(updater.check_once())?;
+            match info {
+                Some(info) => {
+                    let summary = if apply {
+                        Some(runtime()?.block_on(updater.download_and_apply(&info))?)
+                    } else {
+                        None
+                    };
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "tag": info.tag,
+                                "download_url": info.download_url,
+                                "applied": summary.as_ref().map(|summary| serde_json::json!({
+                                    "sha256": summary.sha256,
+                                    "entries": summary.entries,
+                                })),
+                            }))?
+                        );
+                    } else {
+                        println!("release     : v{}", info.tag);
+                        println!("download    : {}", info.download_url);
+                        match summary {
+                            Some(summary) => {
+                                println!("applied     : {} entries", summary.entries);
+                                println!("sha256      : {}", summary.sha256);
+                            }
+                            None => println!("applied     : no (pass --apply to install)"),
+                        }
+                    }
+                    Ok(())
+                }
+                None => {
+                    if json {
+                        println!("{}", serde_json::json!({"up_to_date": true}));
+                    } else {
+                        println!("already up to date (v{})", env!("CARGO_PKG_VERSION"));
+                    }
+                    Ok(())
+                }
+            }
+        }
+    }
+}
+
+fn driver(action: DriverAction) -> Result<()> {
+    match action {
+        DriverAction::Update { chrome, force, json } => {
+            let updater = ChromeDriverUpdater::new(chrome)?;
+            let installed = runtime()?.block_on(updater.ensure_driver(force))?;
+            match installed {
+                Some(path) => {
+                    let version = uc_env::chrome::chromedriver_major_version(&path);
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "chromedriver_path": path,
+                                "chromedriver_version": version,
+                            }))?
+                        );
+                    } else {
+                        println!("chromedriver : {}", path.display());
+                        println!("version      : {version:?}");
+                    }
+                    Ok(())
+                }
+                None => bail!(
+                    "could not determine the installed Chrome version; driver left unchanged"
+                ),
+            }
+        }
+    }
+}
+
+fn captcha(action: CaptchaAction) -> Result<()> {
+    match action {
+        CaptchaAction::Solve {
+            service,
+            task_type,
+            params,
+            api_key,
+        } => {
+            let key = api_key
+                .or_else(|| match service.as_str() {
+                    "2captcha" => std::env::var("TWOCAPTCHA_API_KEY").ok(),
+                    "anticaptcha" => std::env::var("ANTICAPTCHA_API_KEY").ok(),
+                    _ => std::env::var("CAPSOLVER_API_KEY").ok(),
+                })
+                .filter(|key| !key.trim().is_empty())
+                .with_context(|| format!("missing API key for service '{service}'"))?;
+            let params: serde_json::Map<String, serde_json::Value> = match params {
+                Some(path) => serde_json::from_str(
+                    &std::fs::read_to_string(&path)
+                        .with_context(|| format!("reading {}", path.display()))?,
+                )
+                .with_context(|| format!("parsing task params from {}", path.display()))?,
+                None => serde_json::Map::new(),
+            };
+            let dispatcher = CaptchaDispatcher::new(&service, key);
+            if !dispatcher.has_client() {
+                bail!("no client for captcha service '{service}'");
+            }
+            let solution = runtime()?.block_on(dispatcher.solve(&task_type, params));
+            match solution {
+                Some(solution) => {
+                    println!("{}", serde_json::to_string_pretty(&solution)?);
+                    Ok(())
+                }
+                None => bail!(
+                    "captcha solve failed for {}/{} (see log output)",
+                    dispatcher.service_name(),
+                    task_type
+                ),
+            }
+        }
+        CaptchaAction::Health { url, json } => {
+            let base_url = url.unwrap_or_else(|| proxy_defaults().base_url);
+            let client = reqwest::Client::new();
+            let healthy = runtime()?.block_on(is_proxy_healthy_at(
+                &client,
+                &base_url,
+                std::time::Duration::from_secs(3),
+            ));
+            if json {
+                let config = healthy
+                    .then(|| build_proxy_config(None, Some(&base_url), None, None));
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "base_url": base_url,
+                        "healthy": healthy,
+                        "config": config,
+                    }))?
+                );
+            } else {
+                println!("proxy url : {base_url}");
+                println!("healthy   : {healthy}");
+            }
+            Ok(())
+        }
+    }
+}
+
+fn chrome(headless: bool, debug_port: u16, json: bool) -> Result<()> {
+    let config = DriverConfig::auto_detect(headless, debug_port, Vec::new());
+    let driver_version = config
+        .driver()
+        .as_deref()
+        .and_then(uc_env::chrome::chromedriver_major_version);
+    let report = serde_json::json!({
+        "chrome_binary": config.chrome_binary,
+        "chrome_version": config.chrome_version,
+        "chromedriver_path": config.driver(),
+        "chromedriver_version": driver_version,
+        "chrome_user_data_dir": chrome_user_data_dir(),
+        "headless": config.headless,
+        "debug_port": config.debug_port,
+    });
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    println!("chrome binary        : {:?}", config.chrome_binary);
+    println!("chrome version       : {:?}", config.chrome_version);
+    println!("chromedriver         : {:?}", config.driver());
+    println!("chromedriver version : {driver_version:?}");
+    println!("user data dir        : {}", chrome_user_data_dir().display());
+    match (&config.chrome_binary, &config.chrome_version) {
+        (Some(binary), Some(version)) => println!(
+            "version probe        : {} -> {version}",
+            chrome_major_version(binary).unwrap_or_else(|| "<unknown>".to_string())
+        ),
+        _ => println!("version probe        : chrome not found; launcher will auto-locate"),
+    }
+    Ok(())
+}
+
+fn convert(
+    input: PathBuf,
+    from: Option<String>,
+    to: String,
+    name: String,
+    output: Option<PathBuf>,
+) -> Result<()> {
+    let source_format = match from {
+        Some(raw) => ConfigFormat::parse(&raw)
+            .with_context(|| format!("unknown source format '{raw}'"))?,
+        None => ConfigFormat::from_path(&input)
+            .with_context(|| format!("cannot infer format from {}", input.display()))?,
+    };
+    let target_format = ConfigFormat::parse(&to)
+        .with_context(|| format!("unknown target format '{to}'"))?;
+    let bytes = std::fs::read(&input)
+        .with_context(|| format!("reading {}", input.display()))?;
+
+    let config = if source_format == ConfigFormat::Opk {
+        let result = from_opk_bytes(&bytes);
+        if !result.success {
+            bail!(result.error.unwrap_or_else(|| "OPK parsing failed".to_string()));
+        }
+        let text = result
+            .data
+            .expect("successful conversion carries a payload")
+            .as_text();
+        parse_native(&text)
+    } else {
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        match source_format {
+            ConfigFormat::Native => parse_native(&text),
+            ConfigFormat::Loli | ConfigFormat::Svb => parse_loli_or_svb(&text),
+            ConfigFormat::Opk => unreachable!("handled above"),
+        }
+    };
+
+    let payload = match target_format {
+        ConfigFormat::Native => ConversionPayload::Text(serialize_native(&config)),
+        ConfigFormat::Loli => ConversionPayload::Text(serialize_loli(&config, &name)),
+        ConfigFormat::Svb => ConversionPayload::Text(serialize_svb(&config, &name)),
+        ConfigFormat::Opk => ConversionPayload::Bytes(serialize_opk(&config, &name)?),
+    };
+
+    if let Some(path) = output {
+        std::fs::write(&path, payload.as_bytes())
+            .with_context(|| format!("writing {}", path.display()))?;
+        println!("wrote {} ({})", path.display(), target_format);
+    } else if payload.is_bytes() {
+        bail!("OPK output requires --output <path>");
+    } else {
+        println!("{}", payload.as_text());
+    }
+    Ok(())
+}
+
+/// Probe that resolves selectors from a JSON element table.
+///
+/// Used by `uc heuristics --field` consumers that reconcile corpus order against
+/// a captured DOM snapshot; production browser probes implement the same trait.
+struct SnapshotProbe {
+    elements: HashMap<String, ProbedElement>,
+}
+
+impl Probe for SnapshotProbe {
+    fn query_css(&mut self, selector: &str) -> std::result::Result<Option<ProbedElement>, KernelError> {
+        Ok(self.elements.get(selector).cloned())
+    }
+}
+
+/// Resolve a corpus field against a captured snapshot.
+pub fn resolve_field_from_snapshot(
+    snapshot: &str,
+    field: FieldKind,
+) -> Result<Option<String>> {
+    let elements: Vec<ProbedElement> = serde_json::from_str(snapshot)
+        .context("snapshot must be a JSON array of ProbedElement objects")?;
+    let table: HashMap<String, ProbedElement> = elements
+        .into_iter()
+        .map(|element| (element.selector.clone(), element))
+        .collect();
+    let mut probe = SnapshotProbe { elements: table };
+    let mut finder = HeuristicFinder::new();
+    let found = finder.find_element(&mut probe, field)?;
+    Ok(found.map(|candidate| candidate.selector))
+}
+
+/// Helper exported for integration tests of the CLI snapshot path.
+pub fn snapshot_text_probe(text: &str, kind: ErrorKind) -> Option<String> {
+    HeuristicFinder::new()
+        .detect_error_in_text(kind, text)
+        .map(|(pattern, _)| pattern.to_string())
+}

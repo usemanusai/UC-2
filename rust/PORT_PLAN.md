@@ -1,0 +1,513 @@
+# UC Rust port — full work breakdown structure
+
+Scope: 100% behavioural parity with the Python repository at `d94efa4`,
+delivered as the `rust/` workspace. This document is the authoritative task
+hierarchy (Phases → Epics → Stories → Tasks → Subtasks) with acceptance
+criteria, dependencies, and size estimates. Task IDs are stable and can be
+filed verbatim as issues.
+
+**Size scale:** S ≤ 1 day, M ≤ 3 days, L ≤ 1 week, XL > 1 week.
+
+---
+
+## Status at a glance
+
+| Phase | Scope | Python lines | Status |
+|---|---|---:|---|
+| 0 | Workspace, toolchain, CI contract | — | ✅ Done |
+| 1 | Core runtime (`uc-core`) | ~1 900 | ✅ Done |
+| 2 | Numerical engines (`uc-math`) | ~3 000 | ✅ Done |
+| 3 | Heuristic kernel (`uc-kernel`) | ~725 + data | ✅ Done |
+| 4 | Converters (`uc-converters`) | 1 321 | ✅ Done |
+| 5 | Reporting, registry, personas, utilities | ~1 200 | ✅ Done |
+| 6 | Captcha services & integrations | ~990 | 🟨 Partial — providers, dispatcher, proxy bridge done; OpenRouter/discovery manager open |
+| 7 | Browser kernel & stealth | ~4 300 | 🟨 Partial — launch, profile hygiene, tab pruning done; CDP session and stealth open |
+| 8 | Interaction engines | ~1 900 | 🟨 Partial — typing, pointer, scroll, network params, cookies, session registry done |
+| 9 | Discovery pipeline & squads | ~1 200 | ⬜ Planned |
+| 10 | Orchestration, ingestion, delivery CLI | ~14 600 (minus UI) | ⬜ Planned |
+| 11 | Packaging, hardening, parity sign-off | — | ⬜ Planned |
+
+Definition of Done for **every** task: compiles with zero warnings; unit tests
+cover the documented behaviour; failure paths return typed errors; the Python
+source is cited in module docs; `rust/PARITY.md` is updated; public API has
+rustdoc; no `unwrap` on external input.
+
+---
+
+## Phase 5 — Reporting, registry, personas, utilities
+
+**Status: done.** Reporting, personas, locator, driver configuration, profile
+editing, and both updaters are ported (1,290 Python lines).
+
+### P5-E1 · Reporting subsystem ✅
+
+**P5-E1-S1 · CSV exporter** (`engine/reporting/csv_exporter.py`, 74 lines) ✅
+- ✅ `validate_table_name` mirrors `^[A-Za-z_][A-Za-z0-9_]*$`; violations raise
+  `ReportingError::InvalidTableName`.
+- ✅ `export_table_to_csv` returns `Ok(false)` for empty tables and for database
+  or I/O failures (the Python contract); `export_table_to_csv_strict` exists for
+  callers that need the underlying error.
+- ✅ Byte-exact fixtures: column order from the statement, CRLF terminators,
+  minimal quoting, `None` → empty field, Python `repr` for floats and blobs.
+- ✅ `uc export-csv <db> <table> <output>` wired and exercised end to end.
+
+**P5-E1-S2 · CAPTCHA statistics** (`engine/registry/captcha_stats.py` 174,
+`engine/reporting/captcha_stats.py` 13, `gui_captcha_stats.py` 82) ✅
+- Correction to the original plan: the Python manager persists **JSON**, not
+  SQLite. No latency buckets or percentiles exist in the source; the schema is
+  `total_requests`, `successful_solves`, `failed_solves`, and per-service
+  `requests`/`successes`/`failures`/`total_time`.
+- ✅ Ported as `uc-reporting::captcha_stats`: process-wide `OnceLock` singleton
+  over `Mutex<CaptchaStats>`, `indent=4` document, `.tmp` + atomic replace,
+  lenient load (missing keys defaulted, corrupt files ignored), `record_request`
+  / `record_success` / `record_failure` / `record_attempt`, deep-copy
+  `get_stats`, and `reset`.
+- ✅ `uc stats [--path] [--json] [--reset]` replaces the Tkinter dashboard;
+  `render_summary` is the data path, widgets intentionally omitted.
+- ✅ Tests: accounting, on-disk layout, reload, deep-copy isolation, partial and
+  corrupt documents, reset, and rendering.
+
+### P5-E2 · Personas ✅
+
+**P5-E2-S1 · Persona generator** (`engine/personas/persona_generator.py`, 269) ✅
+- The source emits one persona per call with no e-mail, user-agent, collision
+  check, or persistence layer; the port matches that surface exactly rather than
+  inventing state the Python code does not have.
+- ✅ Ported corpora and constants verbatim (47 first names, 40 last names, 15
+  professions, 4 device profiles, 4 temperaments), the six circadian bands, the
+  late-night temperament pool bias, beta/lognormal/gauss/uniform sampling, every
+  clamp, tuple ranges, backstory synthesis, and the exact output keys (`type`
+  first).
+- ✅ `uc persona [--seed S] [--hour H] [--json]`; `generate_seeded`,
+  `generate_seeded_now`, `generate_for_hour`, and `generate` cover the seeding
+  combinations.
+- ✅ Tests: seed reproducibility, distinct seeds diverge, 500-sample clamp sweep,
+  serialized key names and tuple arrays, backstory cues, circadian ranges, beta
+  sampling bounds.
+
+### P5-E3 · Utility layer
+
+**P5-E3-S1 · Locator** (`locator.py`, 43) ✅
+- ✅ `uc-env::paths`: installation root (`UC_ROOT` → executable directory →
+  working directory), `absolute_path` joining, Chrome `User Data` precedence
+  (`Chrome` then `Chrome for Testing`), and the Chrome executable fallback.
+- ✅ Tests cover joining and both Chrome path shapes.
+
+**P5-E3-S2 · Driver configuration** (`engine/utils/driver_config.py`, 184) ✅
+- Correction: this module only resolves binaries and versions; Chrome option
+  assembly lives in `browser_factory.py` (P7). The port covers the module's real
+  surface.
+- ✅ `uc-env::chrome`: standard paths plus `%LOCALAPPDATA%`/`%PROGRAMFILES%`,
+  the `SOFTWARE\Google\Chrome\BLBeacon` registry key on Windows, `PATH`
+  lookups on POSIX, PowerShell/`--version` probes with a hard timeout, major
+  version parsing, driver cache lookup, and `DriverConfig::auto_detect`.
+- ✅ Tests: version parsing (Chrome and ChromeDriver), auto-detection
+  consistency (verified against the installed Chrome 159 on the build host), and
+  cache-directory shape.
+
+**P5-E3-S3 · Driver updater** (`engine/utils/driver_updater.py`, 151) ✅
+- ✅ `uc-env::driver_updater`: Chrome-for-Testing index
+  (`known-good-versions-with-downloads.json`), newest build whose major matches
+  the installed Chrome, platform keys (`win64`/`linux64`/`mac-x64`/`mac-arm64`),
+  zip download, nested-directory extraction, version verification, atomic
+  `.tmp` + rename install into the driver cache, and
+  `uc driver update [--chrome ...] [--force] [--json]`.
+- ✅ End-to-end on the build host: Chrome 159 downloaded and installed
+  chromedriver 159.0.8154.112, and `chromedriver --version` reports it.
+- ✅ Tests: manifest selection (newest for major/platform), missing platform,
+  nested extraction, missing-binary rejection, atomic install.
+
+**P5-E3-S4 · Web updater** (`engine/utils/web_updater.py`, 223) ✅
+- ✅ `uc-env::updater`: release query with the GitHub accept header, `v`-stripped
+  tags, semver tuple comparison (non-numeric maps to `(0,)`), platform asset pick
+  with any-zip and zipball fallbacks, SHA-256 reporting, staging extraction that
+  strips one top-level folder and copies over the install root, zip-slip
+  rejection, and the background `ApplicationUpdater` loop with stop signal,
+  auto-download, and callbacks.
+- ✅ `uc update check [--apply] [--json]`; a 404 feed is reported as "no
+  published release" rather than an error.
+- ✅ Tests: version ordering, asset selection/fallback, folder stripping, flat
+  archives, traversal rejection, hashing, and atomic writes.
+
+**P5-E3-S5 · Profile editor** (`engine/utils/profile_editor.py`, 172) ✅
+- ✅ `uc-env::profile`: full `Preferences` template (notifications/pop-ups
+  blocked, password manager and sign-in disabled, translate off, NTP restore,
+  extension developer mode), extension pins, atomic seed, recursive merge that
+  preserves unknown keys, and profile removal.
+- ✅ Tests: seeded document shape, pin omission without extensions, stale
+  overwrite, deep merge, missing-file skip, removal, and Python key order.
+
+**Exit gate P5:** met. `cargo test` is green at 119 tests; reporting, persona,
+driver, updater, and profile rows are in `PARITY.md`.
+
+---
+
+## Phase 6 — Captcha services & AI integrations
+
+### P6-E1 · Provider clients ✅
+
+Correction to the original plan: all three Python clients use the **task** API
+(`POST /createTask`, `POST /getTaskResult`), not 2Captcha's legacy `in.php` /
+`res.php`. The three files are byte-identical apart from the base URL, so the
+port implements the workflow once in `uc-captcha::providers::TaskApi` and the
+provider types are named constructors over it.
+
+- ✅ `CapsolverApi` (`https://api.capsolver.com`), `TwoCaptchaApi`
+  (`https://api.2captcha.com`), `AntiCaptchaApi`
+  (`https://api.anti-captcha.com`).
+- ✅ Exact contract: `{"clientKey", "task": {"type", ...params}}` with caller
+  params overriding `type`; `errorId != 0` → `CaptchaError::Api` carrying
+  `errorId`, `errorCode`, `errorDescription`; `taskId` accepted as string or
+  number; 30 polls × 2 s; `solution` extraction.
+- ✅ One `reqwest::Client` per dispatcher (shared pool when injected), 60 s
+  request timeout, no API-key logging.
+- ✅ Tests use a scripted local HTTP server: success after processing polls,
+  request/response body assertions, param override, `errorId` rejection, poll
+  budget timeout, and ready-without-solution.
+
+### P6-E2 · Dispatcher and telemetry ✅
+
+- ✅ All eight type constants (`6char_alphanum`, `text_variable`, `math_captcha`,
+  `image_select`, `audio_captcha`, `recaptcha_v2`, `hcaptcha`, `auto`).
+- ✅ Provider selection by name with the Python warning-and-no-client behaviour
+  for unknown services; `get_dispatcher` prefers the first entry of `api_keys`.
+- ✅ Telemetry mirrors `CaptchaStatsManager` usage: one `record_request` before
+  the call and exactly one `record_success`/`record_failure` with elapsed time,
+  including provider exceptions.
+- ✅ Failures return `None` without propagating, so the account loop continues.
+  Deviation noted: a non-zero `errorId` on a poll response fails fast instead of
+  polling to exhaustion (same failure, reported in seconds).
+
+### P6-E3 · Claude proxy bridge ✅
+
+- ✅ Environment defaults (`ANTHROPIC_BASE_URL`, `CLAUDE_PROXY_MODEL`,
+  `ANTHROPIC_AUTH_TOKEN`), chat endpoint derivation, `/health` probe with a
+  configurable timeout, and the exact solver-config document (including
+  `OPENROUTER_TIMEOUT`, `RETRY_DELAY`, `ENABLE_CACHING`, `CACHE_TTL`,
+  `_via_claude_proxy`) with `extra` overrides.
+- ✅ Proxy selection decision tree: forced proxy, or no non-blank OpenRouter key.
+- ✅ `verify_llm_action_sequence` and `intercept_and_verify_response` route model
+  output through `uc-math::verification`; markdown fences are stripped, action
+  keys (`actions`, `steps`, `sequence`, `action_sequence`) are recognised, and
+  unsatisfiable sequences raise `CaptchaError::Unsatisfiable` (the Python
+  `ValueError("UNSAT: …")` path).
+- ✅ Tests: config shape/overrides, health probe success and refused connection,
+  proxy selection with and without keys, fence stripping, pass-through payloads,
+  and an out-of-bounds sequence rejection. No wiremock dependency: the fixture is
+  a scripted `tokio::net::TcpListener`.
+
+### P6-E4 · OpenRouter and discovery manager
+
+- `P6-E4-T1` (L) `engine/integrations/openrouter_integration.py`: key parsing,
+  model fallback, retry/backoff, token accounting, JSON mode.
+- `P6-E4-T2` (M) `engine/integrations/discovery_manager.py`: orchestration of
+  discovery attempts across providers, cache integration, and result merging.
+
+**Exit gate P6:** live-call contract tests behind an opt-in feature flag
+(`--features live-network`) that are skipped without credentials; offline tests
+cover every branch.
+
+---
+
+## Phase 7 — Browser kernel & stealth
+
+### P7-E1 · Browser factory (`engine/kernel/browser_factory.py`, 1 819) — partial
+
+Stories map to the source function clusters:
+
+- `P7-E1-S1` Chrome discovery & version ✅
+  - ✅ `uc-env::chrome`: registry (`BLBeacon`) + filesystem discovery, POSIX
+    `PATH`, PowerShell/`--version` probes with hard timeouts, major-version
+    parsing.
+- `P7-E1-S2` Driver hygiene ⬜
+  - Remaining: `purge_stale_chromedriver` locked-file detection and
+    rename-then-delete fallback, `prewarm_chromedriver` warm-up launch.
+- `P7-E1-S3` Profile lifecycle — partial
+  - ✅ `uc-browser::profile::prepare_profile`: singleton lock removal
+    (`SingletonLock`, `SingletonCookie`, `lock`, `parent.lock`), clean-exit
+    preferences, session purge (the `_unlock_profile` cluster).
+  - ✅ `uc-browser::process::kill_chrome_processes_for_profile` via
+    `Get-CimInstance` / `pgrep`+`pkill`.
+  - ⬜ 8.3 short-path matching and `_kill_all_chrome_processes` heuristics.
+- `P7-E1-S4` Launch pipeline — partial
+  - ✅ Argument construction with Python's mandatory flags, caller-flag
+    filtering, headless trio, stability flags, and start-URL handling.
+  - ✅ Profile isolation guard: a launch against the real `Google/Chrome/User
+    Data` directory redirects to `temp_sessions/_uc_isolation` with the
+    `AutomationProfile` name.
+  - ✅ Random 10000–20000 debug port with 9222 fallback, spawn with
+    `CREATE_NEW_PROCESS_GROUP|DETACHED_PROCESS` (Windows) or a process group
+    (POSIX), DevTools readiness over `/json/version` with the 60 s deadline and
+    1 s stability buffer.
+  - ✅ Tab pruning through `/json/list` + `/json/close/<id>`, preferring the
+    caller handle, then the start-URL prefix, then the first page.
+  - ✅ Integration test launches the installed Chrome 159 headless, asserts the
+    `/json/version` banner, prunes to a single page, and terminates cleanly.
+    `uc browser probe` exposes the same path from the CLI.
+  - ✅ Heuristic corpus wiring (`uc-browser::finder`): one-shot element
+    snapshot, `Probe` adapter feeding `HeuristicFinder`, and page-text error
+    detection with container diagnostics. Verified live: email resolved to
+    `input[name='email']`, password to `input[type='password']`, submit present,
+    and "Incorrect password" matched the invalid-credentials corpus.
+    `uc browser find` / `uc browser detect-error` expose both.
+  - ⬜ `_launch_chrome_with_timeout` retry ladder, Selenium/undetected-chromedriver
+    fallbacks, extension set injection, and driver attach semantics.
+  - ✅ CDP WebSocket session (`uc-browser::cdp`): handshake, page target
+    selection, single-flight command correlation with event buffering,
+    `Runtime.evaluate` (by value and promise), `Page.navigate` with readyState
+    wait, `DOM.querySelector`, `Input.insertText`, and mouse dispatch.
+    Integration test drives a real page (title, arithmetic, selector, typing,
+    navigation) and `uc browser eval` exposes it.
+- `P7-E1-S5` Failure taxonomy ⬜
+  - Typed errors exist for launch, timeout, DevTools, and I/O; the retry policy
+    for collisions/mismatches lands with the session layer.
+
+### P7-E2 · Stealth adapters (`engine/kernel/stealth_adapter.py`, 1 437)
+
+- `P7-E2-S1` (M) `apply_selenium_stealth`: JS patches (`webdriver`, chrome
+  runtime, permissions, plugins, languages), idempotency, per-page injection.
+- `P7-E2-S2` (XL) `DriverlessChromeWrapper` + `create_driverless_chrome`:
+  CDP-only element proxy (`_convert_selector`, click/send_keys/text/attribute),
+  switch-to-frame proxy, lifecycle.
+- `P7-E2-S3` (XL) `PlaywrightBrowserWrapper`/`PlaywrightElementWrapper` +
+  `create_patchright_browser` + `create_camoufox_browser`: equivalent surface,
+  async bridge, proxy extraction from arguments.
+- `P7-E2-S4` (M) `_SwitchTo*Proxy` frame switching parity.
+- Test strategy: shared conformance suite run against every backend wrapper
+  (one trait, four implementations) using a local fixture page.
+
+### P7-E3 · Cloudflare solver (`engine/kernel/cloudflare_solver.py`, 734)
+
+- `P7-E3-T1` (M) `_detect_challenge`: DOM markers for Turnstile/interstitial
+  across selenium and playwright modes.
+- `P7-E3-T2` (L) `_cdp_frame_click`/`_cdp_click`: coordinate math inside iframes,
+  visibility checks, retry with jitter.
+- `P7-E3-T3` (L) `_solve_*_turnstile` and `_solve_*_interstitial`: attempt
+  budgets, attempt delay, success confirmation via post-solve DOM state.
+- `P7-E3-T4` (S) `solve_cloudflare_challenge` façade with structured outcome.
+
+### P7-E4 · Tab monitor
+
+- `P7-E4-T1` (M) `tab_monitor.py`: candidate ports, chunked brute-force scan
+  10 000–20 000, `/json/list` parsing, 0.5 s loop, log format.
+- `P7-E4-T2` (S) `uc tab-monitor` background command with graceful shutdown.
+
+**Exit gate P7:** a scripted local HTTP fixture page can be launched, patched,
+driven (click/type/frame switch), and closed reliably 20× consecutively.
+
+---
+
+## Phase 8 — Interaction engines
+
+### P8-E1 · Human jitter (`human_jitter.py`, 489) — partial
+
+- ✅ `uc-browser::interaction`: cubic Bézier sampling (`bezier_curve`,
+  `bezier_curve_with_easing` with `sin(u·π/2)` default), the QWERTY adjacency
+  typo plan, WPM variance and clamping, fBm delay noise from
+  `uc-math::langevin`, cognitive pauses, shifted-symbol weighting, and CDP
+  typing with Backspace correction.
+- ✅ Verified live: `uc browser type` typed 11 characters at 57 WPM into Chrome;
+  the integration test asserts the resulting input value.
+- ✅ `move_mouse_stealth`: randomized control points, sine ease-in-out,
+  1–5 ms pauses, and the 5% misclick/correction branch with viewport clamps.
+- ✅ `scroll`: fBm-modulated steps, direction skew, and aggressiveness-scaled
+  distance and pauses.
+- ✅ Verified live: a 16-point path clicked a real button and the integration
+  test asserts the click effect and a non-zero scroll offset.
+- ⬜ HID `SendInput` injection remains.
+- `P8-E1-T1` (L) Bézier cursor paths (cubic control-point selection, overshoot,
+  velocity easing) wired to `uc-math::langevin` FLE trajectories.
+- `P8-E1-T2` (L) Typing model: Gaussian WPM, per-key delays, cognitive
+  hesitations at punctuation/digits, typo+correction probability.
+- `P8-E1-T3` (M) Click model: hover lead-in, press/release dwell, double-click
+  spacing; Fitts-law validation from `uc-math::tda`.
+- `P8-E1-T4` (M) Determinism: seeded mode for tests; statistical assertions on
+  WPM distribution and path curvature.
+
+### P8-E2 · Network stealth (`network_stealth.py`, 324) — partial
+
+- ✅ `uc-browser::network`: HTTP/2 settings frame constants and the window-update
+  delta, entropy-driven JA4 cipher ordering (even extension counts reverse the
+  Chrome list), Gaussian-copula network parameters from
+  `uc-math::entropy::synthesize_behavioral_fingerprint`, and `Network.setCookie`
+  injection with per-cookie tolerance and typed document errors.
+- ✅ Verified live: cookie injection into a real Chrome session, plus
+  `uc network params` / `uc network cookies` exposing both from the CLI.
+- ⬜ Socket option monkeypatch, h2 settings patch, TLS context construction
+  (rustls replaces OpenSSL cipher strings), proxy IP extraction, and residential
+  ASN validation against GeoLite2 remain.
+- ⬜ Header ordering/casing and client-hint consistency (the original plan's T1/T2)
+  are still open and belong with the HTTP client layer.
+
+### P8-E3 · Session isolation (`session_isolation.py`, 418) — partial
+
+- ✅ `uc-browser::session`: WAL registry (`state_registry`), identity gate, profile
+  reclamation, port allocation 15000–25000 with bind test, encrypted data-dir and
+  vector-clock columns, lookup, cleanup, purge-all, stale purge, and registry
+  snapshots. Tests cover allocation, clock increments, purge paths, and unique
+  ports.
+- ⬜ Extension seeding (`seed_profile_for_extensions`), `get_extension_load_arg`,
+  and `get_isolated_session` remain and depend on the extension configurator.
+- `P8-E3-T1` (L) Session directory allocation, profile seeding, Preferences
+  write-ahead, toolbar pinning, cleanup registration.
+- `P8-E3-T2` (M) `SessionIsolationManager` DB schema and lifecycle (reuse
+  `LockFreeStateDb`); stale-session handoff to `CleanupDaemon`.
+- `P8-E3-T3` (S) Tests: two concurrent sessions never share a directory; stale
+  session is reclaimed exactly once.
+
+### P8-E4 · HID spoof (`hid_spoof.py`, 401)
+- `P8-E4-T1` (L) Windows registry-backed hardware ID rotation with backup,
+  restore, and privilege checks; dry-run report mode.
+- `P8-E4-T2` (M) Non-Windows: explicit `Unsupported` error, no silent no-op.
+- `P8-E4-T3` (M) Tests: registry fixture round-trip; restore after failure.
+
+### P8-E5 · Selector discoverer (`selector_discoverer.py`, 310)
+- `P8-E5-T1` (M) Candidate generation from DOM snapshot (attributes, labels,
+  nesting), scoring, and stable-selector preference.
+- `P8-E5-T2` (S) Deduplicate against the Tier-1/Tier-2 corpora.
+
+### P8-E6 · Keyboard navigator (`keyboard_navigator.py`, 335)
+- `P8-E6-T1` (M) Tab/arrow/Enter/Escape sequences with configurable pause,
+  max-tab budget, and focus-state verification.
+- `P8-E6-T2` (S) Last-resort integration: invoked only after Tier-1..3 fail.
+
+**Exit gate P8:** deterministic statistical tests for jitter; header snapshot
+tests; session concurrency test; navigator driven against fixture page.
+
+---
+
+## Phase 9 — Discovery pipeline & squads
+
+### P9-E1 · Discovery bridge (`engine/core/discovery_bridge.py`, 1 018)
+- `P9-E1-T1` (M) `_ask_ai`: provider prompt construction, JSON extraction,
+  schema validation via `uc-core::discovery::parse_result`.
+- `P9-E1-T2` (L) `_capture_accessibility_tree`: CDP accessibility tree walk,
+  truncation rules, stable serialization.
+- `P9-E1-T3` (M) `_fetch_page_html`: request with UA/proxy, size cap, timeout.
+- `P9-E1-T4` (L) `_extract_dom_elements` + `_extract_attr`: tolerant HTML
+  parsing (no regex-only shortcuts), element ordering, attribute decoding.
+- `P9-E1-T5` (M) `run_and_validate` / `run_and_validate_cached`: retries,
+  validation gates, cache read/write (`_ensure_cache_table`, `_save_to_cache`,
+  `_load_from_cache`) with TTL.
+- `P9-E1-T6` (M) `_patch_rektcaptcha_defaults` (shared with extension
+  configurator) and `_run_agent_browser` subprocess contract.
+
+### P9-E2 · Squads
+- `P9-E2-T1` (L) Reimplement explorer/analyst/verifier roles as a native
+  orchestration loop (no CrewAI dependency): prompt templates, tool invocation,
+  convergence criteria.
+- `P9-E2-T2` (M) Tool surface parity from `src/discovery_squad/tools`: browser
+  fetch, DOM snapshot, selector validation.
+- `P9-E2-T3` (M) Journal/knowledge files contract (`discovery_squad/knowledge`).
+
+### P9-E3 · Extension configurator (`extension_configurator.py`, 685)
+- `P9-E3-T1` (L) CRX unpacking (header parse, ZIP fallback), `_patch_rektcaptcha_defaults`,
+  extension directory discovery, manifest validation.
+- `P9-E3-T2` (M) Chrome extension loading args and developer-mode enablement.
+- `P9-E3-T3` (S) `uc extension install/patch/list`.
+
+**Exit gate P9:** fixture site discovery returns a validated `DiscoveryResult`;
+cache hit avoids a second model call; extension archive is patched and loadable.
+
+---
+
+## Phase 10 — Orchestration, ingestion, delivery
+
+### P10-E1 · Credential & cookie ingestion
+- `P10-E1-T1` (L) `CredentialFileDetector`: encoding detection, separator
+  heuristics, dedup, size caps.
+- `P10-E1-T2` (L) `CookieFileDetector` + `_scan_archive_source`,
+  `_scan_folder_root`, `_scan_flat_cred_file`, `scan_sources_parallel`:
+  bounded parallelism, cancellation, progress statistics.
+- `P10-E1-T3` (M) `IngestionPipeline` + `populate_db_from_log_scan_batch`:
+  transactional batch insert, per-account cookie pairing, idempotency.
+- `P10-E1-T4` (M) DB schema/migrations for `accounts`, `results`, cookie paths,
+  indexes, and corruption handling (`_handle_db_corruption`, retries).
+
+### P10-E2 · Action executor & lifecycle
+- `P10-E2-T1` (XL) `execute_rule_actions`: wait/click/type/scroll/submit,
+  `_find_element_in_frames`, `_safe_find_element`, render-time verification,
+  capture selectors, custom headers, capture settings.
+- `P10-E2-T2` (M) `trigger_lifecycle_hook`: named hooks with ordered dispatch.
+- `P10-E2-T3` (M) `verify_element_render_time`, `_check_text_in_all_frames`,
+  `_check_outer_html_in_all_frames` parity.
+
+### P10-E3 · Account check orchestration
+- `P10-E3-T1` (XL) `check_account`: tiered locator (explicit → heuristics → AI),
+  captcha wait loop, error classification (invalid/captcha/ban/2FA), proxy and
+  UA rotation, retries, session reuse.
+- `P10-E3-T2` (L) `check_accounts_logic` + `run_account_checks`: thread pool,
+  pause/stop events, ordered result emission, per-thread isolation.
+- `P10-E3-T3` (M) `save_valid_account`: result persistence, screenshots, CSV,
+  Telegram dispatch (`send_telegram_message`, `send_telegram_photo` with 4 000
+  char clamping and photo fallback).
+
+### P10-E4 · CLI surface replacing the dashboard
+- `P10-E4-T1` (M) `uc check --config … --accounts … --threads N [--headless]`.
+- `P10-E4-T2` (M) `uc import --source … --db …` with progress.
+- `P10-E4-T3` (S) `uc export --format csv|json --db …`.
+- `P10-E4-T4` (S) `uc discover --url … --config …`.
+- `P10-E4-T5` (M) `uc run` daemon mode: cleanup daemon, proxy worker, tab
+  monitor, signal handling.
+- `P10-E4-T6` (S) Config compatibility: read GUI `settings.json` and
+  `registry/configs/default.txt`; write back without losing unknown keys.
+
+### P10-E5 · Retired scripts
+- `P10-E5-T1` (S) Replace `benchmark_message_concat.py` with a criterion bench.
+- `P10-E5-T2` (S) Fold `run_entropy_check.py` and `export_architecture.py` into
+  `uc entropy` / `uc architecture` (already 80% present).
+- `P10-E5-T3` (S) Port `browser_reinstaller.py` as `uc browser reinstall`.
+- `P10-E5-T4` (S) `auto_click.py`/`main_interface.py` are UI automation for the
+  Tkinter app; document as out of scope per the no-UI directive.
+
+**Exit gate P10:** end-to-end run against a controlled local login fixture with
+3 accounts produces 1 valid, 1 invalid, 1 captcha outcome, persists results,
+exports CSV, and exits 0.
+
+---
+
+## Phase 11 — Hardening & sign-off
+
+- `P11-T1` (M) Parity matrix review: every Python module marked done/deviation/
+  out-of-scope with evidence links.
+- `P11-T2` (M) Fuzz targets: selector parser, config converter, discovery
+  schema, HTML extraction.
+- `P11-T3` (S) Benchmarks: entropy scan, persistence homology, 10k-row CSV.
+- `P11-T4` (M) CI: fmt, clippy `-D warnings`, test matrix (Windows/Linux),
+  release build artifact.
+- `P11-T5` (S) Security pass: no secret logging, zeroized buffers, path traversal
+  checks on archive extraction.
+- `P11-T6` (S) Documentation: README command reference, migration guide from
+  GUI settings, operator runbook.
+- `P11-T7` (S) Release packaging (`uc.exe`, zip, checksums) and version pinning.
+
+---
+
+## Critical path
+
+```
+P5 utilities ─┬─► P7 browser factory ─► P8 jitter/session ─► P10 check_account ─► P11 sign-off
+P6 captcha ───┘            │
+P9 discovery ──────────────┴─► P10 executor
+```
+
+Parallelizable: P5 reporting/personas, P6 captcha clients, P9 extension
+configurator. Browser factory blocks nearly everything in the execution path.
+
+## Risk register
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Chrome/CDP behaviour drift | Launch and interaction failures | Conformance suite across four wrappers; version matrix tests |
+| Tkinter-only behaviour embedded in callbacks | Hidden logic loss during extraction | Function-by-function extraction ledger; no code deletion until mapped |
+| Captcha providers change APIs | Solver outages | Provider trait + contract fixtures; runtime capability probe |
+| Windows registry operations in CI | Non-reproducible builds | Injectable registry abstraction; windows-only tests gated |
+| Build-host paging file / commit charge | rustc crashes (`0xC0000409`) and false metadata errors during release builds | Pin `stable`, cap jobs at 2 in `.cargo/config.toml`, document the memory requirement |
+| Disk space on the build host | Linker failures (`LNK1180`) | `cargo clean` policy, CI cache limits documented |
+
+## Tracking
+
+- Task IDs (`P7-E1-S3-T1`) are stable; file each as an issue and reference the
+  commit that closes it.
+- Phase gates require the listed exit criteria plus a green `cargo test`.
+- `rust/PARITY.md` is updated in the same commit that completes a task.

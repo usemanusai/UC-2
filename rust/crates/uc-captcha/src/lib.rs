@@ -1,0 +1,33 @@
+//! CAPTCHA solving integrations.
+//!
+//! Ports the `ai_captcha` package:
+//!
+//! * `capsolver_api.py`, `twocaptcha_api.py`, `anticaptcha_api.py` — the three
+//!   task-based provider clients. All three share one JSON contract
+//!   (`POST /createTask`, then `POST /getTaskResult` up to 30 times every two
+//!   seconds until `status == "ready"`), so they are one client parameterised by
+//!   base URL.
+//! * `captcha_dispatcher.py` — service selection, captcha-type constants, and
+//!   per-attempt telemetry in the canonical statistics store.
+//! * `claude_proxy_bridge.py` — health-checked routing of solver HTTP calls
+//!   through the local Claude proxy, plus SMT verification of action sequences
+//!   returned by the model.
+
+pub mod dispatcher;
+pub mod error;
+pub mod providers;
+pub mod proxy_bridge;
+
+pub use dispatcher::{
+    get_dispatcher, CaptchaDispatcher, TYPE_6CHAR, TYPE_AUDIO, TYPE_AUTO, TYPE_HCAPTCHA,
+    TYPE_IMG_SELECT, TYPE_MATH, TYPE_RECAPTCHA, TYPE_TEXT,
+};
+pub use error::{CaptchaError, CaptchaResult};
+pub use providers::{
+    AntiCaptchaApi, CapsolverApi, TaskApi, TwoCaptchaApi, ANTICAPTCHA_BASE_URL,
+    CAPSOLVER_BASE_URL, DEFAULT_POLL_ATTEMPTS, DEFAULT_POLL_INTERVAL, TWOCAPTCHA_BASE_URL,
+};
+pub use proxy_bridge::{
+    build_proxy_config, get_proxy_config_if_available, intercept_and_verify_response,
+    is_proxy_healthy, proxy_defaults, verify_llm_action_sequence, ProxyDefaults,
+};

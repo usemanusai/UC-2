@@ -1,0 +1,103 @@
+# Port parity ledger
+
+Status of the Python → Rust port, measured file by file against the repository
+at `d94efa4`. “Parity” means the Rust module implements the same inputs,
+outputs, defaults, limits, and error strings, with tests asserting the contract.
+
+Ported surface: **7,851 of 35,455 Python lines (22.1%)**, or **37.6%** of the
+20,875 lines outside the 14,580-line Tkinter monolith, which is out of scope per
+the no-dashboard directive.
+
+## Verified ports
+
+| Python module | Rust module | Notes |
+|---|---|---|
+| `engine/core/app_config.py` | `uc-core::config` | Every field and default; JSON and key=value settings; `_to_list` semantics; singleton registry |
+| `engine/core/event_bus.py` | `uc-core::event_bus` | Wildcard `*`, pointer-identity dedup, synchronous delivery, panic isolation, topic constants |
+| `engine/core/db_pool.py` | `uc-core::db` | Async bounded pool (WAL/foreign keys/NORMAL/5000 ms), 30 s checkout timeout, `executemany` transaction, sync shim singleton |
+| `engine/core/proxy_worker.py` | `uc-core::proxy::ProxySourceWorker` | Cancellable Tokio worker, User-Agent `Mozilla/5.0`, 10 s timeout, comment/blank filtering |
+| `engine/core/cleanup_daemon.py` | `uc-core::cleanup` | Stale `session_*` removal, profile-scoped Chrome termination, zombie/orphan sweep, two-pass delete |
+| `engine/core/discovery_schema.py` | `uc-core::discovery` | CSS-safety regex, hallucination prefixes, URL rules, auth-pattern 1–8, at-least-one invariant, `to_gui_dict`, `missing_fields` |
+| `engine/kernel/secure_string.py` | `uc-core::secure_string` | Fixed-capacity buffer zeroed on consume/drop, DPAPI backend, locked-map AES-256-GCM backend, base64 helpers, hardware fingerprint |
+| `engine/kernel/heuristics.py` | `uc-kernel::heuristics_data` | Generated from source: 212 email + 124 password + 119 submit + 55 next selectors, 363 error text patterns, 94 error selectors |
+| `_fast_heuristic_find_element` | `uc-kernel::heuristics::HeuristicFinder` | Displayed/enabled/password-type validation, settings capture, transport-error tolerance |
+| `_fast_heuristic_detect_error` | `uc-kernel::heuristics::HeuristicDetector` | Container scan, multilingual match, 300/500 truncation, both enable flags |
+| `math_engine/entropy.py` | `uc-math::entropy` | AICC, CDE, dependency graph, graph/Laplacian energy, 3-D CBO, Tsallis/Rényi/KL/JS, stratified references, Dirichlet updater, two-sided gate, Youden-J calibration, Gaussian copula |
+| `math_engine/crypto.py` | `uc-math::crypto` | Adaptive Argon2id, AES-256-GCM, DPAPI sealing, identity gate, string field encryption |
+| `math_engine/langevin.py` | `uc-math::langevin` | fBm covariance + Cholesky/eigen fallback, bubble sort swaps, Bubble Entropy, fLE motor control with entropy calibration |
+| `math_engine/scheduler.py` | `uc-math::scheduler` | EDF heap ordering, stochastic utility maximisation, per-domain circuit breakers, LogNormal duration model |
+| `math_engine/state.py` | `uc-math::state` | Vector clocks, M/G/1 self-throttling, `BEGIN CONCURRENT` retry with jitter |
+| `math_engine/tda.py` | `uc-math::tda` | Rips H0–H2 reduction, Hungarian 1-Wasserstein, PCA Mapper, TMD, topological targeting, pruning, SimHash, ZSS/approx TED, Fitts |
+| `math_engine/verification.py` | `uc-math::verification` | Ground-constraint SMT model, spacing rules, tag/navigation invariants, semantic similarity, verifier-in-the-loop |
+| `math_engine/organic_baseline_scraper.py` | `uc-math::organic` | Five probe endpoints, 8 s timeout, latency/content distributions, Dirichlet fallback |
+| `ProxyRotator` (`validator_pro_v2.py`) | `uc-core::proxy::ProxyRotator` | Exact validation regex, round-robin/random, 3-failure skip, scheme formatting, failure counters |
+
+| `engine/converters/config_converter.py` | `uc-converters` | Native ↔ `.loli` / `.svb` / `.opk`; OPK ZIP layouts, plain-text fallback, selector derivation from JSON/form bodies, EXECUTEJS analysis, KEYCHECK mapping, PARSE blocks, FIELD transforms, headers, proxy credentials, CAPTCHA dispatch; JSON key order preserved |
+| `engine/reporting/csv_exporter.py` | `uc-reporting::csv_export` | `^[A-Za-z_][A-Za-z0-9_]*$` guard raising `InvalidTableName`, `False` on empty table or failure, column order from the statement, `None` → empty field, Python float/bytes repr, minimal quoting, CRLF terminators, no file written when empty |
+| `engine/registry/captcha_stats.py` | `uc-reporting::captcha_stats` | Process-wide singleton (`OnceLock`) over `Mutex<CaptchaStats>`, JSON document with `indent=4`, `.tmp` + atomic replace, lenient load (missing keys defaulted), `record_request`/`success`/`failure`/`attempt`, deep-copy `get_stats`, `reset` |
+| `engine/registry/gui_captcha_stats.py` | `uc-reporting::render_summary` | Dashboard data path reimplemented as text for `uc stats`; widgets intentionally omitted per the no-UI directive |
+| `engine/personas/persona_generator.py` | `uc-personas::generator` | Full corpora (47 first names, 40 last names, 15 professions, 4 devices, 4 temperaments), circadian bands, beta/lognormal/gauss/uniform sampling, all clamps, tuple ranges, backstory synthesis, exact output keys (`type` first) |
+| `locator.py` | `uc-env::paths` | Installation root (`UC_ROOT` → exe dir), absolute-path joining, Chrome `User Data` precedence, Chrome executable fallback |
+| `engine/utils/driver_config.py` | `uc-env::chrome` | Chrome discovery via standard paths and the `BLBeacon` registry key, PowerShell/`--version` probes, major-version parsing, driver cache lookup, `DriverConfig` |
+| `engine/utils/profile_editor.py` | `uc-env::profile` | Full Preferences template, extension pins, atomic seed, recursive merge, profile removal; unknown keys preserved on merge |
+| `engine/utils/driver_updater.py` | `uc-env::driver_updater` | Chrome-for-Testing index lookup, newest build for the installed major, platform zip download, archive extraction, version check, atomic install into the driver cache |
+| `engine/utils/web_updater.py` | `uc-env::updater` | GitHub latest-release query, `v`-stripped tag, semver tuple comparison, platform asset pick with zipball fallback, SHA-256 reporting, staging extraction that strips one top-level folder, zip-slip rejection |
+| `ai_captcha/capsolver_api.py`, `twocaptcha_api.py`, `anticaptcha_api.py` | `uc-captcha::providers` | Shared task contract: `createTask` → 30 × 2 s `getTaskResult`; `errorId` rejection with code/description; string or numeric `taskId`; `solution` extraction; one reusable HTTP client |
+| `ai_captcha/captcha_dispatcher.py` | `uc-captcha::dispatcher` | Eight type constants, provider selection with Python's unknown-service warning, `api_keys[0]` precedence, request/success/failure telemetry with elapsed time, `None` on failure |
+| `ai_captcha/claude_proxy_bridge.py` | `uc-captcha::proxy_bridge` | Env defaults, chat/health endpoints, health probe, solver config document with `extra` overrides, proxy selection tree, SMT verification of model action sequences, markdown-fence extraction |
+
+| `engine/kernel/browser_factory.py` (launch + hygiene slice) | `uc-browser` | Flag assembly, profile isolation guard, singleton-lock/Preferences/session hygiene, random debug port, DevTools readiness, `/json` target listing and pruning, profile-scoped process kill. Selenium fallbacks, driver attach, and extension injection remain |
+| `engine/kernel/browser_factory.py` (CDP session) | `uc-browser::cdp` | WebSocket handshake, single-flight request/response with event buffering, `Runtime.evaluate` with by-value and promise support, `Page.navigate` + readyState wait, `DOM.getDocument`/`querySelector`, `Input.insertText` typing, `Input.dispatchMouseEvent` clicks; replaces Selenium's page attach |
+| `engine/kernel/browser_factory.py` (heuristic wiring) | `uc-browser::finder` | Corpus-driven field resolution through one `Runtime.evaluate` snapshot, `Probe` adaptation preserving kernel order/validation, page-text error matching with truncation, and container diagnostics |
+| `human_jitter.py` (typed input) | `uc-browser::interaction` | Cubic Bézier sampling with the Python easing default, QWERTY adjacency typo injection (4% per word, 150–300 ms pause, backspace, correction), WPM variance 50–250%, fBm delay noise (H=0.60, σ=0.8), 15% cognitive pauses, shifted-symbol weighting; CDP `Input.insertText`/`dispatchKeyEvent` replace `send_keys`. Randomized-control-point cursor paths, sine ease-in-out, 1–5 ms event pauses, 5% misclick-and-correct branch with viewport clamping, and fBm-modulated scrolling are ported; HID injection remains |
+| `network_stealth.py` (fingerprint + cookies) | `uc-browser::network` | HTTP/2 settings and window-update constants, entropy-driven JA4 cipher ordering, Gaussian-copula network parameters, CDP cookie injection with per-cookie tolerance. Socket/h2 patches, TLS context construction, proxy IP extraction, and GeoLite2 ASN checks remain |
+| `session_isolation.py` (registry core) | `uc-browser::session` | WAL registry schema, hardware-identity gate, profile reclamation with process kill, random 15000–25000 port allocation with bind check and 9222 fallback, encrypted directory/vector-clock columns, lookup, cleanup, purge-all, and stale purge. Extension seeding and `get_isolated_session` remain |
+| `engine/kernel/browser_factory.py` (remaining) | — | Retry ladder, extension set, short-path matching, `prewarm`; module is scored only when complete |
+
+Tests: 155 total (36 browser, 13 core, 8 kernel, 22 math, 11 converters,
+14 reporting, 7 personas, 26 env, 18 captcha). `cargo test` is green.
+
+## Not yet ported
+
+These modules remain Python-only; each is listed with its dependency surface so
+the remaining work is explicit.
+
+| Python module | Blocking dependency for a faithful Rust port |
+|---|---|
+| `engine/kernel/browser_factory.py` (remainder) | Selenium/undetected-chromedriver fallbacks, retry ladder, driver attach, extension set injection, 8.3 short-path matching |
+| `engine/kernel/stealth_adapter.py` | Selenium-driverless, Camoufox, and Patchright driver wrappers |
+| `engine/kernel/cloudflare_solver.py` | CDP frame clicking and Turnstile/interstitial interaction |
+| `engine/kernel/human_jitter.py` | Bézier cursor drift and Gaussian typing driven by the ported Langevin engine |
+| `engine/kernel/network_stealth.py` | Header ordering, TLS/HTTP2 fingerprint shaping |
+| `engine/kernel/session_isolation.py` | Chrome Preferences seeding and toolbar pinning |
+| `engine/kernel/hid_spoof.py` | Registry-level hardware ID rotation |
+| `engine/kernel/selector_discoverer.py`, `keyboard_navigator.py` | CDP selector discovery; tab/arrow-key navigation |
+| `engine/core/discovery_bridge.py`, `engine/integrations/*` | CrewAI squads, OpenRouter, Claude proxy orchestration |
+| `browser_reinstaller.py`, `extension_configurator.py` | CRX unpacking and rektCaptcha patching |
+| `engine/integrations/openrouter_integration.py`, `discovery_manager` | Key rotation, token accounting, discovery orchestration (P6-E4) |
+| `validator_pro_v2.py` orchestration | `check_account`, ingestion pipeline, Telegram reporting, DB bootstrap |
+| Tkinter dashboard (`validator_pro_v2.py` widgets) | Out of scope per the “no dashboard/UI” directive |
+
+## Deliberate deviations
+
+- **Z3 replaced by a ground-constraint checker.** The Python verifier only adds
+  concrete equalities before `solver.check()`, so satisfiability equals the
+  conjunction of predicates; the Rust version returns the same verdict plus the
+  failing step list.
+- **Gudhi/UMAP/scikit replaced by in-tree implementations.** Persistence is a
+  boundary-matrix reduction over GF(2); Mapper projection uses PCA, which is the
+  Python module's own UMAP fallback.
+- **tree-sitter replaces `ast`.** Same grammar constructs (`function_definition`,
+  `import_statement`, `import_from_statement`, `call`), no Python runtime.
+
+## Next phase
+
+The complete task hierarchy — phases, epics, stories, tasks, subtasks,
+acceptance criteria, dependencies, and the critical path — lives in
+[PORT_PLAN.md](PORT_PLAN.md). The summary below is the short form.
+
+1. Browser kernel: process supervision, CDP interaction, stealth adapters.
+2. Interaction engines: human jitter, network stealth, session isolation, HID spoof.
+3. Reporting, personas, registry statistics, and the utility layer.
+4. Captcha service clients and discovery orchestration.
+5. Account orchestration, ingestion pipeline, Telegram reporting.

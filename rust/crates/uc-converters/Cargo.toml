@@ -1,0 +1,19 @@
+[package]
+name = "uc-converters"
+description = "Bidirectional conversion between native UC configurations and OpenBullet 1/2 and SilverBullet formats."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+indexmap = "2"
+regex = "1"
+zip = "6"
+
+[dev-dependencies]
+indexmap = "2"

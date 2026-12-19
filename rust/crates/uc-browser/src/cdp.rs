@@ -1,0 +1,346 @@
+//! Chrome DevTools Protocol session over a page target's WebSocket.
+//!
+//! The Python kernel reaches pages through Selenium; the Rust kernel speaks CDP
+//! directly. This module owns the request/response correlation, event buffering,
+//! navigation with a load-state wait, and JavaScript evaluation with by-value
+//! results — the primitives the checker and selector discovery need.
+//!
+//! Every CDP command is single-flight on one connection: the id is written, then
+//! messages are read until the matching id arrives. Events emitted in between
+//! (load events, lifecycle updates, console messages) are buffered in order and
+//! retrievable with [`CdpSession::drain_events`].
+
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
+
+use crate::error::{BrowserError, BrowserResult};
+use crate::process::Browser;
+
+/// A connected CDP page session.
+pub struct CdpSession {
+    stream: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    next_id: u64,
+    events: Vec<Value>,
+    command_timeout: Duration,
+}
+
+impl CdpSession {
+    /// Connect to a target's `webSocketDebuggerUrl`.
+    pub async fn connect(web_socket_url: &str) -> BrowserResult<Self> {
+        let (stream, _response) = connect_async(web_socket_url).await.map_err(|error| {
+            BrowserError::Cdp {
+                method: "connect".to_string(),
+                message: error.to_string(),
+            }
+        })?;
+        Ok(CdpSession {
+            stream,
+            next_id: 0,
+            events: Vec::new(),
+            command_timeout: Duration::from_secs(30),
+        })
+    }
+
+    /// Attach to the browser's page target.
+    ///
+    /// Prefers a target whose URL contains `url_hint`, otherwise the first
+    /// `page` target.
+    pub async fn attach(browser: &Browser, url_hint: Option<&str>) -> BrowserResult<Self> {
+        let pages: Vec<_> = browser
+            .targets()
+            .await?
+            .into_iter()
+            .filter(|target| target.target_type == "page")
+            .collect();
+        let target = url_hint
+            .and_then(|hint| pages.iter().find(|target| target.url.contains(hint)))
+            .or_else(|| pages.first())
+            .ok_or_else(|| BrowserError::DevTools("no page target to attach to".to_string()))?;
+        let url = target.web_socket_debugger_url.clone().ok_or_else(|| {
+            BrowserError::DevTools(format!("target {} exposes no WebSocket URL", target.id))
+        })?;
+        Self::connect(&url).await
+    }
+
+    /// Override the per-command timeout.
+    pub fn with_command_timeout(mut self, timeout: Duration) -> Self {
+        self.command_timeout = timeout;
+        self
+    }
+
+    /// Take every buffered event since the last drain.
+    pub fn drain_events(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Issue one CDP command and return its `result` object.
+    pub async fn call(&mut self, method: &str, params: Value) -> BrowserResult<Value> {
+        let id = self.next_id + 1;
+        self.next_id = id;
+        let payload = json!({"id": id, "method": method, "params": params});
+        let timeout = self.command_timeout;
+
+        let exchange = async {
+            self.stream
+                .send(Message::Text(payload.to_string().into()))
+                .await
+                .map_err(|error| BrowserError::Cdp {
+                    method: method.to_string(),
+                    message: error.to_string(),
+                })?;
+
+            loop {
+                let message = self.stream.next().await.ok_or_else(|| BrowserError::Cdp {
+                    method: method.to_string(),
+                    message: "connection closed before the response arrived".to_string(),
+                })?;
+                let message = message.map_err(|error| BrowserError::Cdp {
+                    method: method.to_string(),
+                    message: error.to_string(),
+                })?;
+                let text = match message {
+                    Message::Text(text) => text.to_string(),
+                    Message::Binary(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                    Message::Close(_) => {
+                        return Err(BrowserError::Cdp {
+                            method: method.to_string(),
+                            message: "connection closed".to_string(),
+                        })
+                    }
+                    _ => continue,
+                };
+                let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+
+                if value.get("id").and_then(Value::as_u64) == Some(id) {
+                    if let Some(error) = value.get("error") {
+                        let message = error
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown CDP error")
+                            .to_string();
+                        return Err(BrowserError::Cdp {
+                            method: method.to_string(),
+                            message,
+                        });
+                    }
+                    return Ok(value.get("result").cloned().unwrap_or(Value::Null));
+                }
+
+                if value.get("method").is_some() {
+                    self.events.push(value);
+                }
+            }
+        };
+
+        match tokio::time::timeout(timeout, exchange).await {
+            Ok(result) => result,
+            Err(_) => Err(BrowserError::Cdp {
+                method: method.to_string(),
+                message: format!("timed out after {timeout:?}"),
+            }),
+        }
+    }
+
+    /// Evaluate `expression`, returning the by-value result.
+    pub async fn evaluate(&mut self, expression: &str, await_promise: bool) -> BrowserResult<Value> {
+        let result = self
+            .call(
+                "Runtime.evaluate",
+                json!({
+                    "expression": expression,
+                    "returnByValue": true,
+                    "awaitPromise": await_promise,
+                }),
+            )
+            .await?;
+        if let Some(details) = result.get("exceptionDetails") {
+            let message = details
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("evaluation threw");
+            return Err(BrowserError::Cdp {
+                method: "Runtime.evaluate".to_string(),
+                message: message.to_string(),
+            });
+        }
+        Ok(result
+            .get("result")
+            .and_then(|remote| remote.get("value"))
+            .cloned()
+            .unwrap_or(Value::Null))
+    }
+
+    /// Evaluate an expression and require a string result.
+    pub async fn evaluate_string(&mut self, expression: &str) -> BrowserResult<String> {
+        let value = self.evaluate(expression, false).await?;
+        Ok(match value {
+            Value::String(text) => text,
+            other => other.to_string(),
+        })
+    }
+
+    /// Navigate to `url` and wait for `document.readyState === "complete"`.
+    pub async fn navigate(&mut self, url: &str) -> BrowserResult<()> {
+        self.call("Page.enable", json!({})).await?;
+        self.call("Page.navigate", json!({"url": url})).await?;
+        self.wait_for_ready_state("complete", Duration::from_secs(30))
+            .await
+    }
+
+    /// Poll `document.readyState` until it equals `state`.
+    pub async fn wait_for_ready_state(
+        &mut self,
+        state: &str,
+        timeout: Duration,
+    ) -> BrowserResult<()> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            match self.evaluate("document.readyState", false).await {
+                Ok(Value::String(ready)) if ready == state => return Ok(()),
+                Ok(_) => {}
+                Err(error) if tokio::time::Instant::now() >= deadline => return Err(error),
+                Err(_) => {}
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(BrowserError::Cdp {
+                    method: "wait_for_ready_state".to_string(),
+                    message: format!("readyState did not reach '{state}' within {timeout:?}"),
+                });
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Document title.
+    pub async fn title(&mut self) -> BrowserResult<String> {
+        self.evaluate_string("document.title").await
+    }
+
+    /// Current document URL.
+    pub async fn current_url(&mut self) -> BrowserResult<String> {
+        self.evaluate_string("location.href").await
+    }
+
+    /// Resolve the first element matching `selector` to a DOM node id.
+    pub async fn query_selector(&mut self, selector: &str) -> BrowserResult<Option<i64>> {
+        let document = self.call("DOM.getDocument", json!({"depth": 1})).await?;
+        let root = document
+            .get("root")
+            .and_then(|root| root.get("nodeId"))
+            .and_then(Value::as_i64)
+            .ok_or_else(|| BrowserError::DevTools("DOM.getDocument returned no root id".into()))?;
+        let found = self
+            .call(
+                "DOM.querySelector",
+                json!({"nodeId": root, "selector": selector}),
+            )
+            .await?;
+        Ok(found
+            .get("nodeId")
+            .and_then(Value::as_i64)
+            .filter(|node_id| *node_id != 0))
+    }
+
+    /// Focus an element and type `text` through `Input.insertText`.
+    pub async fn type_into(&mut self, selector: &str, text: &str) -> BrowserResult<()> {
+        let focused = self
+            .evaluate(
+                &format!(
+                    "(() => {{ const el = document.querySelector({}); if (!el) return false; el.focus(); return true; }})()",
+                    serde_json::to_string(selector)?
+                ),
+                false,
+            )
+            .await?;
+        if focused != Value::Bool(true) {
+            return Err(BrowserError::DevTools(format!(
+                "selector '{selector}' did not match an element"
+            )));
+        }
+        self.call("Input.insertText", json!({"text": text})).await?;
+        Ok(())
+    }
+
+    /// Dispatch a left click at viewport coordinates.
+    pub async fn click_at(&mut self, x: f64, y: f64) -> BrowserResult<()> {
+        for event_type in ["mousePressed", "mouseReleased"] {
+            self.call(
+                "Input.dispatchMouseEvent",
+                json!({
+                    "type": event_type,
+                    "x": x,
+                    "y": y,
+                    "button": "left",
+                    "clickCount": 1,
+                }),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launch::LaunchOptions;
+    use crate::process::launch;
+
+    #[tokio::test]
+    async fn drives_a_real_page_over_cdp() {
+        let Some(binary) = uc_env::find_chrome_binary() else {
+            eprintln!("Chrome not installed; skipping CDP smoke test.");
+            return;
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let options = LaunchOptions::new(binary, dir.path().join("profile"))
+            .with_headless(true)
+            .with_start_url("data:text/html,<title>cdp-first</title><input id=q>")
+            .with_timeout(Duration::from_secs(60));
+
+        let mut browser = launch(&options).await.expect("launch");
+        browser.prune_tabs(None, Some("data:text/html")).await.expect("prune");
+
+        let mut session = CdpSession::attach(&browser, Some("data:text/html"))
+            .await
+            .expect("attach");
+        assert_eq!(session.title().await.expect("title"), "cdp-first");
+
+        let sum = session
+            .evaluate("6 * 7", false)
+            .await
+            .expect("arithmetic");
+        assert_eq!(sum, json!(42));
+
+        let node = session.query_selector("#q").await.expect("query");
+        assert!(node.is_some(), "input should resolve to a node id");
+
+        session.type_into("#q", "hello").await.expect("type");
+        let value = session
+            .evaluate("document.querySelector('#q').value", false)
+            .await
+            .expect("value");
+        assert_eq!(value, json!("hello"));
+        assert!(session.type_into("#missing", "x").await.is_err());
+
+        session
+            .navigate("data:text/html,<title>cdp-second</title>")
+            .await
+            .expect("navigate");
+        assert_eq!(session.title().await.expect("title"), "cdp-second");
+        assert!(session
+            .current_url()
+            .await
+            .expect("url")
+            .starts_with("data:text/html"));
+
+        browser.kill();
+    }
+}

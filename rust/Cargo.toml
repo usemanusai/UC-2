@@ -1,0 +1,50 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/uc-core",
+    "crates/uc-math",
+    "crates/uc-kernel",
+    "crates/uc-converters",
+    "crates/uc-reporting",
+    "crates/uc-personas",
+    "crates/uc-env",
+    "crates/uc-captcha",
+    "crates/uc-browser",
+    "crates/uc-cli",
+]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+authors = ["UC Engineering"]
+repository = "https://github.com/usemanusai/uc-2"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+anyhow = "1"
+rand = "0.9"
+rand_distr = "0.5"
+chrono = { version = "0.4", features = ["clock"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+rusqlite = { version = "0.37", features = ["bundled", "chrono", "serde_json"] }
+reqwest = { version = "0.12", features = ["json", "gzip", "rustls-tls"], default-features = false }
+nalgebra = "0.34"
+argon2 = "0.6"
+aes-gcm = "0.11"
+zeroize = { version = "1", features = ["derive"] }
+regex = "1"
+sha2 = "0.10"
+memmap2 = "0.9"
+sysinfo = "0.37"
+
+# Test/dev builds on the reference host are disk-bound (the debug rlib set
+# grows past 4 GB with full debuginfo and filled the volume during the port).
+# Dropping debug info keeps `cargo test` inside the free-space budget; release
+# binaries are unaffected.
+[profile.dev]
+debug = 0

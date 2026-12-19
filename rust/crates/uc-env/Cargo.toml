@@ -1,0 +1,23 @@
+[package]
+name = "uc-env"
+description = "Host integration: installation paths, Chrome/ChromeDriver discovery and version pinning, and Chrome profile pre-seeding."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+regex = { workspace = true }
+reqwest = { workspace = true }
+zip = "6"
+tokio = { workspace = true }
+sha2 = { workspace = true }
+tempfile = "3"
+
+[dev-dependencies]
+tempfile = "3"
