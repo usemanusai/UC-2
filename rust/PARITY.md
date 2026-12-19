@@ -4,7 +4,7 @@ Status of the Python → Rust port, measured file by file against the repository
 at `d94efa4`. “Parity” means the Rust module implements the same inputs,
 outputs, defaults, limits, and error strings, with tests asserting the contract.
 
-Ported surface: **12,594 of 35,455 Python lines (35.5%)**, or **60.3%** of the
+Ported surface: **13,744 of 35,455 Python lines (38.8%)**, or **65.8%** of the
 20,875 lines outside the 14,580-line Tkinter monolith, which is out of scope per
 the no-dashboard directive.
 
@@ -67,8 +67,8 @@ the no-dashboard directive.
 | `session_isolation.py` (registry core) | `uc-browser::session` | WAL registry schema, hardware-identity gate, profile reclamation with process kill, random 15000–25000 port allocation with bind check and 9222 fallback, encrypted directory/vector-clock columns, lookup, cleanup, purge-all, and stale purge. Extension seeding and `get_isolated_session` delegate to `uc-env::extensions`. |
 | `engine/kernel/browser_factory.py` (remaining) | — | Retry ladder, extension set, short-path matching, `prewarm`; module is scored only when complete |
 
-Tests: 312 total (75 browser, 52 core, 8 kernel, 24 math, 13 converters,
-21 reporting, 7 personas, 40 env, 18 captcha, 2 CLI, 52 integrations).
+Tests: 322 total (84 browser, 52 core, 8 kernel, 24 math, 13 converters,
+21 reporting, 7 personas, 40 env, 18 captcha, 3 CLI, 52 integrations).
 `cargo test` is green.
 
 ## Not yet ported
@@ -81,6 +81,7 @@ the remaining work is explicit.
 | `engine/kernel/browser_factory.py` (remainder) | Selenium/undetected-chromedriver fallbacks, retry ladder, driver attach, extension set injection, 8.3 short-path matching |
 | `engine/kernel/stealth_adapter.py` | Selenium-driverless, Camoufox, and Patchright driver wrappers |
 | `engine/kernel/cloudflare_solver.py` | CDP frame clicking and Turnstile/interstitial interaction |
+| `check_account` (`validator_pro_v2.py`) | `uc-browser::account` | The field sequence in reference order — session bring-up, email and password through explicit → heuristic → AI-discovery → Tab/Enter tiers, optional next steps with the single-page skip, optional CAPTCHA solve loop with previous-attempt feedback, submit with the unbounded reCAPTCHA/hCaptcha token wait — and the verdict rules: CAPTCHA markers, custom link, 2FA link, valid link, invalid, plus static-link validation with capture selectors, logged-in indicators, and diagnostic dumps; `uc check` runs it over a credential file |
 | `_find_element_in_frames`, `_safe_find_element`, `verify_element_render_time`, `_check_text_in_all_frames`, `_check_outer_html_in_all_frames`, `html_to_dom_node`, `_ensure_browser_session` (`validator_pro_v2.py`) | `uc-browser::locators` | Depth-first frame search through DevTools isolated worlds, 500 ms polling with the reference timeout message, render-time verification (display, size, opacity/display/visibility, `-999` offsets, negative coordinates, mouseover mutation) with the exact risk weights and 0.6 threshold, SimHash pre-filter plus ZSS tree-edit-distance topological fallback over an HTML→`DomNode` builder, text and `outerHTML` search across frames, and session bring-up that skips redundant navigation and waits for `interactive`/`complete` with three retries |
 | `engine/kernel/keyboard_navigator.py` | `uc-browser::keyboard_nav` | Overlay detection with the `z-index >= 100` visibility test, ESC soft dismiss, Tab loop with the accept/reject keyword table and close-icon markers, Enter on a match, and the optional arrow-key tail |
 | `execute_rule_actions`, `trigger_lifecycle_hook` (`validator_pro_v2.py`) | `uc-browser::rules` | All twenty actions in the reference's execution order — click modes with JS fallback, capture modes, token-resolved typing, waits, session store/cookies/refresh, logic set/dispatch/JS, AI response as input, vision analysis with abort/typing/store, shadow-DOM piercing chains, network intercept (log/block/mock/abort), multi-tab orchestration with regex extraction, navigate/redirect, and keyboard shortcuts — plus lifecycle hooks with URL pattern, `after_capture`, and `after_condition` gates |
@@ -94,6 +95,17 @@ the remaining work is explicit.
 | Tkinter dashboard (`validator_pro_v2.py` widgets) | Out of scope per the “no dashboard/UI” directive |
 
 ## Deliberate deviations
+
+- **OS-level mouse clicks are DevTools clicks.** The click-list stage of
+  `check_account` used `pyautogui`, which drives the desktop rather than the
+  page; the port issues the same clicks through `Input.dispatchMouseEvent` and
+  `element.click()`, so a click lands on the page instead of whatever window
+  happens to be on top.
+- **The CAPTCHA image solver is an injected trait.** The reference calls
+  `dispatcher.solve_image`; `uc check` supplies a solver that sends the image to
+  a vision model through the existing OpenRouter client, and callers without keys
+  get `NoCaptchaSolver`, which matches the reference's behaviour when the
+  dispatcher is unconfigured.
 
 - **Frames are addressed by path, not by an open frame stack.** Selenium leaves
   the driver inside whichever frame it switched into; the Rust port evaluates

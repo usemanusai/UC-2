@@ -472,19 +472,18 @@ cache hit avoids a second model call; extension archive is patched and loadable.
   `uc-browser::locators` alongside the selector stack.
 
 ### P10-E3 · Account check orchestration
-- `P10-E3-T1` (XL, **partial**) the locator stack is ported in
-  `uc-browser::locators` (`uc locate <selector> --url …`): frame traversal,
-  polling with render-time honeypot checks, topological fallback, all-frame
-  text/`outerHTML` search, and session bring-up. `check_account` itself —
-  tiered locator (explicit → heuristics → AI),
-  captcha wait loop, error classification (invalid/captcha/ban/2FA), proxy and
-  UA rotation, retries, session reuse.
+- `P10-E3-T1` (XL, **ported**) `check_account` lives in `uc-browser::account`
+  with the tiered locator (explicit → heuristics → AI discovery → Tab/Enter),
+  the CAPTCHA solve loop, error classification, and session reuse, exposed as
+  `uc check --url … --accounts …`; it builds on `uc-browser::locators`
+  (`uc locate <selector> --url …`) for frame traversal, render-time honeypot
+  checks, the topological fallback, and session bring-up.
 - `P10-E3-T2` (L) `check_accounts_logic` + `run_account_checks`: thread pool,
   pause/stop events, ordered result emission, per-thread isolation.
 - `P10-E3-T3` (M, **partial**) `save_valid_account` and the Telegram reporters
   are ported in `uc-reporting::delivery` (`uc notify message|photo`): result
   and capture files, screenshot naming, message truncation, and photo upload.
-  The check orchestrator that calls it (`P10-E3-T1/T2`) is still open.
+  The thread-pool orchestrator that calls it (`P10-E3-T2`) is still open.
 
 ### P10-E4 · CLI surface replacing the dashboard
 - `P10-E4-T1` (M) `uc check --config … --accounts … --threads N [--headless]`.

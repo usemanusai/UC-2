@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use rand::SeedableRng;
 use tracing::info;
 
@@ -42,6 +42,10 @@ use uc_env::{chrome_major_version, chrome_user_data_dir, DriverConfig};
 use uc_personas::StealthPersonaGenerator;
 use uc_reporting::delivery::{truncate_message, TelegramClient, TelegramTransport};
 use uc_reporting::{export_table_to_csv, global_stats, render_summary, CaptchaStatsManager};
+use uc_browser::account::{
+    record_verdict, run_account_check, Account, CheckSettings, NoDiscovery, NoHooks,
+    ResultSink, SelectorSet, Verdict,
+};
 use uc_browser::locators::{ensure_session, safe_find, text_in_all_frames};
 use uc_browser::rules::{execute_rule_actions, trigger_lifecycle_hook, RuleAi, RuleContext};
 use uc_browser::{launch, CdpSession, LaunchOptions};
@@ -289,6 +293,36 @@ enum Command {
         /// Output path; stdout when omitted for text formats.
         #[arg(long)]
         output: Option<PathBuf>,
+    },
+    /// Check accounts against a login page.
+    Check {
+        /// Login page URL.
+        #[arg(long)]
+        url: String,
+        /// Credential file holding `login:password` lines.
+        #[arg(long)]
+        accounts: PathBuf,
+        /// Directory receiving `valid.txt`, `custom.txt`, and diagnostics.
+        #[arg(long, default_value = "results")]
+        results: PathBuf,
+        /// Selectors for the login form.
+        #[command(flatten)]
+        selectors: CheckSelectorArgs,
+        /// URL patterns that classify the outcome.
+        #[command(flatten)]
+        links: CheckLinkArgs,
+        /// Pacing and last-resort options.
+        #[command(flatten)]
+        pacing: CheckPacingArgs,
+        /// Only check the first N accounts.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Keep the browser window visible.
+        #[arg(long)]
+        headed: bool,
+        /// Emit one JSON object per account.
+        #[arg(long)]
+        json: bool,
     },
     /// Resolve selectors on a live page with frame traversal and render checks.
     Locate {
@@ -829,6 +863,27 @@ fn main() -> Result<()> {
         Command::Captcha { action } => captcha(action),
         Command::Chrome { headless, debug_port, json } => chrome(headless, debug_port, json),
         Command::Convert { input, from, to, name, output } => convert(input, from, to, name, output),
+        Command::Check {
+            url,
+            accounts,
+            results,
+            selectors,
+            links,
+            pacing,
+            limit,
+            headed,
+            json,
+        } => check_accounts(CheckArgs {
+            url,
+            accounts,
+            results,
+            selectors,
+            links,
+            pacing,
+            limit,
+            headed,
+            json,
+        }),
         Command::Locate {
             selector,
             url,
@@ -1985,6 +2040,277 @@ fn chrome(headless: bool, debug_port: u16, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// Login-form selectors for `uc check`.
+#[derive(Debug, Clone, Args)]
+struct CheckSelectorArgs {
+    /// Login field selector.
+    #[arg(long)]
+    email_selector: Option<String>,
+    /// Password field selector.
+    #[arg(long)]
+    password_selector: Option<String>,
+    /// Optional intermediate next button.
+    #[arg(long)]
+    next_selector: Option<String>,
+    /// Optional next button after the password.
+    #[arg(long)]
+    next_password_selector: Option<String>,
+    /// Submit button selector.
+    #[arg(long)]
+    submit_selector: Option<String>,
+    /// CAPTCHA image selector.
+    #[arg(long)]
+    captcha_image_selector: Option<String>,
+    /// CAPTCHA input selector.
+    #[arg(long)]
+    captcha_input_selector: Option<String>,
+    /// CAPTCHA submit selector.
+    #[arg(long)]
+    captcha_submit_selector: Option<String>,
+}
+
+impl CheckSelectorArgs {
+    fn into_set(self) -> SelectorSet {
+        SelectorSet {
+            email: self.email_selector.unwrap_or_default(),
+            password: self.password_selector.unwrap_or_default(),
+            next: self.next_selector.unwrap_or_default(),
+            next_password: self.next_password_selector.unwrap_or_default(),
+            submit: self.submit_selector.unwrap_or_default(),
+            captcha_image: self.captcha_image_selector.unwrap_or_default(),
+            captcha_input: self.captcha_input_selector.unwrap_or_default(),
+            captcha_submit: self.captcha_submit_selector.unwrap_or_default(),
+            captures: Vec::new(),
+        }
+    }
+}
+
+/// URL patterns and static validation for `uc check`.
+#[derive(Debug, Clone, Args)]
+struct CheckLinkArgs {
+    /// URL (optionally ending in `*`) that proves a valid login.
+    #[arg(long)]
+    valid_link: Option<String>,
+    /// Custom valid URL, checked before `--valid-link`.
+    #[arg(long)]
+    custom_valid_link: Option<String>,
+    /// URL that indicates a 2FA or verification wall.
+    #[arg(long)]
+    two_factor_link: Option<String>,
+    /// Page to visit before validating the login.
+    #[arg(long)]
+    redirect_link: Option<String>,
+    /// Require a capture selector or logged-in marker before accepting a URL match.
+    #[arg(long)]
+    static_link_validation: bool,
+}
+
+/// Pacing and last-resort options for `uc check`.
+#[derive(Debug, Clone, Args)]
+struct CheckPacingArgs {
+    /// Typing speed percentage; step delay is 15 / (speed + 1) seconds.
+    #[arg(long, default_value_t = 500.0)]
+    speed: f64,
+    /// Pause before the email field, in seconds.
+    #[arg(long, default_value_t = 0.0)]
+    sleep_email: f64,
+    /// Pause before the password field, in seconds.
+    #[arg(long, default_value_t = 0.0)]
+    sleep_password: f64,
+    /// Pause before the submit button, in seconds.
+    #[arg(long, default_value_t = 0.0)]
+    sleep_submit: f64,
+    /// Type one character at a time with jitter.
+    #[arg(long)]
+    human_typing: bool,
+    /// Allow the Tab+Enter last resort when an overlay is present.
+    #[arg(long)]
+    tab_nav: bool,
+}
+
+struct CheckArgs {
+    url: String,
+    accounts: PathBuf,
+    results: PathBuf,
+    selectors: CheckSelectorArgs,
+    links: CheckLinkArgs,
+    pacing: CheckPacingArgs,
+    limit: Option<usize>,
+    headed: bool,
+    json: bool,
+}
+
+struct VisionCaptchaSolver {
+    client: uc_integrations::openrouter::OpenRouterClient,
+    model: String,
+}
+
+impl uc_browser::account::CaptchaSolver for VisionCaptchaSolver {
+    async fn solve_image(
+        &mut self,
+        image_png: Vec<u8>,
+        previous: &[String],
+    ) -> Option<String> {
+        if self.client.keys().is_empty() {
+            return None;
+        }
+        let mut prompt = String::from(
+            "Read the text in this CAPTCHA image. Reply with the characters only, no spaces, no punctuation, no explanation.",
+        );
+        if !previous.is_empty() {
+            prompt.push_str(&format!(
+                " These answers were already rejected: {}.",
+                previous.join(", ")
+            ));
+        }
+        let messages = serde_json::json!([{
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": format!(
+                    "data:image/png;base64,{}",
+                    uc_browser::page::base64_encode(&image_png)
+                )}},
+                {"type": "text", "text": prompt},
+            ]
+        }]);
+        let response = self
+            .client
+            .chat_messages(messages, Some(&self.model), 0.1, Some(64), None)
+            .await
+            .ok()?;
+        let cleaned: String = response
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect();
+        if cleaned.is_empty() {
+            None
+        } else {
+            Some(cleaned)
+        }
+    }
+}
+
+fn check_accounts(args: CheckArgs) -> Result<()> {
+    let pairs = CredentialFileDetector::parse(&args.accounts, "auto");
+    if pairs.is_empty() {
+        bail!("no credentials parsed from {}", args.accounts.display());
+    }
+    let mut accounts: Vec<Account> = pairs
+        .into_iter()
+        .map(|pair| Account::new(pair.login, pair.password))
+        .collect();
+    if let Some(limit) = args.limit {
+        accounts.truncate(limit);
+    }
+    let config = get_config();
+    let settings = CheckSettings {
+        selectors: args.selectors.clone().into_set(),
+        valid_link: args.links.valid_link.clone().unwrap_or_default(),
+        custom_valid_link: args.links.custom_valid_link.clone().unwrap_or_default(),
+        two_factor_link: args.links.two_factor_link.clone().unwrap_or_default(),
+        redirect_link: args.links.redirect_link.clone().unwrap_or_default(),
+        static_link_validation: args.links.static_link_validation,
+        speed_percentage: args.pacing.speed,
+        sleep_email: args.pacing.sleep_email,
+        sleep_password: args.pacing.sleep_password,
+        sleep_submit: args.pacing.sleep_submit,
+        human_typing: args.pacing.human_typing,
+        tab_nav_enabled: args.pacing.tab_nav,
+        ..CheckSettings::default()
+    };
+
+    let binary = uc_env::find_chrome_binary()
+        .context("Chrome is not installed; install Chrome or set UC_CHROME_BINARY")?;
+    let sink = ResultSink::new(args.results.clone());
+    let runtime = runtime()?;
+    let outcomes = runtime.block_on(async {
+        let mut outcomes = Vec::new();
+        for (position, account) in accounts.iter().enumerate() {
+            let profile_dir = uc_env::install_root()
+                .join("temp_sessions")
+                .join(format!("_uc_check_{}_{}", std::process::id(), position));
+            let options = LaunchOptions::new(binary.clone(), profile_dir)
+                .with_headless(!args.headed)
+                .with_start_url(args.url.clone());
+            let browser = launch(&options).await.context("launching Chrome")?;
+            let mut page = CdpSession::attach(&browser, Some(args.url.as_str()))
+                .await
+                .context("attaching to Chrome over CDP")?;
+            let mut solver = VisionCaptchaSolver {
+                client: uc_integrations::openrouter::OpenRouterClient::new(
+                    config.openrouter_keys.clone(),
+                ),
+                model: vision_model(&config),
+            };
+            let mut discovery = NoDiscovery;
+            let mut hooks = NoHooks;
+            let report = run_account_check(
+                &mut page,
+                &mut solver,
+                &mut discovery,
+                &mut hooks,
+                account,
+                &args.url,
+                &settings,
+            )
+            .await;
+            let files = record_verdict(&sink, &report.verdict, account);
+            outcomes.push((account.clone(), report, files));
+            let _ = browser.prune_tabs(None, None).await;
+            drop(browser);
+        }
+        Ok::<Vec<(Account, uc_browser::account::CheckReport, Vec<std::path::PathBuf>)>, anyhow::Error>(
+            outcomes,
+        )
+    })?;
+
+    for (account, report, files) in &outcomes {
+        if args.json {
+            println!(
+                "{}",
+                serde_json::to_string(&serde_json::json!({
+                    "email": account.email,
+                    "verdict": report.verdict.label(),
+                    "final_url": report.final_url,
+                    "error": match &report.verdict {
+                        Verdict::Aborted(reason) => Some(reason.clone()),
+                        _ => None,
+                    },
+                    "recorded": files.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
+                    "diagnostics": report.diagnostics.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
+                }))?
+            );
+        } else {
+            let reason = match &report.verdict {
+                Verdict::Aborted(reason) => format!(" ({reason})"),
+                _ => String::new(),
+            };
+            println!(
+                "{}\t{}{}",
+                account.email,
+                report.verdict.label(),
+                reason
+            );
+        }
+    }
+    let valid = outcomes
+        .iter()
+        .filter(|(_, report, _)| report.verdict.is_valid())
+        .count();
+    if !args.json {
+        println!("{valid} valid of {} checked", outcomes.len());
+    }
+    Ok(())
+}
+
+fn vision_model(config: &AppConfig) -> String {
+    if config.preferred_model.trim().is_empty() {
+        "google/gemini-2.5-flash".to_string()
+    } else {
+        config.preferred_model.clone()
+    }
+}
+
 fn locate(
     selector: &str,
     url: Option<String>,
@@ -2609,6 +2935,14 @@ pub fn snapshot_text_probe(text: &str, kind: ErrorKind) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cli_parses_a_simple_subcommand() {
+        use super::{Cli, Command};
+        use clap::Parser;
+        let cli = Cli::parse_from(["uc", "config"]);
+        assert!(matches!(cli.command, Command::Config { .. }));
+    }
+
     use super::*;
 
     #[test]

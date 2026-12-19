@@ -15,6 +15,7 @@
 //!   Selenium window handles)
 //! * `_kill_chrome_processes_for_profile` → [`kill_chrome_processes_for_profile`]
 
+pub mod account;
 pub mod cdp;
 pub mod error;
 #[cfg(test)]
@@ -32,6 +33,11 @@ pub mod launch;
 pub mod profile;
 pub mod process;
 
+pub use account::{
+    matches_link, record_verdict, run_account_check, Account, CheckReport, CheckSettings,
+    CaptchaSolver, FieldDiscovery, FieldRole, LifecycleHooks, NoCaptchaSolver, NoDiscovery,
+    NoHooks, ResultSink, SelectorSet, Verdict,
+};
 pub use cdp::CdpSession;
 pub use finder::{detect_error, find_field, page_text, snapshot, BrowserProbe, DetectedError};
 pub use session::{
