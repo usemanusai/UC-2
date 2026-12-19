@@ -58,12 +58,27 @@ pub fn normalize_args(args: &[String]) -> Vec<String> {
     clean
 }
 
+/// How several agent-browser commands are sequenced inside one shell line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChainStyle {
+    /// `&&`, the reference's form (PowerShell 7 and POSIX shells).
+    AndAlso,
+    /// PowerShell 5.1, which rejects `&&`: run each command, then exit with its
+    /// code when it failed, so failures still short-circuit.
+    PowerShell51,
+}
+
 /// Render the `pwsh -Command` line for already-normalised arguments.
 ///
 /// `install` and `close` are dispatched straight through with single-quoted
 /// arguments; every other subcommand routes global flags ahead of the remaining
-/// commands and chains multiple commands with `&&`, exactly like the reference.
+/// commands and chains multiple commands, exactly like the reference.
 pub fn shell_command(clean: &[String]) -> String {
+    shell_command_with(clean, ChainStyle::AndAlso)
+}
+
+/// [`shell_command`] with an explicit chaining style.
+pub fn shell_command_with(clean: &[String], style: ChainStyle) -> String {
     if let Some(first) = clean.first() {
         if first == "install" || first == "close" {
             let quoted = clean
@@ -109,11 +124,17 @@ pub fn shell_command(clean: &[String]) -> String {
     match commands.len() {
         0 => format!("npx -y agent-browser {global}"),
         1 => format!("npx -y agent-browser {global} {}", commands[0]),
-        _ => commands
-            .iter()
-            .map(|command| format!("npx --no-install agent-browser {global} {command}"))
-            .collect::<Vec<_>>()
-            .join(" && "),
+        _ => {
+            let lines: Vec<String> = commands
+                .iter()
+                .map(|command| format!("npx --no-install agent-browser {global} {command}"))
+                .collect();
+            match style {
+                ChainStyle::AndAlso => lines.join(" && "),
+                ChainStyle::PowerShell51 => lines
+                    .join("; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "),
+            }
+        }
     }
 }
 
@@ -140,6 +161,7 @@ impl CommandOutcome {
 pub struct AgentBrowserRunner {
     program: String,
     prefix: Vec<String>,
+    chain_style: ChainStyle,
     extra_env: Vec<(String, String)>,
 }
 
@@ -158,8 +180,14 @@ impl AgentBrowserRunner {
     /// `powershell` otherwise.
     pub fn native() -> Self {
         if cfg!(windows) {
+            let program = windows_powershell();
             AgentBrowserRunner {
-                program: windows_powershell(),
+                chain_style: if program == "pwsh" {
+                    ChainStyle::AndAlso
+                } else {
+                    ChainStyle::PowerShell51
+                },
+                program,
                 prefix: vec!["-NoProfile".to_string(), "-Command".to_string()],
                 extra_env: Vec::new(),
             }
@@ -167,6 +195,7 @@ impl AgentBrowserRunner {
             AgentBrowserRunner {
                 program: "sh".to_string(),
                 prefix: vec!["-c".to_string()],
+                chain_style: ChainStyle::AndAlso,
                 extra_env: Vec::new(),
             }
         }
@@ -177,8 +206,15 @@ impl AgentBrowserRunner {
         AgentBrowserRunner {
             program: program.into(),
             prefix,
+            chain_style: ChainStyle::AndAlso,
             extra_env: Vec::new(),
         }
+    }
+
+    /// Override how commands are chained inside one shell line.
+    pub fn with_chain_style(mut self, style: ChainStyle) -> Self {
+        self.chain_style = style;
+        self
     }
 
     /// Add an environment variable for spawned commands (test seams, wrappers).
@@ -205,7 +241,7 @@ impl AgentBrowserRunner {
         user_agent: Option<&str>,
     ) -> CommandOutcome {
         let clean = normalize_args(args);
-        let command_line = shell_command(&clean);
+        let command_line = shell_command_with(&clean, self.chain_style);
         let can_use_offline = clean.first().map(String::as_str) != Some("install");
         let variants: Vec<String> = if can_use_offline {
             vec![
@@ -592,6 +628,23 @@ pub fn patch_rektcaptcha_defaults(
     }
 }
 
+/// Patch every supplied extension's rektCaptcha defaults before loading it.
+///
+/// Returns the number of directories that now carry the enabled flags.
+pub fn patch_extensions(extensions: &[PathBuf], log: &dyn Fn(&str)) -> usize {
+    let mut patched = 0;
+    for extension in extensions {
+        let stem = extension
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if patch_rektcaptcha_defaults(extension, &stem, log) {
+            patched += 1;
+        }
+    }
+    patched
+}
+
 /// Run the plan and return the accessibility tree snapshot.
 pub fn capture_accessibility_tree(
     options: &CaptureOptions,
@@ -599,6 +652,7 @@ pub fn capture_accessibility_tree(
     log: &dyn Fn(&str),
 ) -> Option<String> {
     let plan = capture_plan(options);
+    patch_extensions(&options.extensions, log);
     log("[Bridge] Cleaning up background browser daemons...");
     runner.run(
         &plan.close_session,
@@ -854,6 +908,75 @@ mod tests {
         let open = capture_plan(&options).open.join(" ");
         assert!(!open.contains("chrome://extensions"));
         assert!(open.contains("--headed"));
+    }
+
+
+    #[test]
+    fn powershell_51_chain_rewrites_and_short_circuits() {
+        let clean = strings(&["open", "https://example.test", "wait", "3000"]);
+        let line = shell_command_with(&clean, ChainStyle::PowerShell51);
+        assert!(!line.contains("&&"));
+        assert_eq!(
+            line,
+            "npx --no-install agent-browser  open; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; npx --no-install agent-browser  https://example.test; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; npx --no-install agent-browser  wait; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; npx --no-install agent-browser  3000"
+        );
+        assert_eq!(
+            shell_command_with(&clean, ChainStyle::AndAlso),
+            shell_command(&clean)
+        );
+    }
+
+    #[test]
+    fn capture_patches_extensions_before_opening() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        npx_shim(dir.path());
+        let extension = dir.path().join("_ext_unpacked").join("rektCaptcha");
+        std::fs::create_dir_all(&extension).expect("mkdir");
+        let background = extension.join("background.js");
+        std::fs::write(
+            &background,
+            "const d={recaptcha_auto_open:!1,recaptcha_auto_solve:!1};",
+        )
+        .expect("write");
+
+        let options = CaptureOptions {
+            target_url: "https://example.test/login".to_string(),
+            proxy: None,
+            user_agent: None,
+            headless: true,
+            extensions: vec![extension.clone()],
+            developer_mode: false,
+            fields_sequence: Vec::new(),
+        };
+        let messages = std::sync::Mutex::new(Vec::new());
+        let log = |message: &str| messages.lock().expect("lock").push(message.to_string());
+        let runner = shimmed_runner(dir.path());
+        let _ = capture_accessibility_tree(&options, &runner, &log);
+
+        let patched = std::fs::read_to_string(&background).expect("patched");
+        assert!(patched.contains("recaptcha_auto_open:!0"));
+        assert!(patched.contains("recaptcha_auto_solve:!0"));
+        assert!(messages
+            .lock()
+            .expect("lock")
+            .iter()
+            .any(|message| message.contains("background.js patched")));
+    }
+
+    #[test]
+    fn patch_extensions_counts_only_rektcaptcha() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rekt = dir.path().join("rektCaptcha");
+        std::fs::create_dir_all(&rekt).expect("mkdir");
+        std::fs::write(
+            rekt.join("background.js"),
+            "recaptcha_auto_open:!1,recaptcha_auto_solve:!1",
+        )
+        .expect("write");
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(&other).expect("mkdir");
+        let log = |_message: &str| {};
+        assert_eq!(patch_extensions(&[rekt, other], &log), 1);
     }
 
     #[test]

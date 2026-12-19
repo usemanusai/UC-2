@@ -33,7 +33,7 @@ the no-dashboard directive.
 | `ProxyRotator` (`validator_pro_v2.py`) | `uc-core::proxy::ProxyRotator` | Exact validation regex, round-robin/random, 3-failure skip, scheme formatting, failure counters |
 
 | `engine/converters/config_converter.py` | `uc-converters` | Native ↔ `.loli` / `.svb` / `.opk`; OPK ZIP layouts, plain-text fallback, selector derivation from JSON/form bodies, EXECUTEJS analysis, KEYCHECK mapping, PARSE blocks, FIELD transforms, headers, proxy credentials, CAPTCHA dispatch; JSON key order preserved |
-| `engine/core/discovery_bridge.py` (everything but `run_and_validate`) | `uc-integrations::discovery` | `_run_agent_browser` argument normalisation, global-flag hoisting, `&&` command chaining, offline→online retry, stealth env, process timeout; `_capture_accessibility_tree` cleanup/pre-warm/open/snapshot sequence, developer-mode toggle script, workflow-rule commands, extension loading; `_patch_rektcaptcha_defaults`; snapshot JSON parsing; plus the AI query, HTML fallback, prompts, and cache above. The runner prefers `pwsh` and falls back to Windows PowerShell 5.1, since the reference hard-codes an optional binary |
+| `engine/core/discovery_bridge.py` (everything but `run_and_validate`) | `uc-integrations::discovery` | `_run_agent_browser` argument normalisation, global-flag hoisting, `&&` command chaining, offline→online retry, stealth env, process timeout; `_capture_accessibility_tree` cleanup/pre-warm/open/snapshot sequence, developer-mode toggle script, workflow-rule commands, extension loading; `_patch_rektcaptcha_defaults`; snapshot JSON parsing; plus the AI query, HTML fallback, prompts, and cache above. The runner prefers `pwsh` and falls back to Windows PowerShell 5.1, chaining with `; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }` there because 5.1 rejects `&&`; the reference hard-codes an optional binary. Extension directories are rektCaptcha-patched before loading |
  `_ask_ai` with the Claude proxy first and a single pass over the OpenRouter keys, one joined failure error, its own model/headers/defaults; `_fetch_page_html` with the Chrome user agent, 30 s timeout, and empty-string fallback; regex `_extract_dom_elements`/`_extract_attr` for inputs, buttons, button-like links, forms, selects and error containers with the 150-element cap; both prompt templates; and the 7-day `discovery_cache` with prune-on-read |
 | `engine/reporting/csv_exporter.py` | `uc-reporting::csv_export` | `^[A-Za-z_][A-Za-z0-9_]*$` guard raising `InvalidTableName`, `False` on empty table or failure, column order from the statement, `None` → empty field, Python float/bytes repr, minimal quoting, CRLF terminators, no file written when empty |
 | `engine/registry/captcha_stats.py` | `uc-reporting::captcha_stats` | Process-wide singleton (`OnceLock`) over `Mutex<CaptchaStats>`, JSON document with `indent=4`, `.tmp` + atomic replace, lenient load (missing keys defaulted), `record_request`/`success`/`failure`/`attempt`, deep-copy `get_stats`, `reset` |
@@ -58,8 +58,8 @@ the no-dashboard directive.
 | `session_isolation.py` (registry core) | `uc-browser::session` | WAL registry schema, hardware-identity gate, profile reclamation with process kill, random 15000–25000 port allocation with bind check and 9222 fallback, encrypted directory/vector-clock columns, lookup, cleanup, purge-all, and stale purge. Extension seeding and `get_isolated_session` delegate to `uc-env::extensions`. |
 | `engine/kernel/browser_factory.py` (remaining) | — | Retry ladder, extension set, short-path matching, `prewarm`; module is scored only when complete |
 
-Tests: 218 total (40 browser, 13 core, 8 kernel, 24 math, 11 converters,
-14 reporting, 7 personas, 40 env, 18 captcha, 4 CLI, 39 integrations).
+Tests: 221 total (40 browser, 13 core, 8 kernel, 24 math, 11 converters,
+14 reporting, 7 personas, 40 env, 18 captcha, 4 CLI, 42 integrations).
 `cargo test` is green.
 
 ## Not yet ported
