@@ -14,6 +14,7 @@
 pub mod chrome;
 pub mod driver_updater;
 pub mod error;
+pub mod extensions;
 pub mod paths;
 pub mod profile;
 pub mod updater;
@@ -27,6 +28,13 @@ pub use driver_updater::{
     DriverDownload, KNOWN_GOOD_VERSIONS_URL,
 };
 pub use error::{EnvError, EnvResult};
+pub use extensions::{
+    collect_extension_ids, discover_extension_dirs, extension_id_from_bytes,
+    extension_id_from_path, extension_load_arg, lexical_absolute, manifest_key_extension_id,
+    pin_extensions_in_preferences, read_manifest, seed_profile_for_extensions,
+    seed_profile_with_platform, verified_contents_extension_id, HostPlatform, SeedReport,
+    EXTENSION_ROOTS,
+};
 pub use paths::{absolute_path, chrome_exe_path, chrome_user_data_dir, install_root};
 pub use profile::ProfileEditor;
 pub use updater::{

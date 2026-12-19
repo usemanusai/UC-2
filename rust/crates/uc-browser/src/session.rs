@@ -29,6 +29,21 @@ pub struct SessionAllocation {
     pub data_dir: PathBuf,
 }
 
+/// An isolated session ready for launch, including extension loading state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IsolatedSession {
+    /// Session key derived from the account identifier.
+    pub session_id: String,
+    /// Debug port reserved for this session.
+    pub port: u16,
+    /// Profile directory owned by the session.
+    pub data_dir: PathBuf,
+    /// `--load-extension` argument, when extensions were discovered.
+    pub extension_arg: Option<String>,
+    /// Preferences seeding outcome, when extension loading was requested.
+    pub seeded: Option<uc_env::SeedReport>,
+}
+
 /// Coordinates isolated sessions through a WAL SQLite registry.
 pub struct SessionIsolationManager {
     base_temp_dir: PathBuf,
@@ -177,6 +192,47 @@ impl SessionIsolationManager {
             session_id: session_id.to_string(),
             port,
             data_dir,
+        })
+    }
+
+    /// Allocate the session for `account_identifier` and optionally seed its
+    /// profile with the project's unpacked extensions.
+    ///
+    /// Port of `get_isolated_session`: the account identifier is hashed with
+    /// MD5 to a 12-hex-character session key, so one account keeps one profile
+    /// directory across runs. When `load_extensions` is set the profile's
+    /// `Preferences` are seeded before Chrome starts and the returned
+    /// `--load-extension` argument lists every discovered extension.
+    pub fn get_isolated_session(
+        &self,
+        account_identifier: &str,
+        load_extensions: bool,
+        profile_directory: &str,
+        project_root: impl AsRef<Path>,
+    ) -> BrowserResult<IsolatedSession> {
+        let session_id = session_key(account_identifier);
+        let allocation = self.create_session(&session_id)?;
+
+        let mut extension_arg = None;
+        let mut seeded = None;
+        if load_extensions {
+            let ext_dirs = uc_env::discover_extension_dirs(project_root);
+            let report = uc_env::seed_profile_for_extensions(
+                &allocation.data_dir,
+                profile_directory,
+                &ext_dirs,
+            )
+            .map_err(env_to_browser)?;
+            extension_arg = uc_env::extension_load_arg(&ext_dirs);
+            seeded = Some(report);
+        }
+
+        Ok(IsolatedSession {
+            session_id,
+            port: allocation.port,
+            data_dir: allocation.data_dir,
+            extension_arg,
+            seeded,
         })
     }
 
@@ -335,6 +391,27 @@ fn node_identifier() -> String {
     format!("node_{host}_{}", std::process::id())
 }
 
+/// Session key for an account: the first 12 hex characters of its MD5 digest.
+///
+/// Keeps one profile directory per account without exposing the identifier in
+/// the filesystem, matching `get_isolated_session`'s `safe_id`.
+pub fn session_key(account_identifier: &str) -> String {
+    use md5::{Digest, Md5};
+    Md5::digest(account_identifier.as_bytes())
+        .iter()
+        .take(6)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn env_to_browser(error: uc_env::EnvError) -> BrowserError {
+    match error {
+        uc_env::EnvError::Io { path, source } => BrowserError::Io { path, source },
+        uc_env::EnvError::Json(error) => BrowserError::Json(error),
+        other => BrowserError::DevTools(format!("profile seeding: {other}")),
+    }
+}
+
 /// Pick a port in 15000..=25000 that is neither registered nor bindable.
 pub fn find_free_port(occupied: &HashSet<u16>) -> u16 {
     use rand::Rng;
@@ -434,5 +511,92 @@ mod tests {
         let port = find_free_port(&occupied);
         assert!((15_000..=25_000).contains(&port) || port == 9222);
         assert!(!occupied.contains(&port) || port == 9222);
+    }
+
+    #[test]
+    fn session_key_is_the_md5_prefix() {
+        assert_eq!(session_key("abc"), "900150983cd2");
+        assert_eq!(session_key("alice@example.com").len(), 12);
+        assert_eq!(session_key("alice@example.com"), session_key("alice@example.com"));
+        assert_ne!(session_key("alice@example.com"), session_key("bob@example.com"));
+    }
+
+    #[test]
+    fn isolated_session_seeds_extensions_and_builds_load_arg() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("project");
+        let ext = project.join("_ext_unpacked").join("solver");
+        std::fs::create_dir_all(&ext).expect("ext");
+        std::fs::write(
+            ext.join("manifest.json"),
+            r#"{"name": "Solver", "version": "2.1"}"#,
+        )
+        .expect("manifest");
+        let payload = serde_json::json!({"item_id": "abcdefghijklmnopabcdefghijklmnop"});
+        let encoded = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(serde_json::to_vec(&payload).expect("payload"))
+        };
+        let metadata = ext.join("_metadata");
+        std::fs::create_dir_all(&metadata).expect("metadata");
+        std::fs::write(
+            metadata.join("verified_contents.json"),
+            serde_json::to_string(&serde_json::json!([
+                {"signed_content": {"payload": encoded}}
+            ]))
+            .expect("json"),
+        )
+        .expect("verified contents");
+
+        let manager = SessionIsolationManager::new(dir.path().join("sessions")).expect("manager");
+        let isolated = manager
+            .get_isolated_session("alice@example.com", true, "Profile 1", &project)
+            .expect("isolated");
+
+        assert_eq!(
+            isolated.session_id,
+            session_key("alice@example.com")
+        );
+        assert!(isolated.data_dir.ends_with(format!("session_{}", isolated.session_id)));
+        assert_eq!(
+            isolated.extension_arg.as_deref(),
+            Some(format!("--load-extension={}", ext.display()).as_str())
+        );
+
+        let seeded = isolated.seeded.as_ref().expect("seed report");
+        assert!(seeded.prefs_written);
+        assert_eq!(seeded.pinned, 1);
+        assert_eq!(
+            seeded.extension_ids,
+            vec!["abcdefghijklmnopabcdefghijklmnop".to_string()]
+        );
+
+        let prefs: Value = serde_json::from_str(
+            &std::fs::read_to_string(isolated.data_dir.join("Profile 1").join("Preferences"))
+                .expect("prefs"),
+        )
+        .expect("json");
+        assert_eq!(
+            prefs["extensions"]["toolbar"],
+            serde_json::json!(["abcdefghijklmnopabcdefghijklmnop"])
+        );
+    }
+
+    #[test]
+    fn isolated_session_without_extensions_skips_seeding() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manager = SessionIsolationManager::new(dir.path().join("sessions")).expect("manager");
+        let isolated = manager
+            .get_isolated_session("bob", false, "Profile 1", dir.path().join("project"))
+            .expect("isolated");
+
+        assert!(isolated.extension_arg.is_none());
+        assert!(isolated.seeded.is_none());
+        assert!(!isolated
+            .data_dir
+            .join("Profile 1")
+            .join("Preferences")
+            .exists());
     }
 }

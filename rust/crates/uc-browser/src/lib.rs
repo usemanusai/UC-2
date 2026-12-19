@@ -27,7 +27,9 @@ pub mod process;
 
 pub use cdp::CdpSession;
 pub use finder::{detect_error, find_field, page_text, snapshot, BrowserProbe, DetectedError};
-pub use session::{find_free_port, SessionAllocation, SessionIsolationManager};
+pub use session::{
+    find_free_port, session_key, IsolatedSession, SessionAllocation, SessionIsolationManager,
+};
 pub use network::{
     http2_settings, inject_cookies, inject_cookies_json, ja4_cipher_suites,
     spoofed_network_parameters, CHROME_JA4_CIPHERS, HTTP2_WINDOW_UPDATE_DELTA,

@@ -17,6 +17,7 @@ reqwest = { workspace = true }
 zip = "6"
 tokio = { workspace = true }
 sha2 = { workspace = true }
+base64 = "0.22"
 tempfile = "3"
 
 [dev-dependencies]

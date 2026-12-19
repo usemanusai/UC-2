@@ -167,6 +167,15 @@ enum Command {
         #[command(subcommand)]
         action: SessionsAction,
     },
+    /// Inspect unpacked Chrome extensions and the IDs Chrome assigns them.
+    Extensions {
+        /// Project root holding `_ext_unpacked` and `chrome_extensions`.
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Chrome process kernel diagnostics.
     Browser {
         #[command(subcommand)]
@@ -275,6 +284,26 @@ enum SessionsAction {
         stale: Option<u64>,
         #[arg(long)]
         base: Option<PathBuf>,
+    },
+    /// Allocate an account's isolated session, optionally seeding extensions.
+    Isolate {
+        /// Account identifier hashed into the session key.
+        account: String,
+        /// Session root; defaults to <install>/temp_sessions.
+        #[arg(long)]
+        base: Option<PathBuf>,
+        /// Project root holding the extension directories.
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Seed the profile and build --load-extension for discovered extensions.
+        #[arg(long)]
+        extensions: bool,
+        /// Chrome profile directory inside the session.
+        #[arg(long, default_value = "Profile 1")]
+        profile_directory: String,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -477,6 +506,7 @@ fn main() -> Result<()> {
         Command::Persona { seed, hour, json } => persona(seed, hour, json),
         Command::Network { action } => network(action),
         Command::Sessions { action } => sessions(action),
+        Command::Extensions { root, json } => extensions(root, json),
         Command::Browser { action } => browser(action),
         Command::Update { action } => update(action),
         Command::Driver { action } => driver(action),
@@ -867,6 +897,60 @@ fn sessions(action: SessionsAction) -> Result<()> {
             println!("profile : {}", allocation.data_dir.display());
             Ok(())
         }
+        SessionsAction::Isolate {
+            account,
+            base,
+            root,
+            extensions: load_extensions,
+            profile_directory,
+            json,
+        } => {
+            let manager = uc_browser::SessionIsolationManager::new(sessions_base(base))?;
+            let project_root = root.unwrap_or_else(uc_env::install_root);
+            let isolated = manager.get_isolated_session(
+                &account,
+                load_extensions,
+                &profile_directory,
+                &project_root,
+            )?;
+            if json {
+                let seeded = isolated.seeded.as_ref().map(|report| {
+                    serde_json::json!({
+                        "prefs": report.prefs_path.display().to_string(),
+                        "written": report.prefs_written,
+                        "extension_ids": report.extension_ids,
+                        "pinned": report.pinned,
+                    })
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "session": isolated.session_id,
+                        "port": isolated.port,
+                        "profile": isolated.data_dir.display().to_string(),
+                        "load_extension_arg": isolated.extension_arg,
+                        "seeded": seeded,
+                    }))?
+                );
+            } else {
+                println!("session : {}", isolated.session_id);
+                println!("port    : {}", isolated.port);
+                println!("profile : {}", isolated.data_dir.display());
+                if let Some(argument) = &isolated.extension_arg {
+                    println!("ext arg : {argument}");
+                }
+                if let Some(report) = &isolated.seeded {
+                    println!(
+                        "prefs   : {} ({} extension(s), {} pinned, written={})",
+                        report.prefs_path.display(),
+                        report.extension_ids.len(),
+                        report.pinned,
+                        report.prefs_written
+                    );
+                }
+            }
+            Ok(())
+        }
         SessionsAction::Cleanup { id, base } => {
             let manager = uc_browser::SessionIsolationManager::new(sessions_base(base))?;
             manager.cleanup_session(&id)?;
@@ -883,6 +967,42 @@ fn sessions(action: SessionsAction) -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn extensions(root: Option<PathBuf>, json: bool) -> Result<()> {
+    let root = root.unwrap_or_else(uc_env::install_root);
+    let dirs = uc_env::discover_extension_dirs(&root);
+    if dirs.is_empty() {
+        println!("no unpacked extensions under {}", root.display());
+        return Ok(());
+    }
+    let ids = uc_env::collect_extension_ids(&dirs);
+    let load_arg = uc_env::extension_load_arg(&dirs);
+    if json {
+        let rows: Vec<serde_json::Value> = ids
+            .iter()
+            .map(|(id, name)| serde_json::json!({"id": id, "name": name}))
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "root": root.display().to_string(),
+                "directories": dirs.len(),
+                "load_extension_arg": load_arg,
+                "extensions": rows,
+            }))?
+        );
+        return Ok(());
+    }
+    println!("root    : {}", root.display());
+    println!("dirs    : {}", dirs.len());
+    if let Some(argument) = load_arg {
+        println!("load arg: {argument}");
+    }
+    for (id, name) in &ids {
+        println!("{id}  {name}");
+    }
+    Ok(())
 }
 
 fn cdp_session<T>(
