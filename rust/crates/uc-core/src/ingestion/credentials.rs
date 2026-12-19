@@ -167,8 +167,7 @@ impl CredentialFileDetector {
     ) -> Option<PathBuf> {
         for variant in PASSWORD_FILE_VARIANTS {
             if let Some(real) = filenames_lower.get(variant) {
-                let path = dirpath.as_ref().join(real);
-                return std::fs::canonicalize(&path).ok().or(Some(path));
+                return Some(abspath(&dirpath.as_ref().join(real)));
             }
         }
         None
@@ -225,7 +224,7 @@ impl CredentialFileDetector {
             });
         };
 
-        for raw_line in text.lines() {
+        for raw_line in split_lines(text) {
             let line = raw_line.trim();
 
             if line.is_empty() {
@@ -346,6 +345,63 @@ impl CredentialFileDetector {
         }
         true
     }
+}
+
+/// Split like Python's `str.splitlines`, which also breaks on form feed, unit
+/// separators, NEL, and the Unicode line/paragraph separators.
+fn split_lines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        let break_len = match bytes[index] {
+            b'\r' if bytes.get(index + 1) == Some(&b'\n') => 2,
+            b'\n' | b'\r' | 0x0b | 0x0c | 0x1c | 0x1d | 0x1e => 1,
+            0xc2 if bytes.get(index + 1) == Some(&0x85) => 2,
+            0xe2 if bytes.get(index + 1) == Some(&0x80)
+                && matches!(bytes.get(index + 2), Some(0xa8) | Some(0xa9)) =>
+            {
+                3
+            }
+            _ => {
+                index += 1;
+                continue;
+            }
+        };
+        lines.push(&text[start..index]);
+        index += break_len;
+        start = index;
+    }
+    if start < text.len() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
+/// Resolve `path` to an absolute path without touching the filesystem,
+/// mirroring `os.path.abspath`.
+fn abspath(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let mut normalised = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalised.pop();
+            }
+            other => normalised.push(other.as_os_str()),
+        }
+    }
+    normalised
 }
 
 fn decode(bytes: &[u8], encoding: &str) -> Option<String> {
@@ -495,6 +551,21 @@ mod tests {
     fn unreadable_paths_yield_no_pairs() {
         let dir = tempfile::tempdir().expect("tempdir");
         assert!(CredentialFileDetector::parse(dir.path().join("absent.txt"), "auto").is_empty());
+    }
+
+    #[test]
+    fn splits_on_python_line_boundaries() {
+        let text = "a@test.dev:one\u{0c}b@test.dev:two\u{85}c@test.dev:three\u{2028}d@test.dev:four";
+        let pairs = CredentialFileDetector::parse_text(text);
+        assert_eq!(pairs.len(), 4, "{pairs:?}");
+    }
+
+    #[test]
+    fn detect_returns_absolute_paths_even_for_missing_files() {
+        let map = BTreeMap::from([("passwords.txt".to_string(), "ghost.txt".to_string())]);
+        let detected = CredentialFileDetector::detect(".", &map).expect("detected");
+        assert!(detected.is_absolute());
+        assert!(detected.ends_with("ghost.txt"));
     }
 
     #[test]

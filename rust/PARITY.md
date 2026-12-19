@@ -61,7 +61,7 @@ the no-dashboard directive.
 | `session_isolation.py` (registry core) | `uc-browser::session` | WAL registry schema, hardware-identity gate, profile reclamation with process kill, random 15000–25000 port allocation with bind check and 9222 fallback, encrypted directory/vector-clock columns, lookup, cleanup, purge-all, and stale purge. Extension seeding and `get_isolated_session` delegate to `uc-env::extensions`. |
 | `engine/kernel/browser_factory.py` (remaining) | — | Retry ladder, extension set, short-path matching, `prewarm`; module is scored only when complete |
 
-Tests: 248 total (46 browser, 24 core, 8 kernel, 24 math, 13 converters,
+Tests: 250 total (46 browser, 26 core, 8 kernel, 24 math, 13 converters,
 14 reporting, 7 personas, 40 env, 18 captcha, 2 CLI, 52 integrations).
 `cargo test` is green.
 
