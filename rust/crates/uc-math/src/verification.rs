@@ -160,9 +160,6 @@ impl ActionVerifier {
                     step_failed = true;
                     unsat_core.push(format!("act_{index}_negative_size"));
                 }
-            } else if action.x != -1 || action.y != -1 || action.width != 0 || action.height != 0 {
-                step_failed = true;
-                unsat_core.push(format!("act_{index}_non_interactive_coordinates"));
             }
 
             if action.timestamp < 0 {

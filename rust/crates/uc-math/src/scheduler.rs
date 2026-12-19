@@ -150,7 +150,7 @@ impl EdfScheduler {
             "[EDFScheduler] scheduled task with deadline in {:.3}s",
             relative_deadline.as_secs_f64()
         );
-        self.notify.notify_waiters();
+        self.notify.notify_one();
         deadline
     }
 
@@ -195,7 +195,15 @@ impl EdfScheduler {
                                     task.name,
                                     (task.deadline - Instant::now()).as_secs_f64()
                                 );
-                                (task.operation)();
+                                let name = task.name.clone();
+                                let outcome = std::panic::catch_unwind(
+                                    std::panic::AssertUnwindSafe(task.operation),
+                                );
+                                if outcome.is_err() {
+                                    tracing::error!(
+                                        "[EDFScheduler] task '{name}' panicked; continuing"
+                                    );
+                                }
                             }
                         } else {
                             let wait = deadline - now;
@@ -498,12 +506,21 @@ impl StochasticUtilityScheduler {
                     Some((task, operation)) => {
                         let started = Instant::now();
                         let breaker_key = task.domain.clone();
-                        operation();
+                        let outcome = std::panic::catch_unwind(
+                            std::panic::AssertUnwindSafe(operation),
+                        );
                         let duration = started.elapsed().as_secs_f64();
                         let mut breakers = scheduler.breakers.lock().expect("breaker map poisoned");
                         let breaker = breakers
                             .entry(breaker_key.clone())
                             .or_insert_with(DomainCircuitBreaker::default);
+                        if outcome.is_err() {
+                            tracing::error!(
+                                "[StochasticScheduler] task '{breaker_key}' panicked; recording failure"
+                            );
+                            breaker.record_failure();
+                            continue;
+                        }
                         breaker.record_success();
                         let mut domain_mu = scheduler.domain_mu.lock().expect("domain mu poisoned");
                         let previous = domain_mu.get(&breaker_key).copied().unwrap_or(0.5);

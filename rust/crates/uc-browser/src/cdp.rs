@@ -189,7 +189,13 @@ impl CdpSession {
     /// Navigate to `url` and wait for `document.readyState === "complete"`.
     pub async fn navigate(&mut self, url: &str) -> BrowserResult<()> {
         self.call("Page.enable", json!({})).await?;
-        self.call("Page.navigate", json!({"url": url})).await?;
+        let result = self.call("Page.navigate", json!({"url": url})).await?;
+        if let Some(error_text) = result.get("errorText").and_then(Value::as_str) {
+            return Err(BrowserError::Cdp {
+                method: "Page.navigate".to_string(),
+                message: error_text.to_string(),
+            });
+        }
         self.wait_for_ready_state("complete", Duration::from_secs(30))
             .await
     }

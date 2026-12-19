@@ -52,14 +52,29 @@ impl CleanupConfig {
 /// Handle for a running daemon.
 pub struct CleanupHandle {
     stop: std::sync::Arc<Notify>,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl CleanupHandle {
     /// Signal shutdown and await the worker.
+    ///
+    /// Cancellation is remembered in a flag, so a stop issued before the task is
+    /// polled is not lost; a worker that ignores the signal is aborted.
     pub async fn stop(self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         self.stop.notify_waiters();
-        let _ = tokio::time::timeout(Duration::from_secs(5), self.task).await;
+        let mut task = self.task;
+        if tokio::time::timeout(Duration::from_secs(5), &mut task)
+            .await
+            .is_err()
+        {
+            // `sweep` is synchronous, so abort cannot preempt it. Keep the
+            // shutdown bounded: abort, reap briefly, then detach.
+            task.abort();
+            let _ = tokio::time::timeout(Duration::from_millis(500), &mut task).await;
+        }
     }
 }
 
@@ -95,13 +110,15 @@ impl CleanupDaemon {
     pub fn spawn(self) -> CleanupHandle {
         let stop = std::sync::Arc::new(Notify::new());
         let stop_signal = stop.clone();
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancelled_signal = cancelled.clone();
         let interval = self.config.check_interval;
         let task = tokio::spawn(async move {
             info!(
                 "CleanupDaemon started. Checking every {}s.",
                 interval.as_secs()
             );
-            loop {
+            while !cancelled_signal.load(std::sync::atomic::Ordering::SeqCst) {
                 let report = self.sweep();
                 if report.sessions_removed > 0 || report.processes_killed > 0 {
                     info!(
@@ -117,7 +134,11 @@ impl CleanupDaemon {
             }
             info!("CleanupDaemon stopped.");
         });
-        CleanupHandle { stop, task }
+        CleanupHandle {
+            stop,
+            cancelled,
+            task,
+        }
     }
 
     /// Execute one full sweep synchronously (exposed for tests and the CLI).

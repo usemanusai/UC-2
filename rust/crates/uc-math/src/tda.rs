@@ -120,18 +120,40 @@ pub fn compute_persistence_homology(
         }
     }
 
-    // Boundary matrix columns, stored as sorted vertex-index lists.
-    let mut columns: Vec<Vec<usize>> = Vec::with_capacity(simplices.len());
-    for simplex in &simplices {
-        if simplex.dimension == 0 {
-            columns.push(Vec::new());
+    // Boundary matrix columns hold indices of codimension-one faces: vertices
+    // for edges, edges for triangles. Using raw vertices for triangles would
+    // both mis-pair classes and destroy positive-dimensional features.
+    let mut edge_index: HashMap<(usize, usize), usize> = HashMap::new();
+    for (position, simplex) in simplices.iter().enumerate() {
+        if simplex.dimension != 1 {
             continue;
         }
-        let mut boundary: Vec<usize> = simplex
-            .vertices
-            .iter()
-            .filter_map(|vertex| vertex_index.get(vertex).copied())
-            .collect();
+        let mut pair = [simplex.vertices[0], simplex.vertices[1]];
+        pair.sort_unstable();
+        edge_index.insert((pair[0], pair[1]), position);
+    }
+
+    let mut columns: Vec<Vec<usize>> = Vec::with_capacity(simplices.len());
+    for simplex in &simplices {
+        let mut boundary: Vec<usize> = match simplex.dimension {
+            0 => Vec::new(),
+            1 => simplex
+                .vertices
+                .iter()
+                .filter_map(|vertex| vertex_index.get(vertex).copied())
+                .collect(),
+            _ => {
+                let [a, b, c] = [simplex.vertices[0], simplex.vertices[1], simplex.vertices[2]];
+                let mut edges = Vec::with_capacity(3);
+                for (u, v) in [(a, b), (a, c), (b, c)] {
+                    let key = if u < v { (u, v) } else { (v, u) };
+                    if let Some(index) = edge_index.get(&key) {
+                        edges.push(*index);
+                    }
+                }
+                edges
+            }
+        };
         boundary.sort_unstable();
         columns.push(boundary);
     }
@@ -158,12 +180,21 @@ pub fn compute_persistence_homology(
 
     let mut pairs: Vec<PersistencePair> = Vec::new();
     for (index, simplex) in simplices.iter().enumerate() {
-        if simplex.dimension > 2 {
+        // The complex is built to the 2-skeleton; Gudhi's default persistence
+        // reports homology in dimensions below the top construction dimension,
+        // so triangle-born H2 classes are not emitted.
+        if simplex.dimension >= 2 {
             continue;
         }
-        if columns[index].is_empty() {
+        // A class is created exactly when the *reduced* column is empty; the
+        // original column can be non-empty yet reduce to zero.
+        if reduced[index].is_empty() {
             let interval = (simplex.filtration, death[index].unwrap_or(f64::INFINITY));
-            pairs.push((simplex.dimension, interval));
+            // Zero-persistence classes (born and killed at the same filtration)
+            // are artifacts of the reduction, not diagram features.
+            if interval.1 > interval.0 {
+                pairs.push((simplex.dimension, interval));
+            }
         }
     }
 
