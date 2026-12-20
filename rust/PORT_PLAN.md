@@ -588,7 +588,11 @@ cache hit avoids a second model call; extension archive is patched and loadable.
 ### P10-E4 · CLI surface replacing the dashboard
 - `P10-E4-T1` (M) `uc check --config … --accounts … --threads N [--headless]`.
 - `P10-E4-T2` (M) `uc import --source … --db …` with progress.
-- `P10-E4-T3` (S) `uc export --format csv|json --db …`.
+- ✅ `P10-E4-T3` `uc export [--db FILE] [--table NAME] [--format csv|json]
+  [--output FILE] [--json]` plus `uc-reporting::rows`: the CSV path reuses the
+  reference exporter unchanged, and the JSON path renders the same rows
+  (numbers as numbers, `NULL` as `null`) for the tooling the dashboard used to
+  serve.
 - `P10-E4-T4` (S) `uc discover --url … --config …`.
 - ✅ `P10-E4-T5` `uc-browser::daemon` + `uc run [--sessions DIR]
   [--cleanup-interval S] [--max-session-age S] [--no-cleanup]
