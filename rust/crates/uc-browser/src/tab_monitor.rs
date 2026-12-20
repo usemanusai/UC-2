@@ -390,6 +390,13 @@ fn serve_devtools(
                 }
                 Err(_) => break,
             };
+            // Windows hands the accepted socket back in the listener's
+            // non-blocking mode, so the request would be lost; read in blocking
+            // mode with a bound instead.
+            if stream.set_nonblocking(false).is_err() {
+                continue;
+            }
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
             let mut buffer = [0u8; 1024];
             let Ok(read) = stream.read(&mut buffer) else { continue };
             if read == 0 {
