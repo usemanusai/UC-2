@@ -240,7 +240,27 @@ impl TabMonitor {
     /// Poll until `iterations` polls complete, or forever when `None`.
     ///
     /// Returns the number of polls that reported tabs.
-    pub fn run(&mut self, iterations: Option<usize>, mut report: impl FnMut(&str)) -> usize {
+    pub fn run(&mut self, iterations: Option<usize>, report: impl FnMut(&str)) -> usize {
+        let mut sink = report;
+        self.poll(iterations, None, &mut sink)
+    }
+
+    /// Poll until `stop` is set, `iterations` complete, or forever for neither.
+    pub fn run_until(
+        &mut self,
+        iterations: Option<usize>,
+        stop: &std::sync::atomic::AtomicBool,
+        mut report: impl FnMut(&str),
+    ) -> usize {
+        self.poll(iterations, Some(stop), &mut report)
+    }
+
+    fn poll(
+        &mut self,
+        iterations: Option<usize>,
+        stop: Option<&std::sync::atomic::AtomicBool>,
+        report: &mut dyn FnMut(&str),
+    ) -> usize {
         let mut current_port: Option<u16> = None;
         let mut completed = 0usize;
         let mut with_tabs = 0usize;
@@ -272,6 +292,12 @@ impl TabMonitor {
                 if completed >= limit {
                     break;
                 }
+            }
+            if stop
+                .map(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+                .unwrap_or(false)
+            {
+                break;
             }
             completed += 1;
             let stamp = timestamp();
@@ -313,6 +339,12 @@ impl TabMonitor {
             }
 
             if iterations.map(|limit| completed >= limit).unwrap_or(false) {
+                break;
+            }
+            if stop
+                .map(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+                .unwrap_or(false)
+            {
                 break;
             }
             std::thread::sleep(self.interval);

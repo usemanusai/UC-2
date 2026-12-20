@@ -149,6 +149,8 @@ enum Command {
     },
     /// Report host capability and security backend status.
     Host,
+    /// Supervise the background services: cleanup, proxy refresh, tab monitor.
+    Run(RunArgs),
     /// CAPTCHA solver statistics (replaces the Tkinter dashboard).
     Stats {
         /// Statistics document; defaults to the per-user data directory.
@@ -1031,6 +1033,7 @@ fn run() -> Result<()> {
         Command::Crypto { action } => crypto(action),
         Command::Proxy { path, mode } => proxy(path, mode),
         Command::Host => host_report(),
+        Command::Run(args) => run(args),
         Command::Stats { path, json, reset } => stats(path, json, reset),
         Command::ExportCsv { db, table, output } => export_csv(db, table, output),
         Command::Persona { seed, hour, json } => persona(seed, hour, json),
@@ -1435,6 +1438,46 @@ fn persona(seed: Option<u64>, hour: Option<u32>, json: bool) -> Result<()> {
     );
     println!("backstory                : {}", persona.backstory);
     Ok(())
+}
+
+#[derive(Debug, Args)]
+struct RunArgs {
+    /// Sessions root swept by the cleanup daemon.
+    #[arg(long)]
+    sessions: Option<PathBuf>,
+    /// Seconds between cleanup sweeps.
+    #[arg(long, default_value_t = 300)]
+    cleanup_interval: u64,
+    /// Age in seconds that makes a session stale.
+    #[arg(long, default_value_t = 3_600)]
+    max_session_age: u64,
+    /// Skip the cleanup daemon.
+    #[arg(long)]
+    no_cleanup: bool,
+    /// Proxy list URL refreshed in the background.
+    #[arg(long)]
+    proxy_source: Option<String>,
+    /// Seconds between proxy refreshes.
+    #[arg(long, default_value_t = 300)]
+    proxy_interval: u64,
+    /// Rotation strategy: static or rotating.
+    #[arg(long, default_value = "rotating")]
+    mode: String,
+    /// Run the CDP tab monitor.
+    #[arg(long)]
+    monitor: bool,
+    /// Tab monitor log file.
+    #[arg(long)]
+    monitor_log: Option<PathBuf>,
+    /// Tab monitor poll interval in milliseconds.
+    #[arg(long, default_value_t = 500)]
+    monitor_interval_ms: u64,
+    /// Stop after this many seconds instead of running until interrupted.
+    #[arg(long)]
+    for_secs: Option<u64>,
+    /// Emit JSON.
+    #[arg(long)]
+    json: bool,
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime> {
@@ -2859,6 +2902,68 @@ fn browser_purge(user_data: Option<PathBuf>, yes: bool, json: bool) -> Result<()
             report.user_data_removed
         ),
         None => println!("user data   : <none present>"),
+    }
+    Ok(())
+}
+
+fn run(args: RunArgs) -> Result<()> {
+    let mut config = uc_browser::DaemonConfig::new();
+    if !args.no_cleanup {
+        config = config.with_cleanup(uc_browser::CleanupService {
+            sessions_dir: args
+                .sessions
+                .unwrap_or_else(|| uc_env::install_root().join("temp_sessions")),
+            interval_secs: args.cleanup_interval,
+            max_session_age_secs: args.max_session_age,
+        });
+    }
+    if let Some(url) = args.proxy_source {
+        config = config.with_proxy(uc_browser::ProxyService {
+            url,
+            interval_secs: args.proxy_interval,
+            mode: uc_core::proxy::RotationMode::parse(&args.mode),
+        });
+    }
+    if args.monitor {
+        let mut service = uc_browser::MonitorService::new(
+            args.monitor_log
+                .unwrap_or_else(|| PathBuf::from(uc_browser::LOG_FILE)),
+        );
+        service.interval = Duration::from_millis(args.monitor_interval_ms.max(1));
+        config = config.with_monitor(service);
+    }
+
+    let daemon = uc_browser::Daemon::new(config);
+    let duration = args.for_secs.map(Duration::from_secs);
+    let runtime = runtime()?;
+    let mut lines = Vec::new();
+    let report = runtime.block_on(daemon.run(duration, |line| {
+        if args.json {
+            lines.push(line.to_string());
+        } else {
+            println!("{line}");
+        }
+    }));
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "report": report.to_json(),
+                "lines": lines,
+            }))?
+        );
+        return Ok(());
+    }
+    println!(
+        "cleanup sweeps  : {}\nsessions removed: {}\nprocesses killed: {}\nproxies loaded  : {}\nmonitor polls   : {}",
+        report.cleanup_sweeps,
+        report.sessions_removed,
+        report.processes_killed,
+        report.proxies_loaded,
+        report.monitor_polls
+    );
+    for error in &report.errors {
+        println!("error           : {error}");
     }
     Ok(())
 }
