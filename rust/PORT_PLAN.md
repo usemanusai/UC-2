@@ -653,8 +653,12 @@ exports CSV, and exits 0.
   `zip_entries_cannot_escape_the_unpack_directory` as the regression test. The
   document ends with the gaps that are real rather than glossed over: plaintext
   capture files, host-level Chrome sandboxing, and per-provider rate limits.
-- `P11-T6` (S) Documentation: README command reference, migration guide from
-  GUI settings, operator runbook.
+- ✅ `P11-T6` `rust/RUNBOOK.md` (prerequisites and the page-file requirement,
+  first run, input preparation, proxies, checks, supervision, exports, settings,
+  a symptom→command table, and the three destructive commands) and
+  `rust/MIGRATION.md` (every dashboard control mapped to a command, the
+  deliberate differences, and how to read a settings document). Both are linked
+  from the README, which is itself the command reference.
 - `P11-T7` (S) Release packaging (`uc.exe`, zip, checksums) and version pinning.
 
 ---
