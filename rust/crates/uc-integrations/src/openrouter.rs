@@ -917,6 +917,43 @@ mod tests {
     }
 
     #[test]
+    fn a_catalogued_auto_model_is_sent_without_a_listing_call() {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let server = runtime.block_on(mock_server(vec![(200, chat_completion("ok"))]));
+        let mut catalog = uc_core::ai_catalog::ModelCatalog::default();
+        catalog.set(uc_core::ai_catalog::ProviderModels {
+            provider: "openai".to_string(),
+            fetched_at: uc_core::ai_catalog::unix_now(),
+            source: "https://api.openai.com/v1/models".to_string(),
+            models: vec![uc_core::ai_catalog::ModelEntry::new("gpt-6.3-astra", None)],
+            error: None,
+        });
+        let mut config = byok_config("openai", &server.base_url(), "sk-byok-000000");
+        config.model = "auto".to_string();
+        let client = OpenRouterClient::new(vec![])
+            .with_byok(vec![config])
+            .with_model_catalog(catalog);
+
+        let text = runtime
+            .block_on(client.chat_text("hello", None, 0.1, Some(1)))
+            .expect("text reply");
+        assert_eq!(text, "ok");
+
+        let requests = server.requests();
+        assert_eq!(
+            requests.len(),
+            1,
+            "the catalogue answers `auto`, so no /models call is made"
+        );
+        assert!(
+            requests[0].contains("gpt-6.3-astra"),
+            "the resolved model is what the provider receives: {}",
+            requests[0]
+        );
+        assert!(!requests[0].contains("\"auto\""));
+    }
+
+    #[test]
     fn openrouter_keys_win_over_the_byok_chain() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let server = runtime.block_on(mock_server(vec![(200, chat_completion("from openrouter"))]));
