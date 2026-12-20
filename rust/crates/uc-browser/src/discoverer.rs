@@ -36,10 +36,22 @@ pub const RANK_XPATH: u32 = 10;
 /// Minimum confidence to accept a discovered selector.
 pub const MIN_CONFIDENCE: f64 = 0.65;
 
-/// Class and id fragments that mark auto-generated values.
+/// Length at which a hex-only token is certainly a hash.
+pub const HASH_MIN_RUN: usize = 7;
+
+/// Length at which a mixed letter/digit run is treated as generated.
+pub const GENERATED_MIN_LEN: usize = 5;
+
+/// Minimum length of a whole-token hex hash.
+pub const HASH_MIN_TOKEN: usize = 6;
+
+/// The reference regex, kept for reference.
 ///
-/// Hash runs, `_foo1234`-style BEM suffixes, `-foo12345` hashes, and `__bar1234`
-/// modifiers all appear in compiled CSS modules and change between builds.
+/// It rejects any `-[a-z0-9]{5,}` suffix, so ordinary hyphenated classes such as
+/// `form-input` and `btn-primary` are discarded, and it also rejects any
+/// `_field`-style suffix. The port follows [`is_dynamic_value`] instead, which
+/// only rejects runs that are actually generated; see the deviation note in
+/// `rust/PARITY.md`.
 pub const DYNAMIC_PATTERN: &str =
     r"(?:[a-f0-9]{6,}|_[a-z0-9]{4,}|-[a-z0-9]{5,}|__[a-zA-Z0-9]{4,})";
 
@@ -65,9 +77,55 @@ pub fn stability_rank(attribute: &str) -> u32 {
 }
 
 /// Whether a class or id value looks auto-generated.
+///
+/// Generated names are hashes and hash-like suffixes: a hex run of at least 7
+/// characters, a shorter hex run that mixes letters with digits, or a
+/// hyphen/underscore segment of at least 5 characters that mixes letters with
+/// digits (`css-1a2b3c`, `field_abc12`). Ordinary words are kept even when they
+/// sit behind a separator, so `form-input`, `btn-primary`, and `form__field`
+/// stay usable — the reference regex discarded those.
 pub fn is_dynamic_value(value: &str) -> bool {
-    let expression = regex::Regex::new(DYNAMIC_PATTERN).expect("dynamic pattern is valid");
-    expression.is_match(value)
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    // A whole-token hash: hex-only, long enough to be generated.
+    if is_hex_run(trimmed) && trimmed.chars().count() >= HASH_MIN_RUN {
+        return true;
+    }
+    if is_hex_run(trimmed)
+        && trimmed.chars().count() >= HASH_MIN_TOKEN
+        && has_digit(trimmed)
+        && has_letter(trimmed)
+    {
+        return true;
+    }
+    // A generated suffix after a separator mixes letters and digits.
+    for (index, segment) in trimmed.split(['-', '_']).enumerate() {
+        if index == 0 {
+            continue;
+        }
+        let length = segment.chars().count();
+        if length >= GENERATED_MIN_LEN && has_digit(segment) && has_letter(segment) {
+            return true;
+        }
+        if length >= HASH_MIN_RUN && is_hex_run(segment) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_hex_run(run: &str) -> bool {
+    run.chars().all(|character| character.is_ascii_hexdigit())
+}
+
+fn has_digit(run: &str) -> bool {
+    run.chars().any(|character| character.is_ascii_digit())
+}
+
+fn has_letter(run: &str) -> bool {
+    run.chars().any(|character| character.is_ascii_alphabetic())
 }
 
 /// One form control read out of the live DOM.
@@ -471,12 +529,30 @@ mod tests {
     #[test]
     fn dynamic_values_are_rejected() {
         assert!(is_dynamic_value("a3f9c1d2e4"));
+        assert!(is_dynamic_value("8f3a2b1c"));
         assert!(is_dynamic_value("field_abc12"));
-        assert!(is_dynamic_value("input-hash1"));
         assert!(is_dynamic_value("__modifier42"));
-        assert!(!is_dynamic_value("email"));
-        assert!(!is_dynamic_value("login-form"));
-        assert!(!is_dynamic_value("password"));
+        assert!(is_dynamic_value("css-1a2b3c"));
+        assert!(is_dynamic_value("input-9f2a1"));
+    }
+
+    #[test]
+    fn ordinary_names_are_kept() {
+        for value in [
+            "email",
+            "password",
+            "login-form",
+            "form-input",
+            "btn-primary",
+            "form__field",
+            "decade",
+            "loginbox",
+        ] {
+            assert!(
+                !is_dynamic_value(value),
+                "{value} is a readable name, not generated"
+            );
+        }
     }
 
     #[test]
@@ -525,16 +601,18 @@ mod tests {
         );
 
         element.aria_label = None;
-        // The reference pattern treats any hyphen-plus-five-chars suffix as
-        // generated, so a hyphenated class such as "form-input" is rejected too.
         element.class_name = Some("loginbox".to_string());
         assert_eq!(
             best_selector(&element),
             Some(("input.loginbox".to_string(), RANK_CLASS))
         );
 
+        // A hyphenated but readable class is usable; only generated runs are not.
         element.class_name = Some("form-input".to_string());
-        assert_eq!(best_selector(&element), None);
+        assert_eq!(
+            best_selector(&element),
+            Some(("input.form-input".to_string(), RANK_CLASS))
+        );
 
         element.class_name = Some("a3f9c1d2e4".to_string());
         assert_eq!(best_selector(&element), None);
