@@ -266,19 +266,21 @@ Stories map to the source function clusters:
   - Typed errors exist for launch, timeout, DevTools, and I/O; the retry policy
     for collisions/mismatches lands with the session layer.
 
-### P7-E2 · Stealth adapters (`engine/kernel/stealth_adapter.py`, 1 437)
+### P7-E2 · Stealth adapters (`engine/kernel/stealth_adapter.py`, 1 437) — patch layer done
 
-- `P7-E2-S1` (M) `apply_selenium_stealth`: JS patches (`webdriver`, chrome
-  runtime, permissions, plugins, languages), idempotency, per-page injection.
-- `P7-E2-S2` (XL) `DriverlessChromeWrapper` + `create_driverless_chrome`:
-  CDP-only element proxy (`_convert_selector`, click/send_keys/text/attribute),
-  switch-to-frame proxy, lifecycle.
-- `P7-E2-S3` (XL) `PlaywrightBrowserWrapper`/`PlaywrightElementWrapper` +
-  `create_patchright_browser` + `create_camoufox_browser`: equivalent surface,
-  async bridge, proxy extraction from arguments.
-- `P7-E2-S4` (M) `_SwitchTo*Proxy` frame switching parity.
-- Test strategy: shared conformance suite run against every backend wrapper
-  (one trait, four implementations) using a local fixture page.
+- ✅ `P7-E2-S1` `apply_selenium_stealth` (`uc-browser::stealth`): the patch set
+  the third-party helper applied is written natively — `navigator.webdriver`,
+  `languages`/`language`, `plugins`, `vendor`, `platform`, masked and unmasked
+  WebGL vendor/renderer, per-session deterministic canvas and audio noise, and
+  the hairline rect fix — with the reference's values, an idempotency guard, and
+  both per-document application and `Page.addScriptToEvaluateOnNewDocument`
+  registration. The live test asserts the values a real Chrome page reports.
+- ⬜ `P7-E2-S2`/`P7-E2-S3`/`P7-E2-S4`: `DriverlessChromeWrapper`, the
+  Playwright/Camoufox/Patchright launchers, and the `_SwitchTo*` proxies exist to
+  give a Selenium-shaped API to engines that are not Selenium. The Rust kernel is
+  CDP natively (`CdpSession` + `AutomationPage`), so those wrappers have no
+  caller and are not ported; the conformance surface they were built for is the
+  `AutomationPage` trait, which every layer here already takes as a bound.
 
 ### P7-E3 · Cloudflare solver (`engine/kernel/cloudflare_solver.py`, 734) — done
 

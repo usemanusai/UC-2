@@ -32,6 +32,7 @@ pub mod page;
 pub mod rules;
 pub mod network;
 pub mod session;
+pub mod stealth;
 pub mod launch;
 pub mod profile;
 pub mod process;
@@ -55,6 +56,11 @@ pub use hid::{
 };
 pub use session::{
     find_free_port, session_key, IsolatedSession, SessionAllocation, SessionIsolationManager,
+};
+pub use stealth::{
+    apply_stealth, install_stealth_source, probe_stealth, StealthConfig, DEFAULT_LANGUAGES,
+    DEFAULT_PLATFORM, DEFAULT_VENDOR, DEFAULT_WEBGL_RENDERER, DEFAULT_WEBGL_VENDOR,
+    STEALTH_PROBE,
 };
 pub use network::{
     http2_settings, inject_cookies, inject_cookies_json, ja4_cipher_suites,
