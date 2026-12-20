@@ -34,6 +34,7 @@ pub mod rules;
 pub mod network;
 pub mod session;
 pub mod stealth;
+pub mod tab_monitor;
 pub mod launch;
 pub mod profile;
 pub mod process;
@@ -108,3 +109,8 @@ pub use reinstaller::{
     MACHINE_GUID_VALUE, REGISTRY_CRYPTOGRAPHY, REGISTRY_CURRENT_VERSION,
 };
 pub use profile::{prepare_profile, ProfileOutcome};
+pub use tab_monitor::{
+    fetch_tabs, is_chrome_devtools, parse_tabs, port_open, render_tab_line, timestamp, TabInfo,
+    TabMonitor, CANDIDATE_PORTS, HTTP_TIMEOUT, LOG_FILE, POLL_INTERVAL, REDISCOVER_EVERY,
+    SCAN_CHUNK, SCAN_END, SCAN_START,
+};

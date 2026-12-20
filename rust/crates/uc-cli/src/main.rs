@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -256,6 +257,24 @@ enum Command {
     Browser {
         #[command(subcommand)]
         action: BrowserAction,
+    },
+    /// Watch Chrome's DevTools endpoint and log the open tabs (CDP tab monitor).
+    TabMonitor {
+        /// Log file; defaults to tab_monitor.log in the current directory.
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// Poll a fixed port instead of discovering Chrome.
+        #[arg(long)]
+        port: Option<u16>,
+        /// Number of polls before exiting; runs until interrupted when omitted.
+        #[arg(long)]
+        polls: Option<usize>,
+        /// Poll interval in milliseconds.
+        #[arg(long, default_value_t = 500)]
+        interval_ms: u64,
+        /// Emit the collected lines as JSON instead of streaming them.
+        #[arg(long)]
+        json: bool,
     },
     /// Application self-update against GitHub releases.
     Update {
@@ -1025,6 +1044,13 @@ fn run() -> Result<()> {
             json,
         } => extension_config(port, root, timeout, json),
         Command::Browser { action } => browser(action),
+        Command::TabMonitor {
+            path,
+            port,
+            polls,
+            interval_ms,
+            json,
+        } => tab_monitor(path, port, polls, interval_ms, json),
         Command::Update { action } => update(action),
         Command::Driver { action } => driver(action),
         Command::Captcha { action } => captcha(action),
@@ -2599,6 +2625,57 @@ fn captcha(action: CaptchaAction) -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn tab_monitor(
+    path: Option<PathBuf>,
+    port: Option<u16>,
+    polls: Option<usize>,
+    interval_ms: u64,
+    json: bool,
+) -> Result<()> {
+    let log_path = path.unwrap_or_else(|| PathBuf::from(uc_browser::LOG_FILE));
+    if let Some(parent) = log_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("cannot create {}", parent.display()))?;
+        }
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .with_context(|| format!("cannot write {}", log_path.display()))?;
+    let mut monitor =
+        uc_browser::TabMonitor::new(&log_path).with_interval(Duration::from_millis(interval_ms.max(1)));
+    if let Some(port) = port {
+        monitor = monitor
+            .with_candidates(vec![port])
+            .with_scan_range(port..=port);
+    }
+    let mut collected = Vec::new();
+    let with_tabs = monitor.run(polls, |line| {
+        if json {
+            collected.push(line.to_string());
+        } else {
+            println!("{line}");
+        }
+    });
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "log": log_path.display().to_string(),
+                "polls_with_tabs": with_tabs,
+                "lines": collected,
+            }))?
+        );
+        return Ok(());
+    }
+    if polls.is_some() {
+        println!("{with_tabs} poll(s) reported tabs; log written to {}", log_path.display());
+    }
+    Ok(())
 }
 
 fn browser_purge(user_data: Option<PathBuf>, yes: bool, json: bool) -> Result<()> {

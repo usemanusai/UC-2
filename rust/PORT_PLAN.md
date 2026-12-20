@@ -301,11 +301,18 @@ Stories map to the source function clusters:
   actions (`_solve_playwright_*`, `_solve_selenium_*`); a CDP session makes the
   driver-specific paths unreachable.
 
-### P7-E4 · Tab monitor
+### P7-E4 · Tab monitor (`tab_monitor.py`, 107) — done
 
-- `P7-E4-T1` (M) `tab_monitor.py`: candidate ports, chunked brute-force scan
-  10 000–20 000, `/json/list` parsing, 0.5 s loop, log format.
-- `P7-E4-T2` (S) `uc tab-monitor` background command with graceful shutdown.
+- ✅ `P7-E4-T1` Candidate ports (`15117`, `9222`–`9230`) confirmed through
+  `/json/version`, then a chunked brute-force scan of 10 000–20 000 in blocks of
+  500, with a discovered port cached at the front; `/json` page targets; the
+  0.5 s loop that rediscovers every 20 iterations or after a lost port; and the
+  log format (`[HH:MM:SS.mmm] PORT=n TABS=n` plus an 8-character id and
+  120-character URL per tab). The reference calls `/json`; `/json/list` is an
+  alias of the same endpoint.
+- ✅ `P7-E4-T2` `uc tab-monitor [--path …] [--port N] [--polls N]
+  [--interval-ms N] [--json]`, streaming the reference's lines and stopping on
+  request rather than only on interrupt.
 
 ### P7-E5 · Hard isolation (`browser_reinstaller.py`, 282) — done
 - ✅ `P7-E5-T1` `full_purge`: automation Chrome identified by command-line
