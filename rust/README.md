@@ -140,7 +140,8 @@ html_extraction`.
 | `uc sessions create <id>` / `list` / `cleanup <id>` / `purge [--stale N]` | Isolated session registry: ports, profile directories, and stale cleanup |
 | `uc sessions isolate <account> [--extensions] [--profile-directory …]` | Account-scoped session with seeded `Preferences` and a `--load-extension` argument |
 | `uc extensions [--root …] [--prepare] [--no-rektcaptcha] [--json]` | Unpacked extension directories, Chrome IDs, and the load argument; `--prepare` unpacks CRXs, cleans manifests, and forces rektCaptcha on |
-| `uc ai json <prompt>` / `text` / `persona` | OpenRouter call with key rotation and JSON enforcement; keys from `--keys`, `OPENROUTER_API_KEYS`, `OPENROUTER_API_KEY`, or `--config` |
+| `uc ai json <prompt>` / `text` / `persona` | Chat call with key rotation and JSON enforcement; OpenRouter keys come from `--keys`, `OPENROUTER_API_KEYS`, `OPENROUTER_API_KEY`, or `--config`, and any BYOK provider from `--provider`/`UC_AI_*` |
+| `uc ai providers [--json]` | The 23-provider BYOK registry: protocols, default models and endpoints, key variables, and the resolved fallback chain |
 | `uc discover <url> [--html-only] [--no-cache] [--headed] [--json]` | AI selector discovery through the accessibility path and HTML fallback, cached and persisted |
 | `uc extension-config --port N [--root …] [--timeout N] [--json]` | Post-launch pass: open each extension's `popup.html` and write its `chrome.storage.local` defaults |
 | `uc network params [--seed N] [--json]` | Spoofed TLS/TCP/HTTP2 parameters and the JA4 cipher order |
@@ -149,6 +150,53 @@ html_extraction`.
 
 `uc verify` exits with status 2 when the sequence is UNSAT, so it composes in
 scripts.
+
+## CAPTCHA solver rotation
+
+`uc-env::solvers` is the single catalogue for the eight Chrome Web Store solvers that replace the
+retired Moodle/Shaparak packages. Each entry carries the real store ID, listing URL, capabilities,
+host scope, credential requirements, and the exact `chrome.storage` document taken from the
+published extension. `uc-captcha::solver_rotation` decides which one a page gets (host-specific
+first, then priority; capability, credential, and cooldown gates) and persists attempt telemetry
+to `engine/registry/solver_rotation.json`. `uc-browser::solver_switchboard` applies that decision
+to a live Chrome through the CDP `Extensions` domain, unloading every other solver so exactly one
+runs at a time.
+
+```bash
+uc solvers fetch                       # download all eight CRXs (verified by verified_contents)
+uc solvers list                        # catalogue, capabilities, credential requirements
+uc solvers plan --kind recaptcha --host example.com
+uc solvers status
+uc solvers activate --port 9222 --solver captcha-helper --host example.com
+```
+
+Runtime switching needs Chrome started with `--enable-unsafe-extension-debugging`; without it the
+launch-time planner still narrows `--load-extension` to a single solver. The Python dashboard uses
+the same catalogue through `engine/kernel/solver_rotation.py` and the same state file.
+
+## Universal BYOK
+
+`uc-core::ai` is the single provider registry: 23 providers (OpenAI, Anthropic, Gemini, OpenRouter,
+xAI, Azure OpenAI, Vertex, Bedrock, Groq, Mistral, Cohere, DeepSeek, Together, Fireworks, Perplexity,
+Cerebras, SambaNova, Hyperbolic, Novita, Cloudflare Workers AI, Ollama, LM Studio, and a custom
+OpenAI-compatible endpoint) across five wire protocols — OpenAI chat, Anthropic messages, Gemini
+`generateContent`, Cohere v2 chat, and Bedrock converse. Each entry carries the verified default
+model, the endpoint (with `{account_id}`/`{region}`/`{project}`/`{location}`/`{model}`
+placeholders), the conventional key/model/base variables, and whether the provider accepts images.
+
+`ByokConfig` resolves one provider from the environment (`UC_AI_PROVIDER`, `UC_AI_API_KEY`,
+`UC_AI_BASE_URL`, `UC_AI_MODEL` first, then the provider's own variables), refuses to invent a
+configuration when a required account/project/region is missing, and keeps local runtimes out of
+auto-detection unless they are selected or have a base URL. `ByokConfig::chain_from_env` returns the
+whole configured chain, selected provider first, for fallback. `uc ai providers` prints it; the
+Debug impl redacts keys.
+
+`uc-integrations::openrouter` keeps OpenRouter's rotation and backoff, then falls back to the BYOK
+chain — `chat_json`, `chat_text`, `chat_messages`, and a new `vision()` that takes raw base64 PNG
+data — so a BYOK-only setup needs no OpenRouter account. `uc check` and the discovery bridge use the
+same path. `uc-env::solvers` writes the resolved provider into the LLM solver's storage document and
+patches the bundle (`LLM_BYOK_PATCH`) with the dispatcher that implements all five protocols inside
+the extension.
 
 ## Design notes
 

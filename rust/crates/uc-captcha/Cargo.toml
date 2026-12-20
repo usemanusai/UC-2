@@ -8,6 +8,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
@@ -16,7 +17,9 @@ reqwest = { workspace = true }
 uc-core = { path = "../uc-core" }
 uc-reporting = { path = "../uc-reporting" }
 uc-math = { path = "../uc-math" }
+uc-env = { path = "../uc-env" }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util"] }
 uc-reporting = { path = "../uc-reporting" }
+tempfile = "3" 

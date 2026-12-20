@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::error::EnvResult;
 use crate::extensions::{discover_extension_dirs, read_manifest};
+use crate::solvers::{self, solver_for_dir, ActivationContext, SolverSecrets};
 
 /// Directory that unpacked archives are cached under.
 pub const UNPACK_ROOT: &str = "_ext_unpacked";
@@ -59,6 +60,16 @@ pub const REKTCAPTCHA_FORCE_ON_CODE: &str = "/* REKTCAPTCHA AUTO-FORCE-ON START 
 })();
 /* REKTCAPTCHA AUTO-FORCE-ON END */
 ";
+
+/// Marker that opens the injected solver block for a replacement solver.
+pub const SOLVER_FORCE_ON_START: &str = "/* UC-SOLVER AUTO-FORCE-ON START */";
+
+/// Marker that closes the injected solver block.
+pub const SOLVER_FORCE_ON_END: &str = "/* UC-SOLVER AUTO-FORCE-ON END */";
+
+/// Largest bundled script the default patcher rewrites, guarding against
+/// accidentally rewriting model blobs.
+pub const MAX_PATCH_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Directories skipped by the project-wide scan.
 pub const SCAN_SKIP_DIRS: [&str; 23] = [
@@ -130,6 +141,10 @@ pub struct ExtensionLoadReport {
     pub failed: Vec<PathBuf>,
     /// CRX files that were recovered from an installed Chrome profile.
     pub recovered: Vec<PathBuf>,
+    /// Solver directories held back so only one solver runs at a time.
+    pub excluded: Vec<PathBuf>,
+    /// Solver kept for this launch, when a rotation plan selected one.
+    pub active_solver: Option<String>,
 }
 
 impl ExtensionLoadReport {
@@ -614,7 +629,7 @@ pub fn load_chrome_extensions(
     // The discovered and unpacked folders both get cleaned because Chrome
     // rejects an unpacked extension whose manifest still carries `update_url`.
     let mut prepared: Vec<PathBuf> = Vec::new();
-    for dir in report.dirs.drain(..) {
+    for dir in report.unique_dirs() {
         if !dir.is_dir() {
             continue;
         }
@@ -627,18 +642,31 @@ pub fn load_chrome_extensions(
         }
         clean_manifest(&dir);
         remove_metadata(&dir);
-        if rektcaptcha_enabled {
-            match inject_rektcaptcha_force_on(&dir) {
-                InjectOutcome::Injected => tracing::info!(
-                    "[Extensions] Injected async Auto-Force-On into background.js for rektCaptcha: {}",
-                    dir.display()
-                ),
-                InjectOutcome::Failed => tracing::warn!(
-                    "[Extensions] Warning injecting background.js settings into {}",
-                    dir.display()
-                ),
-                InjectOutcome::Skipped => {}
-            }
+        match inject_solver_force_on(&dir) {
+            InjectOutcome::Injected => tracing::info!(
+                "[Extensions] Injected async Auto-Force-On into the background script: {}",
+                dir.display()
+            ),
+            InjectOutcome::Failed => tracing::warn!(
+                "[Extensions] Warning injecting background settings into {}",
+                dir.display()
+            ),
+            InjectOutcome::Skipped => {}
+        }
+        match patch_solver_defaults(&dir) {
+            PatchOutcome::Patched => tracing::info!(
+                "[Extensions] Rewrote solver defaults to autonomous mode: {}",
+                dir.display()
+            ),
+            PatchOutcome::AlreadyPatched => tracing::debug!(
+                "[Extensions] Solver defaults already autonomous: {}",
+                dir.display()
+            ),
+            PatchOutcome::FlagsMissing => tracing::warn!(
+                "[Extensions] Could not find the expected solver defaults in {}; the extension will rely on its storage document.",
+                dir.display()
+            ),
+            PatchOutcome::NoBackgroundScript | PatchOutcome::Skipped => {}
         }
         prepared.push(dir);
     }
@@ -654,6 +682,209 @@ pub fn load_chrome_extensions(
             report.dirs.len()
         );
     }
+    report
+}
+
+/// The background script Chrome starts for an unpacked MV3/MV2 extension.
+pub fn background_entry(dir: impl AsRef<Path>) -> Option<PathBuf> {
+    let dir = dir.as_ref();
+    if let Some(manifest) = read_manifest(dir) {
+        if let Some(worker) = manifest
+            .get("background")
+            .and_then(|background| background.get("service_worker"))
+            .and_then(Value::as_str)
+            .filter(|worker| !worker.is_empty())
+        {
+            let path = dir.join(worker);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+        if let Some(scripts) = manifest
+            .get("background")
+            .and_then(|background| background.get("scripts"))
+            .and_then(Value::as_array)
+        {
+            for script in scripts {
+                if let Some(script) = script.as_str() {
+                    let path = dir.join(script);
+                    if path.is_file() {
+                        return Some(path);
+                    }
+                }
+            }
+        }
+    }
+    let fallback = dir.join("background.js");
+    fallback.is_file().then_some(fallback)
+}
+
+/// Storage-write block prepended to a replacement solver's background script.
+///
+/// Returns `None` when the solver has no local-storage defaults (the pure
+/// detector) or requires operator secrets, because a half-configured extension
+/// must never be enabled by a launch.
+pub fn solver_force_on_code(solver: &solvers::SolverExtension) -> Option<String> {
+    if solver.requires_credentials() {
+        return None;
+    }
+    let documents =
+        solver.storage_documents(&SolverSecrets::default(), &ActivationContext::default());
+    let local: Vec<Value> = documents
+        .into_iter()
+        .filter(|document| document.area == solvers::StorageArea::Local)
+        .map(|document| document.values)
+        .collect();
+    if local.is_empty() {
+        return None;
+    }
+    let write = solvers::storage_set_script(&local);
+    Some(format!(
+        "{SOLVER_FORCE_ON_START}\n(async () => {{\n    try {{\n        await {write};\n        console.log(\"[Solver] Auto-Force-On applied for {slug}.\");\n    }} catch (error) {{\n        console.error(\"[Solver] Auto-Force-On failed for {slug}:\", error);\n    }}\n}})();\n{SOLVER_FORCE_ON_END}\n",
+        slug = solver.slug
+    ))
+}
+
+fn strip_block(source: &str, start: &str, end: &str) -> String {
+    let Some(start_index) = source.find(start) else {
+        return source.to_string();
+    };
+    match source.find(end) {
+        Some(end_index) => {
+            let mut remainder = String::with_capacity(source.len());
+            remainder.push_str(&source[..start_index]);
+            remainder.push_str(&source[end_index + end.len()..]);
+            remainder
+        }
+        None => source[start_index + start.len()..].to_string(),
+    }
+}
+
+/// Prepend the solver's autonomous defaults to its background script.
+///
+/// rektCaptcha keeps its dedicated block; every replacement solver gets the
+/// generic storage block. The injection is idempotent: an earlier block is
+/// removed before the new one is written.
+pub fn inject_solver_force_on(ext_dir: impl AsRef<Path>) -> InjectOutcome {
+    let ext_dir = ext_dir.as_ref();
+    if is_rektcaptcha_dir(ext_dir) {
+        return inject_rektcaptcha_force_on(ext_dir);
+    }
+    let Some(solver) = solver_for_dir(ext_dir) else {
+        return InjectOutcome::Skipped;
+    };
+    let Some(code) = solver_force_on_code(solver) else {
+        return InjectOutcome::Skipped;
+    };
+    let Some(background) = background_entry(ext_dir) else {
+        return InjectOutcome::Skipped;
+    };
+    let Ok(source) = std::fs::read_to_string(&background) else {
+        return InjectOutcome::Failed;
+    };
+    let stripped = strip_block(&source, SOLVER_FORCE_ON_START, SOLVER_FORCE_ON_END);
+    let body = stripped.trim_start_matches(['\r', '\n']);
+    let injected = format!("{code}{body}");
+    match std::fs::write(&background, injected) {
+        Ok(()) => InjectOutcome::Injected,
+        Err(_) => InjectOutcome::Failed,
+    }
+}
+
+/// Rewrite a replacement solver's bundled defaults so it starts autonomous.
+///
+/// Applies every [`solvers::BundlePatch`] to each JavaScript file in the
+/// package. A package already carrying the target default reports
+/// [`PatchOutcome::AlreadyPatched`], so relaunches are stable.
+pub fn patch_solver_defaults(ext_dir: impl AsRef<Path>) -> PatchOutcome {
+    let ext_dir = ext_dir.as_ref();
+    let Some(solver) = solver_for_dir(ext_dir) else {
+        return PatchOutcome::Skipped;
+    };
+    if solver.bundle_patches.is_empty() {
+        return PatchOutcome::Skipped;
+    }
+    let mut scripts: Vec<PathBuf> = Vec::new();
+    collect_scripts(ext_dir, 0, &mut scripts);
+    if scripts.is_empty() {
+        return PatchOutcome::NoBackgroundScript;
+    }
+    let mut rewrote = false;
+    let mut already = false;
+    for script in scripts {
+        let Ok(source) = std::fs::read_to_string(&script) else {
+            continue;
+        };
+        let mut patched = source.clone();
+        for patch in solver.bundle_patches {
+            if patched.contains(patch.find) {
+                patched = patched.replace(patch.find, patch.replace);
+            } else if patched.contains(patch.replace) {
+                already = true;
+            }
+        }
+        if patched != source {
+            if std::fs::write(&script, patched).is_err() {
+                return PatchOutcome::FlagsMissing;
+            }
+            rewrote = true;
+        }
+    }
+    if rewrote {
+        PatchOutcome::Patched
+    } else if already {
+        PatchOutcome::AlreadyPatched
+    } else {
+        PatchOutcome::FlagsMissing
+    }
+}
+
+fn collect_scripts(dir: &Path, depth: usize, scripts: &mut Vec<PathBuf>) {
+    if depth > 6 || scripts.len() > 4_096 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if matches!(
+                name.as_str(),
+                "_metadata" | "node_modules" | "models" | "onnx"
+            ) {
+                continue;
+            }
+            collect_scripts(&path, depth + 1, scripts);
+        } else if path
+            .extension()
+            .map(|extension| extension.to_string_lossy().eq_ignore_ascii_case("js"))
+            .unwrap_or(false)
+        {
+            match std::fs::metadata(&path) {
+                Ok(metadata) if metadata.len() <= MAX_PATCH_BYTES => scripts.push(path),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Prepare extensions, then narrow the load set to one replacement solver.
+pub fn load_chrome_extensions_for_solver(
+    project_root: impl AsRef<Path>,
+    unpack_root: impl AsRef<Path>,
+    rektcaptcha_enabled: bool,
+    active_solver: Option<&str>,
+) -> ExtensionLoadReport {
+    let mut report = load_chrome_extensions(project_root, unpack_root, rektcaptcha_enabled);
+    let plan = solvers::plan_launch_dirs(&report.dirs, active_solver);
+    report.excluded = plan.excluded;
+    report.active_solver = plan.active;
+    report.dirs = plan.dirs;
     report
 }
 
@@ -828,6 +1059,25 @@ pub fn manifest_summary(ext_dir: impl AsRef<Path>) -> Option<BTreeMap<String, St
 mod tests {
     use super::*;
     use std::io::Write;
+
+    fn solver_fixture(
+        root: &Path,
+        directory: &str,
+        manifest: &str,
+        files: &[(&str, &str)],
+    ) -> PathBuf {
+        let dir = root.join(directory);
+        std::fs::create_dir_all(&dir).expect("solver dir");
+        std::fs::write(dir.join("manifest.json"), manifest).expect("manifest");
+        for (name, contents) in files {
+            let path = dir.join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("parent");
+            }
+            std::fs::write(path, contents).expect("file");
+        }
+        dir
+    }
 
     fn write_zip(path: &Path, members: &[(&str, &str)]) {
         let file = std::fs::File::create(path).expect("create zip");
@@ -1061,6 +1311,146 @@ mod tests {
         assert_eq!(report.failed.len(), 1);
         assert!(report.failed[0].ends_with("Broken_1_0.crx"));
         assert_eq!(report.unique_dirs(), report.dirs);
+    }
+
+    #[test]
+    fn solver_force_on_skips_credentialed_and_detection_solvers() {
+        let aims = crate::solvers::solver_by_slug("autofill-aims").expect("aims");
+        assert!(solver_force_on_code(aims).is_none());
+        let llm = crate::solvers::solver_by_slug("auto-captcha-llm").expect("llm");
+        assert!(solver_force_on_code(llm).is_none());
+        let detector =
+            crate::solvers::solver_by_slug("universal-captcha-detector").expect("detector");
+        assert!(solver_force_on_code(detector).is_none());
+        let blaz = crate::solvers::solver_by_slug("blazcaptcha").expect("blaz");
+        let code = solver_force_on_code(blaz).expect("blaz code");
+        assert!(code.starts_with(SOLVER_FORCE_ON_START));
+        assert!(code.ends_with(&format!("{SOLVER_FORCE_ON_END}\n")));
+        assert!(code.contains("\"autoDetect\":true"));
+    }
+
+    #[test]
+    fn solver_injection_is_idempotent_on_the_real_background_entry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ext = solver_fixture(
+            dir.path(),
+            "uc-solver-blazcaptcha-gkmfeoalfalpfokmllngkdolbahpjjba",
+            r#"{"manifest_version":3,"name":"BlazCaptcha","version":"1.2.0","background":{"service_worker":"background.js"}}"#,
+            &[("background.js", "console.log('extension boot');")],
+        );
+        assert_eq!(inject_solver_force_on(&ext), InjectOutcome::Injected);
+        assert_eq!(inject_solver_force_on(&ext), InjectOutcome::Injected);
+        let source = std::fs::read_to_string(ext.join("background.js")).expect("source");
+        assert_eq!(source.matches(SOLVER_FORCE_ON_START).count(), 1);
+        assert!(source.contains("console.log('extension boot');"));
+        assert!(source.contains("chrome.storage.local.set"));
+    }
+
+    #[test]
+    fn solver_injection_uses_a_nested_service_worker_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ext = solver_fixture(
+            dir.path(),
+            "Captcha-Plugin-Turnstile",
+            r#"{"manifest_version":3,"name":"Captcha Plugin: Turnstile Solver by Raptor","version":"0.0.21","background":{"service_worker":"scripts/worker.js"}}"#,
+            &[("scripts/worker.js", "var y = {enabled:!0};")],
+        );
+        assert_eq!(background_entry(&ext), Some(ext.join("scripts/worker.js")));
+        assert_eq!(inject_solver_force_on(&ext), InjectOutcome::Injected);
+        let source = std::fs::read_to_string(ext.join("scripts/worker.js")).expect("source");
+        assert!(source.starts_with(SOLVER_FORCE_ON_START));
+        assert!(source.contains("\"turnstile_auto_solve\":true"));
+    }
+
+    #[test]
+    fn captcha_helper_defaults_are_rewritten_then_reported_as_already_patched() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bundle = "var vn={version:9,accessMode:`selected`,disabledHosts:[],selectedSites:[],siteRecognitionModes:[],sliderEnabledHosts:[],sliderDisabledHosts:[],sliderAccessMode:`selected`,sliderOnboardingChoice:void 0,lastSeenUpgradeGuide:null,copyOnNoField:!1,autoFill:!0,directFill:!1,recognitionShortcut:`middle`,interfaceLocale:`system`,onboardingComplete:!1};";
+        let ext = solver_fixture(
+            dir.path(),
+            "uc-solver-captcha-helper-jdpjgicecfidnfbpfdnihpjhpjcahada",
+            r#"{"manifest_version":3,"name":"Captcha Helper","version":"1.4.1","background":{"service_worker":"background.js"}}"#,
+            &[
+                ("background.js", bundle),
+                ("content-scripts/content.js", bundle),
+            ],
+        );
+        assert_eq!(patch_solver_defaults(&ext), PatchOutcome::Patched);
+        let patched =
+            std::fs::read_to_string(ext.join("content-scripts/content.js")).expect("bundle");
+        assert!(patched.contains("accessMode:`all`"));
+        assert!(patched.contains("sliderAccessMode:`all`"));
+        assert!(patched.contains("copyOnNoField:!0,autoFill:!0,directFill:!0"));
+        assert!(patched.contains("onboardingComplete:!0}"));
+        assert!(!patched.contains("copyOnNoField:!1"));
+        assert_eq!(patch_solver_defaults(&ext), PatchOutcome::AlreadyPatched);
+    }
+
+    #[test]
+    fn solver_patching_is_scoped_and_never_touches_other_extensions() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let other = solver_fixture(
+            dir.path(),
+            "Reviews-rektCaptcha-reCaptcha-Solver",
+            r#"{"manifest_version":3,"name":"rektCaptcha","version":"1.0","background":{"service_worker":"background.js"}}"#,
+            &[("background.js", "var x={accessMode:`selected`};")],
+        );
+        assert_eq!(patch_solver_defaults(&other), PatchOutcome::Skipped);
+        assert_eq!(inject_solver_force_on(&other), InjectOutcome::Injected);
+        let source = std::fs::read_to_string(other.join("background.js")).expect("source");
+        assert!(source.contains(REKTCAPTCHA_FORCE_ON_START));
+        assert!(!source.contains(SOLVER_FORCE_ON_START));
+        assert!(source.contains("accessMode:`selected`"));
+    }
+
+    #[test]
+    fn launch_preparation_keeps_one_solver_and_deduplicates_the_unpack_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let unpack = dir.path().join("_ext_unpacked");
+        for slug in ["captcha-helper", "blazcaptcha"] {
+            let ext = solver_fixture(
+                &unpack,
+                &format!("uc-solver-{slug}-fixture"),
+                &format!(
+                    r#"{{"manifest_version":3,"name":"{}","version":"1.0","background":{{"service_worker":"background.js"}}}}"#,
+                    if slug == "captcha-helper" {
+                        "Captcha Helper"
+                    } else {
+                        "BlazCaptcha"
+                    }
+                ),
+                &[("background.js", "/* fixture */")],
+            );
+            assert!(ext.is_dir());
+        }
+        // A CRX that unpacks into the same directory would previously be
+        // prepared twice; `unique_dirs` keeps the pass single-shot.
+        let report =
+            load_chrome_extensions_for_solver(dir.path(), &unpack, true, Some("blazcaptcha"));
+        assert_eq!(report.dirs.len(), 1);
+        assert!(report.dirs[0].ends_with("uc-solver-blazcaptcha-fixture"));
+        assert_eq!(report.active_solver.as_deref(), Some("blazcaptcha"));
+        assert_eq!(report.excluded.len(), 1);
+    }
+
+    #[test]
+    fn rektcaptcha_stays_patchable_by_the_generalized_entry_point() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ext = solver_fixture(
+            dir.path(),
+            "Reviews-rektCaptcha-reCaptcha-Solver",
+            r#"{"manifest_version":3,"name":"rektCaptcha","version":"1.0","background":{"service_worker":"background.js"}}"#,
+            &[(
+                "background.js",
+                "const d={recaptcha_auto_open:!1,recaptcha_auto_solve:!1};",
+            )],
+        );
+        assert_eq!(
+            patch_rektcaptcha_defaults(&ext, "Reviews-rektCaptcha-reCaptcha-Solver", true),
+            PatchOutcome::Patched
+        );
+        let source = std::fs::read_to_string(ext.join("background.js")).expect("source");
+        assert!(source.contains(REKTCAPTCHA_FLAGS_ON));
     }
 
     #[test]

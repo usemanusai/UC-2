@@ -42,6 +42,10 @@ pub struct IsolatedSession {
     pub extension_arg: Option<String>,
     /// Preferences seeding outcome, when extension loading was requested.
     pub seeded: Option<uc_env::SeedReport>,
+    /// Solver kept in the load argument for this session.
+    pub solver: Option<String>,
+    /// Solver directories held back so only one runs at a time.
+    pub excluded: Vec<PathBuf>,
 }
 
 /// Coordinates isolated sessions through a WAL SQLite registry.
@@ -49,6 +53,7 @@ pub struct SessionIsolationManager {
     base_temp_dir: PathBuf,
     db_path: PathBuf,
     node_id: String,
+    active_solver: Option<String>,
 }
 
 impl SessionIsolationManager {
@@ -62,6 +67,7 @@ impl SessionIsolationManager {
             base_temp_dir,
             db_path,
             node_id: node_identifier(),
+            active_solver: None,
         };
         manager.initialize_schema()?;
         Ok(manager)
@@ -80,6 +86,22 @@ impl SessionIsolationManager {
     /// Node identifier (`node_<hostname>_<pid>`).
     pub fn node_id(&self) -> &str {
         &self.node_id
+    }
+
+    /// Select the single solver extension every new session may load.
+    ///
+    /// Ignored when the directory is absent; the planner then falls back to the
+    /// highest-priority solver that is present on disk.
+    pub fn with_active_solver(mut self, slug: impl Into<String>) -> Self {
+        let slug = slug.into();
+        let slug = slug.trim();
+        self.active_solver = (!slug.is_empty()).then(|| slug.to_ascii_lowercase());
+        self
+    }
+
+    /// The solver this manager pins, when one was configured.
+    pub fn active_solver(&self) -> Option<&str> {
+        self.active_solver.as_deref()
     }
 
     fn connection(&self) -> BrowserResult<Connection> {
@@ -217,16 +239,28 @@ impl SessionIsolationManager {
 
         let mut extension_arg = None;
         let mut seeded = None;
+        let mut solver = None;
+        let mut excluded = Vec::new();
         if load_extensions {
-            let ext_dirs = uc_env::discover_extension_dirs(project_root);
+            let discovered = uc_env::discover_extension_dirs(project_root);
+            let plan = uc_env::plan_launch_dirs(&discovered, self.active_solver.as_deref());
+            if plan.active.is_some() && !plan.excluded.is_empty() {
+                tracing::info!(
+                    "[Isolation] Loading solver {:?}; {} solver extension(s) held back for the next rotation step.",
+                    plan.active,
+                    plan.excluded.len()
+                );
+            }
             let report = uc_env::seed_profile_for_extensions(
                 &allocation.data_dir,
                 profile_directory,
-                &ext_dirs,
+                &plan.dirs,
             )
             .map_err(env_to_browser)?;
-            extension_arg = uc_env::extension_load_arg(&ext_dirs);
+            extension_arg = plan.load_extension_arg();
             seeded = Some(report);
+            solver = plan.active;
+            excluded = plan.excluded;
         }
 
         Ok(IsolatedSession {
@@ -235,6 +269,8 @@ impl SessionIsolationManager {
             data_dir: allocation.data_dir,
             extension_arg,
             seeded,
+            solver,
+            excluded,
         })
     }
 
@@ -588,6 +624,48 @@ mod tests {
             prefs["extensions"]["toolbar"],
             serde_json::json!(["abcdefghijklmnopabcdefghijklmnop"])
         );
+    }
+
+    #[test]
+    fn isolated_session_loads_only_the_selected_solver() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("project");
+        let unpack = project.join("_ext_unpacked");
+        for (folder, manifest_name) in [
+            ("uc-solver-captcha-helper", "Captcha Helper"),
+            ("uc-solver-blazcaptcha", "BlazCaptcha"),
+        ] {
+            let ext = unpack.join(folder);
+            std::fs::create_dir_all(&ext).expect("mkdir");
+            std::fs::write(
+                ext.join("manifest.json"),
+                serde_json::to_vec(&serde_json::json!({
+                    "manifest_version": 3,
+                    "name": manifest_name,
+                    "version": "1.0",
+                    "background": {"service_worker": "background.js"}
+                }))
+                .expect("manifest"),
+            )
+            .expect("manifest write");
+            std::fs::write(ext.join("background.js"), "/* fixture */").expect("background");
+        }
+
+        let manager = SessionIsolationManager::new(dir.path().join("sessions")).expect("manager");
+        let isolated = manager
+            .with_active_solver("blazcaptcha")
+            .get_isolated_session("carol@example.com", true, "Profile 1", &project)
+            .expect("isolated");
+
+        assert_eq!(isolated.solver.as_deref(), Some("blazcaptcha"));
+        assert_eq!(isolated.excluded.len(), 1);
+        assert!(isolated.excluded[0].ends_with("uc-solver-captcha-helper"));
+        let argument = isolated.extension_arg.expect("load argument");
+        assert!(argument.contains("uc-solver-blazcaptcha"));
+        assert!(!argument.contains("uc-solver-captcha-helper"));
+        let seeded = isolated.seeded.as_ref().expect("seed report");
+        assert_eq!(seeded.extension_ids.len(), 1);
+        assert_eq!(seeded.pinned, 1);
     }
 
     #[test]
