@@ -321,12 +321,14 @@ mod tests {
         std::fs::create_dir_all(&sessions).expect("sessions root");
         let _stale = stale_session(&sessions, "session_00000000deadbeef");
         let _kept = stale_session(&sessions, "not_a_session");
+        // `CleanupConfig` floors the stale age at one second, so let the session
+        // age past that floor before the first sweep runs.
+        std::thread::sleep(Duration::from_millis(1_100));
 
-        // A zero age makes every session stale, whatever its timestamps say.
         let config = DaemonConfig::new().with_cleanup(CleanupService {
             sessions_dir: sessions.clone(),
             interval_secs: 1,
-            max_session_age_secs: 0,
+            max_session_age_secs: 1,
         });
         let mut lines = Vec::new();
         let report = Daemon::new(config)
