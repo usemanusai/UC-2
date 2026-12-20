@@ -547,6 +547,35 @@ enum NetworkAction {
         #[arg(long)]
         headed: bool,
     },
+    /// Grade one proxy: GeoLite2 ASN first, then the on-line fallback.
+    Asn {
+        /// Proxy to grade (`host:port`, optionally with scheme and credentials).
+        #[arg(long)]
+        proxy: String,
+        /// GeoLite2-ASN database; defaults to configs/GeoLite2-ASN.mmdb.
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// On-line fallback endpoint.
+        #[arg(long)]
+        probe_url: Option<String>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pick a residential proxy from a list, rotating over datacenter entries.
+    Rotate {
+        /// File containing proxies (comments and blanks allowed).
+        file: PathBuf,
+        /// GeoLite2-ASN database; defaults to configs/GeoLite2-ASN.mmdb.
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// On-line fallback endpoint.
+        #[arg(long)]
+        probe_url: Option<String>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1452,7 +1481,100 @@ fn network(action: NetworkAction) -> Result<()> {
             println!("injected {injected} cookie(s)");
             Ok(())
         }
+        NetworkAction::Asn {
+            proxy,
+            db,
+            probe_url,
+            json,
+        } => {
+            let stealth = network_stealth(Vec::new(), db, probe_url);
+            let runtime = runtime()?;
+            let quality = runtime.block_on(stealth.validate_ip_quality(&proxy));
+            if json {
+                println!("{}", serde_json::to_string_pretty(&quality.to_json())?);
+                return Ok(());
+            }
+            match &quality {
+                uc_browser::IpQuality::Assessed {
+                    ip,
+                    asn,
+                    organization,
+                    residential,
+                    source,
+                } => {
+                    println!("proxy       : {proxy}");
+                    println!("egress ip   : {:?}", ip.map(|ip| ip.to_string()));
+                    println!("asn         : {asn}");
+                    println!("organisation: {organization}");
+                    println!("residential : {residential}");
+                    println!(
+                        "source      : {}",
+                        match source {
+                            uc_browser::QualitySource::Local => "local GeoLite2",
+                            uc_browser::QualitySource::Online => "on-line fallback",
+                        }
+                    );
+                }
+                uc_browser::IpQuality::NotFound { ip } => {
+                    println!("proxy       : {proxy}");
+                    println!("egress ip   : {ip}");
+                    println!("result      : address not found in the local database");
+                }
+                uc_browser::IpQuality::Unavailable => {
+                    println!("proxy       : {proxy}");
+                    println!("result      : no verdict — neither source answered");
+                }
+            }
+            Ok(())
+        }
+        NetworkAction::Rotate {
+            file,
+            db,
+            probe_url,
+            json,
+        } => {
+            let raw = std::fs::read_to_string(&file)
+                .with_context(|| format!("reading {}", file.display()))?;
+            let proxies: Vec<String> = raw
+                .lines()
+                .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+                .map(|line| line.trim().to_string())
+                .collect();
+            let mut stealth = network_stealth(proxies, db, probe_url);
+            let runtime = runtime()?;
+            let chosen = runtime.block_on(stealth.next_proxy());
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "proxy": chosen,
+                        "candidates": stealth.proxies().len(),
+                    }))?
+                );
+                return Ok(());
+            }
+            match &chosen {
+                Some(proxy) => println!("selected proxy: {proxy}"),
+                None => println!("selected proxy: <none> (the list is empty)"),
+            }
+            Ok(())
+        }
     }
+}
+
+fn network_stealth(
+    proxies: Vec<String>,
+    db: Option<PathBuf>,
+    probe_url: Option<String>,
+) -> uc_browser::NetworkStealth {
+    let mut stealth = uc_browser::NetworkStealth::new(proxies);
+    if let Some(db) = db {
+        stealth = stealth.with_database(db);
+    }
+    if let Some(probe_url) = probe_url {
+        stealth = stealth.with_probe_url(probe_url);
+    }
+    stealth
 }
 
 fn sessions_base(base: Option<PathBuf>) -> PathBuf {

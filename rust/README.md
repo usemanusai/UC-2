@@ -83,6 +83,8 @@ port. Release builds keep their defaults.
 | `uc browser find --field email [--url …] [--json]` | Resolve a login field with the heuristic corpus on a live page |
 | `uc browser type --selector "#q" --text "…" [--seed N]` | Type with persona-derived WPM, fBm jitter, and typo corrections |
 | `uc browser click --selector "#b" [--url …] [--seed N]` | Bézier cursor path with misclick/correction, then click |
+| `uc network asn --proxy HOST:PORT [--db PATH] [--probe-url URL] [--json]` | Grade a proxy's egress ASN locally (GeoLite2) then through the on-line fallback |
+| `uc network rotate FILE [--db PATH] [--probe-url URL] [--json]` | Pick a residential proxy from a list, rotating over datacenter entries |
 | `uc browser cloudflare [--url …] [--attempts N] [--delay N] [--json]` | Detect a Turnstile/interstitial challenge and click through it over CDP |
 | `uc browser hid [--x N --y N] [--click left\|right] [--text …] [--json]` | Hardware-level `SendInput` input injection (Windows only) |
 | `uc browser stealth [--url …] [--languages en-US,en] [--json]` | Apply the fingerprint-hardening patches and report what the page sees |

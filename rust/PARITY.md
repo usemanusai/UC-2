@@ -61,7 +61,7 @@ the no-dashboard directive.
 | `engine/kernel/browser_factory.py` (CDP session) | `uc-browser::cdp` | WebSocket handshake, single-flight request/response with event buffering, `Runtime.evaluate` with by-value and promise support, `Page.navigate` + readyState wait, `DOM.getDocument`/`querySelector`, `Input.insertText` typing, `Input.dispatchMouseEvent` clicks; replaces Selenium's page attach |
 | `engine/kernel/browser_factory.py` (heuristic wiring) | `uc-browser::finder` | Corpus-driven field resolution through one `Runtime.evaluate` snapshot, `Probe` adaptation preserving kernel order/validation, page-text error matching with truncation, and container diagnostics |
 | `human_jitter.py` (typed input) | `uc-browser::interaction` | Cubic Bézier sampling with the Python easing default, QWERTY adjacency typo injection (4% per word, 150–300 ms pause, backspace, correction), WPM variance 50–250%, fBm delay noise (H=0.60, σ=0.8), 15% cognitive pauses, shifted-symbol weighting; CDP `Input.insertText`/`dispatchKeyEvent` replace `send_keys`. Randomized-control-point cursor paths, sine ease-in-out, 1–5 ms event pauses, 5% misclick-and-correct branch with viewport clamping, and fBm-modulated scrolling are ported. The Windows `SendInput` path lives in `uc-browser::hid` |
-| `network_stealth.py` (fingerprint + cookies) | `uc-browser::network` | HTTP/2 settings and window-update constants, entropy-driven JA4 cipher ordering, Gaussian-copula network parameters, CDP cookie injection with per-cookie tolerance. Socket/h2 patches, TLS context construction, proxy IP extraction, and GeoLite2 ASN checks remain |
+| `network_stealth.py` | `uc-browser::network` | HTTP/2 settings and window-update constants, entropy-driven JA4 cipher ordering, Gaussian-copula network parameters, and CDP cookie injection with per-cookie tolerance; proxy egress-address extraction (scheme, userinfo, brackets, hostname resolution preferring IPv4 as `gethostbyname` does), the datacenter organisation keyword list, GeoLite2-ASN lookup through MaxMind DB with address-not-found distinguished from a broken database, the `ipapi.co` fallback issued through the proxy under test, and `next_proxy`'s rotate-until-residential loop with its random fallback. `uc network asn` and `uc network rotate` expose both. The socket and h2 monkeypatches are not ported (see the deviation notes) |
 | `extension_configurator.py` (post-launch) | `uc-browser::extension_config` | `EXT_CONFIGS` registry with manifest name/description fragment matching, retrying `Target.getTargets` loop until the deadline, `Target.createTarget` for `popup.html`, `Runtime.enable` + `chrome.storage.local.set` promise injection with exception reporting, target close, built-in ID exclusion, and unmatched-extension-as-configured semantics. Unreachable Python helpers (`_activate_service_worker`, `_get_all_targets`, `_inject_storage`, `_get_or_create_target_ws`) have no call sites and are not ported |
 | `session_isolation.py` (`seed_profile_for_extensions`, `_collect_all_ext_dirs`, `get_extension_load_arg`, `get_isolated_session`) + `extension_configurator.py` (pre-launch half) | `uc-env::extensions`, `uc-browser::session` | Unpacked-extension discovery over `_ext_unpacked` then `chrome_extensions`, manifest validation, CRX `key` and `verified_contents.json` ID recovery, Chrome path-hash IDs (UTF-16LE upper-cased on Windows, UTF-8 elsewhere), `Preferences` seeding that skips the welcome flow and enables developer mode without touching `extensions.settings`, non-destructive toolbar pinning, comma-joined `--load-extension`, and the MD5 session key behind `get_isolated_session` |
 | `session_isolation.py` (registry core) | `uc-browser::session` | WAL registry schema, hardware-identity gate, profile reclamation with process kill, random 15000–25000 port allocation with bind check and 9222 fallback, encrypted directory/vector-clock columns, lookup, cleanup, purge-all, and stale purge. Extension seeding and `get_isolated_session` delegate to `uc-env::extensions`. |
@@ -74,7 +74,7 @@ the no-dashboard directive.
 | `engine/kernel/selector_discoverer.py` | `uc-browser::discoverer` | Live-DOM extraction of `input`, `button`, `[role=button]` and `a[class*=btn]` controls with the reference field set, the stability table (id > name > data-testid > data-cy > data-qa > aria-label > class), generated-name rejection for hash runs and letter/digit suffixes (see the deviation note), per-field candidate scoring with the typeless-input keyword rule and the submit-label list, the confidence test (username + password), a 60-element AI prompt, and the heuristic, AI, best-guess fallback chain. `uc browser discover` runs it against a live page |
 | `tab_monitor.py` | `uc-browser::tab_monitor` | The reference's candidate list (`15117`, then `9222`–`9230`) probed with a 100 ms connect timeout and confirmed through `/json/version` reporting a `Chrom*` browser string, then the chunked brute-force scan of 10 000–20 000 in blocks of 500 with a 20 ms probe timeout and a discovered port cached at the front of the candidate list; `/json` page targets filtered by `type == "page"`; the 0.5 s loop that rediscovers every 20 iterations or after a lost port, logs `[HH:MM:SS.mmm] PORT=n TABS=n` with each tab as an 8-character id and 120-character URL, and drops the port when `/json` fails so the next iteration rescans. `uc tab-monitor` runs it, with `--polls` for a bounded run and `--port` to pin a port |
 
-Tests: 397 total (141 browser, 53 core, 8 kernel, 24 math, 13 converters,
+Tests: 406 total (150 browser, 53 core, 8 kernel, 24 math, 13 converters,
 21 reporting, 7 personas, 56 env, 18 captcha, 4 CLI, 52 integrations).
 `cargo test` is green.
 
@@ -135,6 +135,18 @@ the remaining work is explicit.
   cookie_path}`, dropping the flag so archive passwords reach SQLite in
   cleartext. The Rust scanner keeps the flag through the merge, so archive
   records are encrypted as the zero-trust mandate intends.
+- **The socket and h2 monkeypatches are not ported.** `network_stealth.py`
+  rewrites `socket.socket.connect` to set receive/send buffers, `TCP_NODELAY`, and
+  the JA4T window, and replaces `h2.connection.H2Connection.local_settings`
+  process-wide. Chrome is the HTTP client here, so those settings belong to
+  Chrome's own network stack and cannot be injected from Rust; the values the
+  reference selects are exposed as data (`http2_settings`, the cipher order, and
+  `spoofed_network_parameters`) and the TLS suite order is what rustls would
+  present if the Rust client made the call.
+- **The residential heuristic keeps the reference's keyword list.** `AMAZON-02`
+  is therefore graded residential, because the reference only matches `AWS`,
+  `Google`, `Microsoft`, `DigitalOcean`, `Hetzner`, `OVH`, `Linode`, and
+  `Azure`; the `asn` argument is unused upstream and remains unused here.
 - **`uc browser purge` requires `--yes`.** The reference's `full_purge` deletes
   the personal Chrome `User Data` tree with no confirmation, which is one
   keystroke away from destroying a real profile. The Rust command prints the
