@@ -48,8 +48,21 @@ port. Release builds keep their defaults.
 
 Operational guides: [RUNBOOK.md](RUNBOOK.md) walks a first run through to
 diagnosis, [MIGRATION.md](MIGRATION.md) maps every dashboard control onto a
-command, [PARITY.md](PARITY.md) is the port ledger, and
-[PORT_PLAN.md](PORT_PLAN.md) the task hierarchy.
+command, [SECURITY.md](SECURITY.md) records the security pass,
+[PARITY.md](PARITY.md) is the port ledger, and [PORT_PLAN.md](PORT_PLAN.md) the
+task hierarchy.
+
+## Benchmarks
+
+Four examples measure the paths Phase 11 cares about; none of them pulls in a
+benchmark framework, and `cargo test` compiles all of them:
+
+| Example | Measures |
+|---|---|
+| `cargo run --release --example entropy_bench -p uc-math -- ../..` | structural scan over a Python tree (files, coupling scores, energies) |
+| `cargo run --release --example persistence_bench -p uc-math -- 200` | Vietoris–Rips persistence over a 200-point circle |
+| `cargo run --release --example csv_bench -p uc-reporting -- 10000` | CSV and JSON export of a 10 000-row accounts table |
+| `cargo run --release --example message_bench -p uc-reporting` | Telegram message composition over the reference's 1000-key map |
 
 ## Commands
 

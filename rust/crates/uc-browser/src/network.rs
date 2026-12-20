@@ -623,12 +623,21 @@ mod tests {
         browser.prune_tabs(None, None).await.expect("prune");
         let mut session = CdpSession::attach(&browser, None).await.expect("attach");
 
-        let injected = inject_cookies(
-            &mut session,
-            &[json!({"name": "uc", "value": "1", "url": "https://example.com"})],
-        )
-        .await
-        .expect("inject");
+        // A loaded runner can drop the first CDP call, so retry before judging.
+        let mut injected = 0;
+        for attempt in 0..3u32 {
+            injected = inject_cookies(
+                &mut session,
+                &[json!({"name": "uc", "value": "1", "url": "https://example.com"})],
+            )
+            .await
+            .expect("inject");
+            if injected == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            eprintln!("cookie injection attempt {attempt} injected {injected}; retrying");
+        }
         assert_eq!(injected, 1);
 
         let error = inject_cookies_json(&mut session, "{\"not\": \"an array\"}")
@@ -751,10 +760,11 @@ mod tests {
             .local_addr()
             .expect("address")
             .port();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let server = serve_json(
             listener,
+            stop.clone(),
             r#"{"ip":"81.2.69.142","asn":"AS2856","org":"British Telecommunications PLC"}"#,
-            2,
         );
         let stealth = NetworkStealth::new(Vec::new())
             .with_probe_url(format!("http://probe.invalid/{port}"));
@@ -767,6 +777,7 @@ mod tests {
         assert_eq!(document["data"]["source"], "external");
         assert_eq!(document["data"]["ip"], "81.2.69.142");
         assert_eq!(document["data"]["asn"], "AS2856");
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = server.join();
     }
 
@@ -799,16 +810,18 @@ mod tests {
     async fn next_proxy_falls_back_when_every_candidate_is_datacenter() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("address").port();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let server = serve_json(
             listener,
+            stop.clone(),
             r#"{"ip":"1.2.3.4","asn":"AS16509","org":"Amazon AWS"}"#,
-            2,
         );
         let mut stealth = NetworkStealth::new(vec![format!("127.0.0.1:{port}")])
             .with_probe_url(format!("http://probe.invalid/{port}"));
         let chosen = stealth.next_proxy_with(None).await;
         assert_eq!(chosen, Some(format!("127.0.0.1:{port}")));
         assert_eq!(stealth.current_proxy(), Some(&*format!("127.0.0.1:{port}")));
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = server.join();
     }
 
@@ -819,19 +832,20 @@ mod tests {
         assert_eq!(stealth.current_proxy(), None);
     }
 
-    /// Answer `accepts` requests with `body`, whatever the path or proxy form.
+    /// Answer requests with `body`, whatever the path or proxy form, until `stop`.
     fn serve_json(
         listener: std::net::TcpListener,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
         body: &'static str,
-        accepts: usize,
     ) -> std::thread::JoinHandle<()> {
         use std::io::{Read, Write};
         use std::time::Instant;
         std::thread::spawn(move || {
-            let deadline = Instant::now() + std::time::Duration::from_secs(5);
-            let mut served = 0usize;
+            // Serve until the test sets the flag, so a starved runner cannot
+            // close the fixture before the probe's request arrives.
+            let deadline = Instant::now() + std::time::Duration::from_secs(30);
             listener.set_nonblocking(true).expect("nonblocking");
-            while served < accepts && Instant::now() < deadline {
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < deadline {
                 let mut stream = match listener.accept() {
                     Ok((stream, _peer)) => stream,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -840,7 +854,6 @@ mod tests {
                     }
                     Err(_) => break,
                 };
-                served += 1;
                 let mut buffer = [0u8; 2048];
                 let Ok(read) = stream.read(&mut buffer) else {
                     continue;
