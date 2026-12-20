@@ -4,7 +4,7 @@ Status of the Python → Rust port, measured file by file against the repository
 at `d94efa4`. “Parity” means the Rust module implements the same inputs,
 outputs, defaults, limits, and error strings, with tests asserting the contract.
 
-Ported surface: **16,778 of 35,455 Python lines (47.3%)**, or **80.4%** of the
+Ported surface: **17,088 of 35,455 Python lines (48.2%)**, or **81.9%** of the
 20,875 lines outside the 14,580-line Tkinter monolith, which is out of scope per
 the no-dashboard directive.
 
@@ -71,8 +71,9 @@ the no-dashboard directive.
 | `engine/kernel/cloudflare_solver.py` | `uc-browser::cloudflare` | Detection order preserved (title, source, shadow-DOM-piercing iframe search, source markers), `Page.getFrameTree` walk for the challenge frame, `Page.createIsolatedWorld` plus `Runtime.evaluate` with the frame's context id for the pointer/mouse click sequence, the `x + 35` coordinate fallback through `Input.dispatchMouseEvent`, interstitials that click the embedded widget first, and the 5-attempt/4-second loop with the 5-second settle. The Playwright and Selenium branches are the same three actions against a different driver, so they collapse into the CDP path the reference calls "most reliable"; `check_account` runs the solver after navigation and treats failure as non-fatal |
 | `engine/kernel/hid_spoof.py` | `uc-browser::hid` | `SendInput` mouse move/click and Unicode key events over raw `MOUSEINPUT`/`KEYBDINPUT` structs with the pixel→65535 conversion and virtual-screen `GetSystemMetrics(78/79)` fallback, the `USE_HID_SPOOF=1` opt-in, and the idempotent `isTrusted` payload applied through `Runtime.evaluate` with the reference's flags plus its verification probe. The Cloudflare solver patches `isTrusted` before clicking, as the reference does; `uc browser hid` drives the injector |
 | `stealth_adapter.py` (selenium-stealth layer) | `uc-browser::stealth` | The patch set the third-party helper applied, written natively: `navigator.webdriver`, `languages`/`language`, `plugins`, `vendor`, `platform`, WebGL vendor/renderer on both the masked and unmasked parameter names, per-session deterministic canvas and audio noise, and the hairline rect fix, all with the reference's values (`Google Inc.`, `Win32`, `Intel Inc.`, `Intel Iris OpenGL Engine`, `en-US,en`). Applied to the open document like the reference, or registered with `Page.addScriptToEvaluateOnNewDocument` so it survives navigation; `uc browser stealth` reports what the page then sees |
+| `engine/kernel/selector_discoverer.py` | `uc-browser::discoverer` | Live-DOM extraction of `input`, `button`, `[role=button]` and `a[class*=btn]` controls with the reference field set, the stability table (id > name > data-testid > data-cy > data-qa > aria-label > class), generated-name rejection for hash runs and letter/digit suffixes (see the deviation note), per-field candidate scoring with the typeless-input keyword rule and the submit-label list, the confidence test (username + password), a 60-element AI prompt, and the heuristic, AI, best-guess fallback chain. `uc browser discover` runs it against a live page |
 
-Tests: 376 total (121 browser, 53 core, 8 kernel, 24 math, 13 converters,
+Tests: 390 total (135 browser, 53 core, 8 kernel, 24 math, 13 converters,
 21 reporting, 7 personas, 56 env, 18 captcha, 3 CLI, 52 integrations).
 `cargo test` is green.
 
@@ -94,8 +95,6 @@ the remaining work is explicit.
 | `engine/kernel/selection` hooks (rule wiring) | `uc-browser::page` | Selenium `execute_script` calling convention, element/value/key helpers, DevTools key dispatch with modifier masks, and base64 screenshot decoding |
 | `engine/kernel/human_jitter.py` | Bézier cursor drift and Gaussian typing driven by the ported Langevin engine |
 | `engine/kernel/network_stealth.py` | Header ordering, TLS/HTTP2 fingerprint shaping |
-| `engine/kernel/selector_discoverer.py`, `keyboard_navigator.py` | CDP selector discovery; tab/arrow-key navigation |
-| `engine/kernel/selector_discoverer.py` | AI-driven selector discovery loop beyond the ported corpus + discovery pipeline |
 | Tkinter dashboard (`validator_pro_v2.py` widgets) | Out of scope per the “no dashboard/UI” directive |
 
 ## Deliberate deviations
@@ -135,6 +134,14 @@ the remaining work is explicit.
   cookie_path}`, dropping the flag so archive passwords reach SQLite in
   cleartext. The Rust scanner keeps the flag through the merge, so archive
   records are encrypted as the zero-trust mandate intends.
+- **Generated CSS names are detected structurally, not by the reference regex.**
+  The reference rejects any `-[a-z0-9]{5,}` or `_[a-z0-9]{4,}` fragment, which
+  discards ordinary hyphenated and BEM classes (`form-input`, `btn-primary`,
+  `form__field`) and leaves the discoverer with no selector for a form built that
+  way. `uc-browser::discoverer` rejects a whole-token hex run of 6+ characters and
+  a letter/digit-mixed segment of 5+ characters after a separator, so genuine
+  hashes (`a3f9c1d2e4`, `css-1a2b3c`, `field_abc12`) are still dropped while
+  readable names are kept. The original regex is retained as `DYNAMIC_PATTERN`.
 - **`uc ingest import` bootstraps the schema.** The reference expects the GUI
   to have called `setup_database` during startup; the CLI calls it before the
   first batch so a fresh database path works standalone.

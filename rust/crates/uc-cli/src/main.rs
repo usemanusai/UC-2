@@ -730,6 +730,27 @@ enum BrowserAction {
         #[arg(long)]
         json: bool,
     },
+    /// Discover login selectors from the live DOM (heuristics, then AI).
+    Discover {
+        /// Page to inspect.
+        #[arg(long)]
+        url: String,
+        /// Model for the AI tier; enables escalation when set.
+        #[arg(long)]
+        model: Option<String>,
+        /// OpenRouter keys for the AI tier.
+        #[arg(long)]
+        keys: Option<String>,
+        /// Settings file with keys and model.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Keep the browser window visible.
+        #[arg(long)]
+        headed: bool,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Apply the fingerprint-hardening patches and report what the page sees.
     Stealth {
         /// Page to open; defaults to about:blank.
@@ -2060,6 +2081,73 @@ fn browser(action: BrowserAction) -> Result<()> {
             browser.kill();
             Ok(())
         }
+        BrowserAction::Discover {
+            url,
+            model,
+            keys,
+            config,
+            headed,
+            json,
+        } => {
+            let binary = uc_env::find_chrome_binary()
+                .context("Chrome is not installed; install Chrome or set UC_CHROME_BINARY")?;
+            let profile_dir = uc_env::install_root()
+                .join("temp_sessions")
+                .join(format!("_uc_selectors_{}", std::process::id()));
+            let options = LaunchOptions::new(binary, profile_dir)
+                .with_headless(!headed)
+                .with_start_url(url.clone());
+            let runtime = runtime()?;
+            let mut browser = runtime.block_on(launch(&options))?;
+            runtime.block_on(browser.prune_tabs(None, Some(&url)))?;
+            let mut session = runtime.block_on(CdpSession::attach(&browser, Some(&url)))?;
+            runtime.block_on(session.navigate(&url))?;
+
+            let (resolved_keys, preferred_model) =
+                resolve_ai_settings(keys, config.clone())?;
+            let model = model.unwrap_or(preferred_model);
+            let client = uc_integrations::openrouter::OpenRouterClient::new(resolved_keys);
+            let enabled = config.is_some() || !model.is_empty();
+            let ai = SelectorDiscoveryAi {
+                client,
+                model,
+                enabled,
+            };
+            let result = if ai.enabled {
+                runtime.block_on(uc_browser::discover_selectors(
+                    &mut session,
+                    &url,
+                    Some(&ai),
+                ))
+            } else {
+                runtime.block_on(uc_browser::discover_without_ai(&mut session))
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "url": url,
+                        "username": result.as_ref().map(|s| s.username.clone()),
+                        "password": result.as_ref().map(|s| s.password.clone()),
+                        "submit": result.as_ref().map(|s| s.submit.clone()),
+                        "confident": result.as_ref().map(|s| s.is_confident()).unwrap_or(false),
+                    }))?
+                );
+            } else {
+                println!("url      : {url}");
+                match &result {
+                    Some(selectors) => {
+                        println!("username : {}", selectors.username);
+                        println!("password : {}", selectors.password);
+                        println!("submit   : {}", selectors.submit);
+                        println!("confident: {}", selectors.is_confident());
+                    }
+                    None => println!("result   : no selectors discovered"),
+                }
+            }
+            browser.kill();
+            Ok(())
+        }
         BrowserAction::Stealth {
             url,
             languages,
@@ -2679,6 +2767,25 @@ struct CheckArgs {
     limit: Option<usize>,
     headed: bool,
     json: bool,
+}
+
+/// AI tier for `uc browser discover`, backed by the OpenRouter client.
+struct SelectorDiscoveryAi {
+    client: uc_integrations::openrouter::OpenRouterClient,
+    model: String,
+    enabled: bool,
+}
+
+impl uc_browser::SelectorAi for SelectorDiscoveryAi {
+    async fn chat_json(&self, prompt: &str) -> Result<serde_json::Value, String> {
+        if !self.enabled || self.client.keys().is_empty() {
+            return Err("no AI client configured".to_string());
+        }
+        self.client
+            .chat_json(prompt, Some(self.model.as_str()), 0.05, None)
+            .await
+            .map_err(|error| error.to_string())
+    }
 }
 
 struct VisionCaptchaSolver {

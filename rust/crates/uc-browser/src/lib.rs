@@ -18,6 +18,7 @@
 pub mod account;
 pub mod cdp;
 pub mod cloudflare;
+pub mod discoverer;
 pub mod error;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -48,6 +49,12 @@ pub use cloudflare::{
     challenge_from_signals, detect_challenge, find_challenge_frame, solve_cloudflare_challenge,
     solve_interstitial, solve_turnstile, ChallengeType, SolveOutcome, SolverOptions,
     CHALLENGE_HOST, CHALLENGE_PATH, CLICK_X_OFFSET, SOLVER_WORLD,
+};
+pub use discoverer::{
+    ai_prompt, best_selector, discover as discover_selectors, discover_without_ai, extract_dom,
+    heuristic_score,
+    is_dynamic_value, stability_rank, DiscoveredSelectors, DomElement, SelectorAi,
+    DOM_EXTRACTION_SCRIPT, DYNAMIC_PATTERN, MIN_CONFIDENCE,
 };
 pub use finder::{detect_error, find_field, page_text, snapshot, BrowserProbe, DetectedError};
 pub use hid::{
