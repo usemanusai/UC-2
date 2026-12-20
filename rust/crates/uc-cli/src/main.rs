@@ -826,6 +826,9 @@ enum BrowserAction {
         /// Chrome user-data tree; defaults to the detected system profile.
         #[arg(long)]
         user_data: Option<PathBuf>,
+        /// Confirm the deletion; without it the command only reports its plan.
+        #[arg(long)]
+        yes: bool,
         /// Emit JSON.
         #[arg(long)]
         json: bool,
@@ -2338,47 +2341,11 @@ fn browser(action: BrowserAction) -> Result<()> {
             browser.kill();
             Ok(())
         }
-        BrowserAction::Purge { user_data, json } => {
-            let options = uc_browser::PurgeOptions {
-                user_data: Some(user_data.unwrap_or_else(uc_env::paths::chrome_user_data_dir)),
-                driver_caches: None,
-                kill_processes: true,
-            };
-            let report = uc_browser::purge(&options);
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "chrome_processes_killed": report.chrome_processes,
-                        "driver_caches": report
-                            .driver_caches
-                            .iter()
-                            .map(|path| path.display().to_string())
-                            .collect::<Vec<_>>(),
-                        "user_data": report
-                            .user_data
-                            .as_ref()
-                            .map(|path| path.display().to_string()),
-                        "user_data_removed": report.user_data_removed,
-                    }))?
-                );
-                return Ok(());
-            }
-            println!("chrome procs: {}", report.chrome_processes);
-            println!("driver cache: {}", report.driver_caches.len());
-            for cache in &report.driver_caches {
-                println!("  {}", cache.display());
-            }
-            match &report.user_data {
-                Some(path) => println!(
-                    "user data   : {} (removed={})",
-                    path.display(),
-                    report.user_data_removed
-                ),
-                None => println!("user data   : <none present>"),
-            }
-            Ok(())
-        }
+        BrowserAction::Purge {
+            user_data,
+            yes,
+            json,
+        } => browser_purge(user_data, yes, json),
         BrowserAction::RotateHwid {
             node_id,
             eco,
@@ -2707,6 +2674,69 @@ fn tab_monitor(
     }
     if polls.is_some() {
         println!("{with_tabs} poll(s) reported tabs; log written to {}", log_path.display());
+    }
+    Ok(())
+}
+
+fn browser_purge(user_data: Option<PathBuf>, yes: bool, json: bool) -> Result<()> {
+    let target = user_data.unwrap_or_else(uc_env::paths::chrome_user_data_dir);
+    if !yes {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "purged": false,
+                    "requires_confirmation": "--yes",
+                    "would_kill_automation_chrome": true,
+                    "would_purge_driver_caches": true,
+                    "would_remove_user_data": target.display().to_string(),
+                }))?
+            );
+        } else {
+            println!("purge would terminate automation Chrome, delete the ChromeDriver caches and remove:");
+            println!("  {}", target.display());
+            println!("re-run with --yes to perform it; nothing has been changed");
+        }
+        bail!("refusing to purge without --yes");
+    }
+    let options = uc_browser::PurgeOptions {
+        user_data: Some(target),
+        driver_caches: None,
+        kill_processes: true,
+    };
+    let report = uc_browser::purge(&options);
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "purged": true,
+                "chrome_processes_killed": report.chrome_processes,
+                "driver_caches": report
+                    .driver_caches
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>(),
+                "user_data": report
+                    .user_data
+                    .as_ref()
+                    .map(|path| path.display().to_string()),
+                "user_data_removed": report.user_data_removed,
+            }))?
+        );
+        return Ok(());
+    }
+    println!("chrome procs: {}", report.chrome_processes);
+    println!("driver cache: {}", report.driver_caches.len());
+    for cache in &report.driver_caches {
+        println!("  {}", cache.display());
+    }
+    match &report.user_data {
+        Some(path) => println!(
+            "user data   : {} (removed={})",
+            path.display(),
+            report.user_data_removed
+        ),
+        None => println!("user data   : <none present>"),
     }
     Ok(())
 }
@@ -3788,6 +3818,14 @@ pub fn snapshot_text_probe(text: &str, kind: ErrorKind) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn purge_refuses_without_confirmation() {
+        let error = browser_purge(Some(PathBuf::from("C:/uc-purge-guard-test")), false, true)
+            .expect_err("purge must refuse without --yes");
+        assert!(error.to_string().contains("--yes"));
+        assert!(!Path::new("C:/uc-purge-guard-test").exists());
+    }
+
     #[test]
     fn cli_parses_a_simple_subcommand() {
         use super::{Cli, Command};

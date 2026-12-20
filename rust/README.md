@@ -88,7 +88,7 @@ port. Release builds keep their defaults.
 | `uc browser stealth [--url …] [--languages en-US,en] [--json]` | Apply the fingerprint-hardening patches and report what the page sees |
 | `uc browser discover --url … [--model …] [--json]` | Discover login selectors from the live DOM: heuristics, then the AI tier when it is configured |
 | `uc tab-monitor [--path FILE] [--port N] [--polls N] [--interval-ms N] [--json]` | Find Chrome's DevTools port and log its open tabs every half second |
-| `uc browser purge [--user-data PATH] [--json]` | Kill automation Chrome and ChromeDriver, drop driver caches, delete Chrome user data |
+| `uc browser purge --yes [--user-data PATH] [--json]` | Kill automation Chrome and ChromeDriver, drop driver caches, delete Chrome user data (refuses without `--yes`) |
 | `uc browser rotate-hwid [--node-id N] [--eco] [--json]` | Rotate Windows `MachineGuid`/`DigitalProductId` behind the vector-clock guard (needs admin) |
 | `uc browser reinstall-portable --dir PATH [--json]` | Wipe fingerprint state directories and files from a profile tree, keeping configuration |
 | `uc sessions create <id>` / `list` / `cleanup <id>` / `purge [--stale N]` | Isolated session registry: ports, profile directories, and stale cleanup |

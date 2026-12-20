@@ -74,8 +74,8 @@ the no-dashboard directive.
 | `engine/kernel/selector_discoverer.py` | `uc-browser::discoverer` | Live-DOM extraction of `input`, `button`, `[role=button]` and `a[class*=btn]` controls with the reference field set, the stability table (id > name > data-testid > data-cy > data-qa > aria-label > class), generated-name rejection for hash runs and letter/digit suffixes (see the deviation note), per-field candidate scoring with the typeless-input keyword rule and the submit-label list, the confidence test (username + password), a 60-element AI prompt, and the heuristic, AI, best-guess fallback chain. `uc browser discover` runs it against a live page |
 | `tab_monitor.py` | `uc-browser::tab_monitor` | The reference's candidate list (`15117`, then `9222`–`9230`) probed with a 100 ms connect timeout and confirmed through `/json/version` reporting a `Chrom*` browser string, then the chunked brute-force scan of 10 000–20 000 in blocks of 500 with a 20 ms probe timeout and a discovered port cached at the front of the candidate list; `/json` page targets filtered by `type == "page"`; the 0.5 s loop that rediscovers every 20 iterations or after a lost port, logs `[HH:MM:SS.mmm] PORT=n TABS=n` with each tab as an 8-character id and 120-character URL, and drops the port when `/json` fails so the next iteration rescans. `uc tab-monitor` runs it, with `--polls` for a bounded run and `--port` to pin a port |
 
-Tests: 396 total (141 browser, 53 core, 8 kernel, 24 math, 13 converters,
-21 reporting, 7 personas, 56 env, 18 captcha, 3 CLI, 52 integrations).
+Tests: 397 total (141 browser, 53 core, 8 kernel, 24 math, 13 converters,
+21 reporting, 7 personas, 56 env, 18 captcha, 4 CLI, 52 integrations).
 `cargo test` is green.
 
 ## Not yet ported
@@ -135,6 +135,12 @@ the remaining work is explicit.
   cookie_path}`, dropping the flag so archive passwords reach SQLite in
   cleartext. The Rust scanner keeps the flag through the merge, so archive
   records are encrypted as the zero-trust mandate intends.
+- **`uc browser purge` requires `--yes`.** The reference's `full_purge` deletes
+  the personal Chrome `User Data` tree with no confirmation, which is one
+  keystroke away from destroying a real profile. The Rust command prints the
+  tree it would delete and exits non-zero unless `--yes` is passed; the library
+  `purge` function is unchanged, so callers that mean it still get the full
+  behaviour.
 - **Generated CSS names are detected structurally, not by the reference regex.**
   The reference rejects any `-[a-z0-9]{5,}` or `_[a-z0-9]{4,}` fragment, which
   discards ordinary hyphenated and BEM classes (`form-input`, `btn-primary`,
