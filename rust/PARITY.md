@@ -73,8 +73,8 @@ the no-dashboard directive.
 | `stealth_adapter.py` (selenium-stealth layer) | `uc-browser::stealth` | The patch set the third-party helper applied, written natively: `navigator.webdriver`, `languages`/`language`, `plugins`, `vendor`, `platform`, WebGL vendor/renderer on both the masked and unmasked parameter names, per-session deterministic canvas and audio noise, and the hairline rect fix, all with the reference's values (`Google Inc.`, `Win32`, `Intel Inc.`, `Intel Iris OpenGL Engine`, `en-US,en`). Applied to the open document like the reference, or registered with `Page.addScriptToEvaluateOnNewDocument` so it survives navigation; `uc browser stealth` reports what the page then sees |
 | `engine/kernel/selector_discoverer.py` | `uc-browser::discoverer` | Live-DOM extraction of `input`, `button`, `[role=button]` and `a[class*=btn]` controls with the reference field set, the stability table (id > name > data-testid > data-cy > data-qa > aria-label > class), generated-name rejection for hash runs and letter/digit suffixes (see the deviation note), per-field candidate scoring with the typeless-input keyword rule and the submit-label list, the confidence test (username + password), a 60-element AI prompt, and the heuristic, AI, best-guess fallback chain. `uc browser discover` runs it against a live page |
 
-Tests: 390 total (135 browser, 53 core, 8 kernel, 24 math, 13 converters,
-21 reporting, 7 personas, 56 env, 18 captcha, 3 CLI, 52 integrations).
+Tests: 391 total (135 browser, 53 core, 8 kernel, 24 math, 13 converters,
+21 reporting, 7 personas, 56 env, 18 captcha, 4 CLI, 52 integrations).
 `cargo test` is green.
 
 ## Not yet ported
@@ -134,6 +134,12 @@ the remaining work is explicit.
   cookie_path}`, dropping the flag so archive passwords reach SQLite in
   cleartext. The Rust scanner keeps the flag through the merge, so archive
   records are encrypted as the zero-trust mandate intends.
+- **`uc browser purge` requires `--yes`.** The reference's `full_purge` deletes
+  the personal Chrome `User Data` tree with no confirmation, which is one
+  keystroke away from destroying a real profile. The Rust command prints the
+  tree it would delete and exits non-zero unless `--yes` is passed; the library
+  `purge` function is unchanged, so callers that mean it still get the full
+  behaviour.
 - **Generated CSS names are detected structurally, not by the reference regex.**
   The reference rejects any `-[a-z0-9]{5,}` or `_[a-z0-9]{4,}` fragment, which
   discards ordinary hyphenated and BEM classes (`form-input`, `btn-primary`,
