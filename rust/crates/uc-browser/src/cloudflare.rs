@@ -635,6 +635,12 @@ pub async fn solve_cloudflare_challenge<P: AutomationPage>(
         "[CloudflareSolver] [INFO] Detected active Cloudflare {} challenge.",
         challenge.label()
     );
+    // The reference patches `isTrusted` before clicking so the widget sees a
+    // user-gesture event trail; without it Cloudflare scores the click as
+    // synthetic. Failure is non-fatal.
+    if !crate::hid::IsTrustedPatcher::inject(page).await {
+        tracing::warn!("[CloudflareSolver] [WARNING] isTrusted patch not applied; clicking anyway.");
+    }
     match challenge {
         ChallengeType::Turnstile => solve_turnstile(page, options).await,
         ChallengeType::Interstitial => solve_interstitial(page, options).await,
@@ -719,8 +725,10 @@ mod tests {
         page.push(Value::String("Login".to_string()));
         page.push(Value::String("<div class=\"cf-turnstile\"></div>".to_string()));
         page.push_bool(true);
-        // solve loop: iframe present, then the frame tree and isolated world.
+        // solve loop: iframe present, the isTrusted patch, the frame tree, and
+        // the isolated world.
         page.push_bool(true);
+        page.push_cdp(json!({"result": {"type": "undefined"}}));
         page.push_cdp(json!({
             "frameTree": {
                 "frame": {"id": "MAIN", "url": "https://app.test/login"},
@@ -746,12 +754,18 @@ mod tests {
         assert_eq!(
             methods,
             vec![
+                "Runtime.evaluate",
                 "Page.getFrameTree",
                 "Page.createIsolatedWorld",
                 "Runtime.evaluate"
             ]
         );
-        let (_, world) = &page.cdp_calls()[1];
+        let (_, patch) = &page.cdp_calls()[0];
+        assert!(patch["expression"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("__ucIsTrustedPatched"));
+        let (_, world) = &page.cdp_calls()[2];
         assert_eq!(world["frameId"], json!("CF"));
         assert_eq!(world["worldName"], json!(SOLVER_WORLD));
     }

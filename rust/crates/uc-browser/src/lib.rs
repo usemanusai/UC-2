@@ -23,6 +23,7 @@ pub mod error;
 pub(crate) mod test_support;
 pub mod extension_config;
 pub mod finder;
+pub mod hid;
 pub mod interaction;
 pub mod keyboard_nav;
 pub mod locators;
@@ -48,6 +49,10 @@ pub use cloudflare::{
     CHALLENGE_HOST, CHALLENGE_PATH, CLICK_X_OFFSET, SOLVER_WORLD,
 };
 pub use finder::{detect_error, find_field, page_text, snapshot, BrowserProbe, DetectedError};
+pub use hid::{
+    hid_spoof_enabled, screen_to_absolute, HidEventSpoofer, IsTrustedPatcher, HID_SPOOF_ENV,
+    IS_TRUSTED_PAYLOAD, IS_TRUSTED_PROBE,
+};
 pub use session::{
     find_free_port, session_key, IsolatedSession, SessionAllocation, SessionIsolationManager,
 };
