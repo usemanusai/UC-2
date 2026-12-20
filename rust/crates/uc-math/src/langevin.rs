@@ -61,7 +61,10 @@ pub fn generate_fbm(
     };
 
     let normal = Normal::new(0.0, 1.0).map_err(|e| MathError::Numerical(e.to_string()))?;
-    let noise = DVector::from_iterator(steps, (0..steps).map(|_| normal.inverse_cdf(rng.random::<f64>())));
+    let noise = DVector::from_iterator(
+        steps,
+        (0..steps).map(|_| normal.inverse_cdf(rng.random::<f64>())),
+    );
     let path = factor * noise;
     let origin = path[0];
     Ok(path.iter().map(|value| *value - origin).collect())
@@ -86,7 +89,7 @@ pub fn bubble_sort_swaps(values: &[f64]) -> usize {
 /// Rényi entropy of order two over the swap-count distribution.
 fn collision_entropy(series: &[f64], dimension: usize) -> f64 {
     let vectors = series.len().saturating_sub(dimension.saturating_sub(1));
-    if vectors <= 0 {
+    if vectors == 0 {
         return 0.0;
     }
     let max_swaps = dimension.saturating_sub(1) * dimension / 2;
@@ -125,6 +128,42 @@ pub fn compute_bubble_entropy(series: &[f64], m: usize) -> f64 {
         return 0.0;
     }
     (h_m_plus_one - h_m) / denominator
+}
+
+/// Physical parameters of one trajectory.
+#[derive(Debug, Clone, Copy)]
+pub struct PathParams {
+    /// Start point in pixels.
+    pub start: (f64, f64),
+    /// Target point in pixels.
+    pub target: (f64, f64),
+    /// Integration steps.
+    pub steps: usize,
+    /// Time step in seconds.
+    pub dt: f64,
+    /// Mass.
+    pub mass: f64,
+    /// Viscosity.
+    pub eta: f64,
+    /// Proportional gain.
+    pub k_p: f64,
+    /// Derivative gain.
+    pub k_d: f64,
+}
+
+impl Default for PathParams {
+    fn default() -> Self {
+        Self {
+            start: (0.0, 0.0),
+            target: (0.0, 0.0),
+            steps: 60,
+            dt: 0.005,
+            mass: 1.2,
+            eta: 0.4,
+            k_p: 2.0,
+            k_d: 0.25,
+        }
+    }
 }
 
 /// Stochastic cursor trajectory generator.
@@ -166,17 +205,17 @@ impl FleMotorControl {
     /// viscoelastic kernel `γ_j = eta·(k−j+1)^(−α)`, `α = 2 − 2H`, and a
     /// proportional-derivative control force. The Bubble Entropy calibration
     /// loop re-scales the noise floor up to three times.
-    pub fn generate_path(
-        &self,
-        start: (f64, f64),
-        target: (f64, f64),
-        steps: usize,
-        dt: f64,
-        mass: f64,
-        eta: f64,
-        k_p: f64,
-        k_d: f64,
-    ) -> Result<Vec<(f64, f64)>, MathError> {
+    pub fn generate_path(&self, params: &PathParams) -> Result<Vec<(f64, f64)>, MathError> {
+        let PathParams {
+            start,
+            target,
+            steps,
+            dt,
+            mass,
+            eta,
+            k_p,
+            k_d,
+        } = *params;
         if steps == 0 {
             return Ok(Vec::new());
         }
@@ -201,12 +240,8 @@ impl FleMotorControl {
         for _ in 0..3 {
             let fbm_x = generate_fbm(steps, hurst, 1.0, &mut rng)?;
             let fbm_y = generate_fbm(steps, hurst, 1.0, &mut rng)?;
-            let mut fgn_x: Vec<f64> = (1..steps)
-                .map(|i| (fbm_x[i] - fbm_x[i - 1]) / dt)
-                .collect();
-            let mut fgn_y: Vec<f64> = (1..steps)
-                .map(|i| (fbm_y[i] - fbm_y[i - 1]) / dt)
-                .collect();
+            let mut fgn_x: Vec<f64> = (1..steps).map(|i| (fbm_x[i] - fbm_x[i - 1]) / dt).collect();
+            let mut fgn_y: Vec<f64> = (1..steps).map(|i| (fbm_y[i] - fbm_y[i - 1]) / dt).collect();
             if !fgn_x.is_empty() {
                 fgn_x.push(*fgn_x.last().unwrap());
                 fgn_y.push(*fgn_y.last().unwrap());
@@ -227,10 +262,8 @@ impl FleMotorControl {
                 }
                 let force_x = k_p * (target_x - x[k]) - k_d * v_x[k];
                 let force_y = k_p * (target_y - y[k]) - k_d * v_y[k];
-                v_x[k + 1] =
-                    v_x[k] + (dt / mass) * (-damping_x + force_x + noise_scale * fgn_x[k]);
-                v_y[k + 1] =
-                    v_y[k] + (dt / mass) * (-damping_y + force_y + noise_scale * fgn_y[k]);
+                v_x[k + 1] = v_x[k] + (dt / mass) * (-damping_x + force_x + noise_scale * fgn_x[k]);
+                v_y[k + 1] = v_y[k] + (dt / mass) * (-damping_y + force_y + noise_scale * fgn_y[k]);
                 x[k + 1] = x[k] + dt * v_x[k];
                 y[k + 1] = y[k] + dt * v_y[k];
             }
@@ -248,6 +281,6 @@ impl FleMotorControl {
             noise_scale *= ratio;
         }
 
-        Ok(x.into_iter().zip(y.into_iter()).collect())
+        Ok(x.into_iter().zip(y).collect())
     }
 }

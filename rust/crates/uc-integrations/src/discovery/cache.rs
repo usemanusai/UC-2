@@ -84,10 +84,7 @@ impl DiscoveryCache {
     }
 
     /// Store several results in one transaction.
-    pub fn save_many(
-        &self,
-        results: &[(String, DiscoveryResult)],
-    ) -> IntegrationResult<()> {
+    pub fn save_many(&self, results: &[(String, DiscoveryResult)]) -> IntegrationResult<()> {
         if results.is_empty() {
             return Ok(());
         }
@@ -223,13 +220,12 @@ mod tests {
     fn corrupt_documents_are_ignored() {
         let dir = tempfile::tempdir().expect("tempdir");
         let cache = DiscoveryCache::new(dir.path().join("cache.db"));
-        cache.save("https://example.test/", &sample()).expect("save");
+        cache
+            .save("https://example.test/", &sample())
+            .expect("save");
         let connection = Connection::open(cache.path()).expect("open");
         connection
-            .execute(
-                "UPDATE discovery_cache SET result_json = 'not json'",
-                [],
-            )
+            .execute("UPDATE discovery_cache SET result_json = 'not json'", [])
             .expect("corrupt");
         drop(connection);
         assert!(cache.load("https://example.test/").is_none());

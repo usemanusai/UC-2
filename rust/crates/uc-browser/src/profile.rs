@@ -63,15 +63,11 @@ pub fn prepare_profile(
                     lock_path.display()
                 );
             }
-            Err(error) => tracing::warn!(
-                "[BrowserFactory] Failed to remove lock {name}: {error}"
-            ),
+            Err(error) => tracing::warn!("[BrowserFactory] Failed to remove lock {name}: {error}"),
         }
     }
     if locks_removed > 0 {
-        tracing::info!(
-            "[BrowserFactory] Unlocked profile with {locks_removed} file(s) removed."
-        );
+        tracing::info!("[BrowserFactory] Unlocked profile with {locks_removed} file(s) removed.");
     }
 
     let preferences_standardized = standardize_exit_preferences(&profile_path);
@@ -90,9 +86,9 @@ pub fn prepare_profile(
                     session_path.display()
                 );
             }
-            Err(error) => tracing::warn!(
-                "[BrowserFactory] Failed to purge session directory {name}: {error}"
-            ),
+            Err(error) => {
+                tracing::warn!("[BrowserFactory] Failed to purge session directory {name}: {error}")
+            }
         }
     }
 
@@ -131,9 +127,7 @@ fn standardize_exit_preferences(profile_path: &Path) -> bool {
         );
         return false;
     };
-    let profile = object
-        .entry("profile")
-        .or_insert_with(|| json!({}));
+    let profile = object.entry("profile").or_insert_with(|| json!({}));
     if !profile.is_object() {
         *profile = json!({});
     }

@@ -29,7 +29,11 @@ pub trait AutomationPage {
     /// Evaluate `script` in the page, awaiting promises.
     fn js(&mut self, script: &str) -> impl Future<Output = Result<Value, String>> + Send;
     /// Send one raw DevTools command.
-    fn cdp(&mut self, method: &str, params: Value) -> impl Future<Output = Result<Value, String>> + Send;
+    fn cdp(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> impl Future<Output = Result<Value, String>> + Send;
     /// Navigate the current tab.
     fn go(&mut self, url: &str) -> impl Future<Output = Result<(), String>> + Send;
     /// Capture the viewport as PNG bytes.
@@ -51,9 +55,11 @@ impl AutomationPage for CdpSession {
         match self.evaluate(script, true).await {
             Ok(value) => Ok(value),
             Err(first) => {
-                let wrapped = format!("(function() {{
+                let wrapped = format!(
+                    "(function() {{
 {script}
-}})()");
+}})()"
+                );
                 match self.evaluate(&wrapped, true).await {
                     Ok(value) => Ok(value),
                     Err(_) => Err(first.to_string()),
@@ -206,7 +212,10 @@ pub async fn cookie_count(page: &mut impl AutomationPage) -> Result<usize, Strin
 }
 
 /// True when `selector` matches an element.
-pub async fn element_exists(page: &mut impl AutomationPage, selector: &str) -> Result<bool, String> {
+pub async fn element_exists(
+    page: &mut impl AutomationPage,
+    selector: &str,
+) -> Result<bool, String> {
     let value = page
         .js(&format!(
             "return document.querySelector({}) !== null;",
@@ -217,7 +226,10 @@ pub async fn element_exists(page: &mut impl AutomationPage, selector: &str) -> R
 }
 
 /// Text of the first match, preferring `innerText`.
-pub async fn element_text(page: &mut impl AutomationPage, selector: &str) -> Result<Option<String>, String> {
+pub async fn element_text(
+    page: &mut impl AutomationPage,
+    selector: &str,
+) -> Result<Option<String>, String> {
     let value = page
         .js(&format!(
             "(() => {{ const el = document.querySelector({}); if (!el) return null; return String(el.innerText || el.textContent || ''); }})()",

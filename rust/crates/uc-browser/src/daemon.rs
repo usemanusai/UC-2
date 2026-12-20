@@ -383,7 +383,10 @@ mod tests {
         let service = CleanupService::new("C:/sessions");
         assert_eq!(service.interval_secs, DEFAULT_CLEANUP_INTERVAL_SECS);
         assert_eq!(service.max_session_age_secs, DEFAULT_MAX_SESSION_AGE_SECS);
-        assert_eq!(service.config().temp_sessions_dir, PathBuf::from("C:/sessions"));
+        assert_eq!(
+            service.config().temp_sessions_dir,
+            PathBuf::from("C:/sessions")
+        );
 
         let proxy = ProxyService::new("https://example.test/proxies.txt");
         assert_eq!(proxy.interval_secs, DEFAULT_PROXY_INTERVAL_SECS);

@@ -45,6 +45,12 @@ pub struct UpdateSummary {
     pub entries: usize,
 }
 
+/// Called with the release that was found and applied.
+type UpdateCallback = Arc<dyn Fn(&UpdateInfo) + Send + Sync>;
+
+/// Called with the message of a check or download that failed.
+type ErrorCallback = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Background release checker with the Python thread's lifecycle.
 pub struct ApplicationUpdater {
     current_version: String,
@@ -54,8 +60,8 @@ pub struct ApplicationUpdater {
     api_url: String,
     client: reqwest::Client,
     stop: Arc<AtomicBool>,
-    on_update: Option<Arc<dyn Fn(&UpdateInfo) + Send + Sync>>,
-    on_error: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    on_update: Option<UpdateCallback>,
+    on_error: Option<ErrorCallback>,
 }
 
 impl ApplicationUpdater {
@@ -109,10 +115,7 @@ impl ApplicationUpdater {
     }
 
     /// Install a callback invoked when a check fails.
-    pub fn with_error_callback(
-        mut self,
-        callback: impl Fn(&str) + Send + Sync + 'static,
-    ) -> Self {
+    pub fn with_error_callback(mut self, callback: impl Fn(&str) + Send + Sync + 'static) -> Self {
         self.on_error = Some(Arc::new(callback));
         self
     }
@@ -420,8 +423,8 @@ pub fn copy_dir_all(source: &Path, destination: &Path) -> EnvResult<()> {
     let mut stack = vec![(source.to_path_buf(), destination.to_path_buf())];
     while let Some((from, to)) = stack.pop() {
         std::fs::create_dir_all(&to).map_err(|error| EnvError::io(to.display(), error))?;
-        for entry in std::fs::read_dir(&from)
-            .map_err(|error| EnvError::io(from.display(), error))?
+        for entry in
+            std::fs::read_dir(&from).map_err(|error| EnvError::io(from.display(), error))?
         {
             let entry = entry.map_err(|error| EnvError::io(from.display(), error))?;
             let source_path = entry.path();
@@ -561,14 +564,23 @@ mod tests {
         ]);
         let copied = apply_archive(&archive, &root).expect("apply");
         assert_eq!(copied, 2, "single top-level folder is stripped");
-        assert_eq!(std::fs::read(root.join("README.md")).expect("read"), b"# new");
+        assert_eq!(
+            std::fs::read(root.join("README.md")).expect("read"),
+            b"# new"
+        );
         assert_eq!(
             std::fs::read(root.join("src/main.py")).expect("read"),
             b"print('new')"
         );
         // Untouched sibling trees survive, exactly like the per-entry copy loop.
-        assert_eq!(std::fs::read(root.join("data/keep.txt")).expect("read"), b"old");
-        assert_eq!(std::fs::read(root.join("stale.txt")).expect("read"), b"stale");
+        assert_eq!(
+            std::fs::read(root.join("data/keep.txt")).expect("read"),
+            b"old"
+        );
+        assert_eq!(
+            std::fs::read(root.join("stale.txt")).expect("read"),
+            b"stale"
+        );
     }
 
     #[test]
@@ -578,7 +590,10 @@ mod tests {
         let archive = zip_with(&[("app.exe", b"binary"), ("config/defaults.json", b"{}")]);
         let copied = apply_archive(&archive, &root).expect("apply");
         assert_eq!(copied, 2);
-        assert_eq!(std::fs::read(root.join("app.exe")).expect("read"), b"binary");
+        assert_eq!(
+            std::fs::read(root.join("app.exe")).expect("read"),
+            b"binary"
+        );
         assert_eq!(
             std::fs::read(root.join("config/defaults.json")).expect("read"),
             b"{}"

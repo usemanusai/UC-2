@@ -2,12 +2,17 @@
 
 use std::collections::HashMap;
 
+use rand::rngs::StdRng;
+use rand::Rng;
+use rand::SeedableRng;
 use uc_math::entropy::{
     calculate_aicc, calculate_js_divergence, calculate_kl_divergence, calculate_renyi_entropy,
     calculate_tsallis_entropy, is_probability_distribution, vectorize_profile,
     verify_fingerprint_entropy,
 };
-use uc_math::langevin::{bubble_sort_swaps, compute_bubble_entropy, generate_fbm, FleMotorControl};
+use uc_math::langevin::{
+    bubble_sort_swaps, compute_bubble_entropy, generate_fbm, FleMotorControl, PathParams,
+};
 use uc_math::probability::{dirichlet_sample, js_divergence, kl_divergence, normalise};
 use uc_math::scheduler::DomainCircuitBreaker;
 use uc_math::state::{ClockOrder, LockFreeStateDb, Mg1QueueMonitor, VectorClock};
@@ -16,9 +21,6 @@ use uc_math::tda::{
     DomNode, ElementBox, TreeNode,
 };
 use uc_math::verification::{ActionVerifier, UiAction};
-use rand::rngs::StdRng;
-use rand::Rng;
-use rand::SeedableRng;
 
 #[test]
 fn aicc_matches_shannon_normalisation() {
@@ -126,7 +128,12 @@ fn fbm_starts_at_zero_and_has_requested_length() {
 fn motor_control_produces_trajectory_of_requested_length() {
     let controller = FleMotorControl::with_seed((0.35, 0.85), 5);
     let trajectory = controller
-        .generate_path((10.0, 10.0), (400.0, 300.0), 80, 0.005, 1.2, 0.4, 2.0, 0.25)
+        .generate_path(&PathParams {
+            start: (10.0, 10.0),
+            target: (400.0, 300.0),
+            steps: 80,
+            ..PathParams::default()
+        })
         .unwrap();
     assert_eq!(trajectory.len(), 80);
     assert_eq!(trajectory[0], (10.0, 10.0));
@@ -178,8 +185,10 @@ fn concurrent_state_db_commits_and_reports_errors() {
     let mut db = LockFreeStateDb::new(&path).unwrap();
     db.run_concurrent_write(
         |conn| {
-            conn.execute_batch("CREATE TABLE IF NOT EXISTS probe (id INTEGER PRIMARY KEY, value TEXT);")
-                .map_err(|e| uc_math::MathError::Database(e.to_string()))?;
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS probe (id INTEGER PRIMARY KEY, value TEXT);",
+            )
+            .map_err(|e| uc_math::MathError::Database(e.to_string()))?;
             conn.execute("INSERT INTO probe (value) VALUES ('ok')", [])
                 .map_err(|e| uc_math::MathError::Database(e.to_string()))?;
             Ok(7)
@@ -205,7 +214,11 @@ fn concurrent_state_db_commits_and_reports_errors() {
     assert_eq!(count, 1);
 
     let failure: Result<i64, uc_math::MathError> = db.run_concurrent_write(
-        |_| Err(uc_math::MathError::Database("permanent failure".to_string())),
+        |_| {
+            Err(uc_math::MathError::Database(
+                "permanent failure".to_string(),
+            ))
+        },
         2,
     );
     assert!(failure.is_err());
@@ -272,16 +285,8 @@ fn tmd_barcode_for_chain_tree() {
 
 #[test]
 fn zss_distance_matches_simple_edits() {
-    let left = DomNode::new(
-        "div",
-        "",
-        vec![DomNode::new("span", "hello", Vec::new())],
-    );
-    let right = DomNode::new(
-        "div",
-        "",
-        vec![DomNode::new("span", "world", Vec::new())],
-    );
+    let left = DomNode::new("div", "", vec![DomNode::new("span", "hello", Vec::new())]);
+    let right = DomNode::new("div", "", vec![DomNode::new("span", "world", Vec::new())]);
     let distance = zss_tree_edit_distance(&left, &right);
     assert!((distance - 0.5).abs() < 1e-9, "distance {distance}");
     assert_eq!(zss_tree_edit_distance(&left, &left), 0.0);
@@ -377,8 +382,14 @@ fn verification_rejects_bounds_and_order() {
     let report = verifier.verify_sequence(&actions);
     assert!(!report.is_valid);
     assert!(report.failed_steps.contains(&1));
-    assert!(report.unsat_core.iter().any(|entry| entry.contains("right_bound")));
-    assert!(report.unsat_core.iter().any(|entry| entry.contains("email_before_password")));
+    assert!(report
+        .unsat_core
+        .iter()
+        .any(|entry| entry.contains("right_bound")));
+    assert!(report
+        .unsat_core
+        .iter()
+        .any(|entry| entry.contains("email_before_password")));
 }
 
 #[test]
@@ -391,7 +402,10 @@ fn persistence_keeps_positive_dimensional_features() {
     ];
     let pairs = compute_persistence_homology(&points, 2.0).expect("homology");
 
-    let h1: Vec<_> = pairs.iter().filter(|(dimension, _)| *dimension == 1).collect();
+    let h1: Vec<_> = pairs
+        .iter()
+        .filter(|(dimension, _)| *dimension == 1)
+        .collect();
     assert_eq!(h1.len(), 1, "square should have one H1 class: {pairs:?}");
     let (birth, death) = h1[0].1;
     assert!((birth - 1.0).abs() < 1e-9, "birth {birth}");
@@ -433,10 +447,8 @@ fn tempfile_dir() -> std::path::PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let base = std::env::temp_dir().join(format!(
-        "uc-math-tests-{}-{sequence}",
-        std::process::id()
-    ));
+    let base =
+        std::env::temp_dir().join(format!("uc-math-tests-{}-{sequence}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     base

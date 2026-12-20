@@ -186,7 +186,8 @@ impl EventBus {
         let event = Event { topic, payload };
         let mut called = 0usize;
         for handler in handlers {
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler.handle(&event))) {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler.handle(&event)))
+            {
                 Ok(()) => called += 1,
                 Err(_) => error!("event handler panicked on topic {}", event.topic),
             }

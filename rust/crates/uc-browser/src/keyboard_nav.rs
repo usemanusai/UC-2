@@ -192,7 +192,11 @@ pub async fn tab_and_enter_dismiss(
     page: &mut impl AutomationPage,
     options: KeyboardNavOptions,
 ) -> bool {
-    let pause_ms = if options.pause_ms < 20 { 20 } else { options.pause_ms };
+    let pause_ms = if options.pause_ms < 20 {
+        20
+    } else {
+        options.pause_ms
+    };
     page.log(
         LogLevel::Info,
         &format!(
@@ -295,7 +299,10 @@ mod tests {
         page.push_bool(false);
         assert!(tab_and_enter_dismiss(&mut page, KeyboardNavOptions::default()).await);
         assert_eq!(page.keys(), vec!["Escape"]);
-        assert!(page.logs().iter().any(|line| line.contains("dismissed by ESC")));
+        assert!(page
+            .logs()
+            .iter()
+            .any(|line| line.contains("dismissed by ESC")));
     }
 
     #[tokio::test]
@@ -332,7 +339,10 @@ mod tests {
         assert!(!tab_and_enter_dismiss(&mut page, options).await);
         let keys = page.keys();
         assert_eq!(&keys[..3], &["Tab", "Tab", "Tab"]);
-        assert_eq!(&keys[3..], &["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
+        assert_eq!(
+            &keys[3..],
+            &["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]
+        );
         assert!(page
             .logs()
             .iter()

@@ -13,6 +13,23 @@ use clap::{Args, Parser, Subcommand};
 use rand::SeedableRng;
 use tracing::info;
 
+use uc_browser::account::{
+    record_verdict, run_account_check, Account, CheckReport, CheckSettings, NoDiscovery, NoHooks,
+    ResultSink, SelectorSet, Verdict,
+};
+use uc_browser::locators::{ensure_session, safe_find, text_in_all_frames};
+use uc_browser::orchestrator::{
+    run_account_checks, AccountRunner, OrchestrationSettings, ProgressReporter, RunControl,
+    ScheduledAccount,
+};
+use uc_browser::rules::{execute_rule_actions, trigger_lifecycle_hook, RuleAi, RuleContext};
+use uc_browser::{launch, launch_with_retries, CdpSession, LaunchOptions, RetryPolicy};
+use uc_captcha::dispatcher::CaptchaDispatcher;
+use uc_captcha::proxy_bridge::{build_proxy_config, is_proxy_healthy_at, proxy_defaults};
+use uc_converters::{
+    from_opk_bytes, parse_loli_or_svb, parse_native, serialize_loli, serialize_native,
+    serialize_opk, serialize_svb, ConfigFormat, ConversionPayload,
+};
 use uc_core::config::{get_config, AppConfig};
 use uc_core::ingestion::cookies::{Cookie, CookieFileDetector};
 use uc_core::ingestion::credentials::{mask_password, CredentialFileDetector, CredentialPair};
@@ -22,49 +39,32 @@ use uc_core::ingestion::pipeline::{
 use uc_core::ingestion::scanner::{
     scan_sources_parallel, ScanCallbacks, ScanDelta, ScanHit, ScanOptions,
 };
-use uc_core::proxy::{validate_proxy, RotationMode, ProxyRotator};
+use uc_core::proxy::{validate_proxy, ProxyRotator, RotationMode};
+use uc_env::driver_updater::ChromeDriverUpdater;
+use uc_env::{chrome_major_version, chrome_user_data_dir, prewarm_chromedriver, DriverConfig};
+use uc_integrations::discovery::agent_browser::{AgentBrowserRunner, CaptureOptions};
+use uc_integrations::discovery::ask::AiSettings;
+use uc_integrations::discovery::cache::{default_cache_path, DiscoveryCache};
+use uc_integrations::discovery::DiscoveryManager;
+use uc_integrations::openrouter::{mask_key, OpenRouterClient, OpenRouterIntegration};
 use uc_kernel::heuristics::{
     corpus_counts, error_patterns_for, selectors_for, ErrorKind, FieldKind, HeuristicDetector,
     HeuristicFinder, Probe, ProbedElement,
 };
 use uc_kernel::KernelError;
-use uc_converters::{
-    ConfigFormat, ConversionPayload, from_opk_bytes, parse_loli_or_svb, parse_native,
-    serialize_loli, serialize_native, serialize_opk, serialize_svb,
-};
 use uc_math::crypto::{decrypt_string, derive_key_argon2id, encrypt_string};
 use uc_math::entropy::{
     load_telemetry_distributions, synthesize_behavioral_fingerprint, CalibrationMode,
     StructuralEntropyMonitor,
 };
 use uc_math::tda::{compute_persistence_homology, diagram_summary};
-use uc_env::driver_updater::ChromeDriverUpdater;
-use uc_env::{chrome_major_version, chrome_user_data_dir, prewarm_chromedriver, DriverConfig};
+use uc_math::verification::{ActionVerifier, UiAction};
 use uc_personas::StealthPersonaGenerator;
 use uc_reporting::delivery::{truncate_message, TelegramClient, TelegramTransport};
 use uc_reporting::{
     export_table_to_csv, global_stats, read_table_rows, render_summary, rows_to_json,
     CaptchaStatsManager,
 };
-use uc_browser::account::{
-    record_verdict, run_account_check, Account, CheckReport, CheckSettings, NoDiscovery, NoHooks,
-    ResultSink, SelectorSet, Verdict,
-};
-use uc_browser::orchestrator::{
-    run_account_checks, AccountRunner, OrchestrationSettings, ProgressReporter, RunControl,
-    ScheduledAccount,
-};
-use uc_browser::locators::{ensure_session, safe_find, text_in_all_frames};
-use uc_browser::rules::{execute_rule_actions, trigger_lifecycle_hook, RuleAi, RuleContext};
-use uc_browser::{launch, launch_with_retries, CdpSession, LaunchOptions, RetryPolicy};
-use uc_integrations::discovery::agent_browser::{AgentBrowserRunner, CaptureOptions};
-use uc_integrations::discovery::ask::AiSettings;
-use uc_integrations::discovery::cache::{default_cache_path, DiscoveryCache};
-use uc_integrations::discovery::DiscoveryManager;
-use uc_integrations::openrouter::{mask_key, OpenRouterClient, OpenRouterIntegration};
-use uc_captcha::dispatcher::CaptchaDispatcher;
-use uc_captcha::proxy_bridge::{is_proxy_healthy_at, proxy_defaults, build_proxy_config};
-use uc_math::verification::{ActionVerifier, UiAction};
 
 /// UC validator command line.
 #[derive(Debug, Parser)]
@@ -78,6 +78,11 @@ struct Cli {
     command: Command,
 }
 
+// `Check` carries the whole login-form surface (selectors, links, pacing) and so
+// is much larger than the other variants. The enum is built by clap and matched
+// once at startup, never stored in a collection, so the size difference costs
+// nothing worth the indirection a box would add.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Print the effective configuration (defaults plus an optional settings file).
@@ -1053,8 +1058,15 @@ fn run() -> Result<()> {
         Command::Heuristics { field } => print_heuristics(field),
         Command::DetectError { kind, text } => detect_error(kind, text),
         Command::Entropy { path, json } => entropy_scan(path, json),
-        Command::Verify { actions, width, height } => verify(actions, width, height),
-        Command::Tda { points, max_edge_length } => tda(points, max_edge_length),
+        Command::Verify {
+            actions,
+            width,
+            height,
+        } => verify(actions, width, height),
+        Command::Tda {
+            points,
+            max_edge_length,
+        } => tda(points, max_edge_length),
         Command::Fingerprint { seed } => fingerprint(seed),
         Command::Crypto { action } => crypto(action),
         Command::Proxy { path, mode } => proxy(path, mode),
@@ -1090,19 +1102,17 @@ fn run() -> Result<()> {
             no_cache,
             root,
             json,
-        } => discover(
-            DiscoverOptions {
-                url,
-                config,
-                keys,
-                model,
-                html_only,
-                headed,
-                no_cache,
-                root,
-                json,
-            },
-        ),
+        } => discover(DiscoverOptions {
+            url,
+            config,
+            keys,
+            model,
+            html_only,
+            headed,
+            no_cache,
+            root,
+            json,
+        }),
         Command::ExtensionConfig {
             port,
             root,
@@ -1120,8 +1130,18 @@ fn run() -> Result<()> {
         Command::Update { action } => update(action),
         Command::Driver { action } => driver(action),
         Command::Captcha { action } => captcha(action),
-        Command::Chrome { headless, debug_port, json } => chrome(headless, debug_port, json),
-        Command::Convert { input, from, to, name, output } => convert(input, from, to, name, output),
+        Command::Chrome {
+            headless,
+            debug_port,
+            json,
+        } => chrome(headless, debug_port, json),
+        Command::Convert {
+            input,
+            from,
+            to,
+            name,
+            output,
+        } => convert(input, from, to, name, output),
         Command::Check {
             url,
             accounts,
@@ -1199,7 +1219,10 @@ fn print_config(path: Option<PathBuf>, json: bool) -> Result<()> {
         println!("proxy_list           : {} entries", config.proxy_list.len());
         println!("temp_sessions_dir    : {}", config.temp_sessions_dir);
         println!("session_max_age      : {}s", config.session_max_age);
-        println!("telegram_enabled     : {}", !config.telegram_bot_token.is_empty());
+        println!(
+            "telegram_enabled     : {}",
+            !config.telegram_bot_token.is_empty()
+        );
         println!("output_dir           : {}", config.output_dir);
     }
     Ok(())
@@ -1209,8 +1232,8 @@ fn print_heuristics(field: Option<String>) -> Result<()> {
     let counts = corpus_counts();
     println!("{}", serde_json::to_string_pretty(&counts)?);
     if let Some(field) = field {
-        let kind = FieldKind::parse(&field)
-            .with_context(|| format!("unknown field role '{field}'"))?;
+        let kind =
+            FieldKind::parse(&field).with_context(|| format!("unknown field role '{field}'"))?;
         let selectors = selectors_for(kind);
         println!(
             "\ncandidate order for '{}' ({} selectors):",
@@ -1225,17 +1248,14 @@ fn print_heuristics(field: Option<String>) -> Result<()> {
 }
 
 fn detect_error(kind: String, text: String) -> Result<()> {
-    let category = ErrorKind::parse(&kind)
-        .with_context(|| format!("unknown error category '{kind}'"))?;
+    let category =
+        ErrorKind::parse(&kind).with_context(|| format!("unknown error category '{kind}'"))?;
     let mut detector = HeuristicDetector::new();
     match detector.match_text(category, &text) {
         Some(pattern) => {
             println!("detected: {}", pattern);
             let settings = detector.settings();
-            println!(
-                "{}",
-                serde_json::to_string_pretty(settings)?
-            );
+            println!("{}", serde_json::to_string_pretty(settings)?);
         }
         None => {
             println!("no '{}' pattern matched", category.key());
@@ -1286,8 +1306,14 @@ fn entropy_scan(path: PathBuf, json: bool) -> Result<()> {
         for alert in &scan.refactoring_alerts {
             println!();
             println!("[ALERT] File: {}", alert.file);
-            println!("  * Coupling Between Objects (CBO) : {:.2} (Threshold > 10.0)", alert.cbo);
-            println!("  * Response For Class (RFC)       : {} (Threshold > 20)", alert.rfc);
+            println!(
+                "  * Coupling Between Objects (CBO) : {:.2} (Threshold > 10.0)",
+                alert.cbo
+            );
+            println!(
+                "  * Response For Class (RFC)       : {} (Threshold > 20)",
+                alert.rfc
+            );
             println!("  * Action Recommendation          : {}", alert.reason);
         }
     }
@@ -1554,11 +1580,7 @@ fn settings_origin_name(origin: uc_core::SettingsOrigin) -> &'static str {
     }
 }
 
-fn apply_setting(
-    settings: &mut uc_core::GuiSettings,
-    key: &str,
-    value: &str,
-) -> Result<String> {
+fn apply_setting(settings: &mut uc_core::GuiSettings, key: &str, value: &str) -> Result<String> {
     let name = match key {
         k if k.starts_with("var_") || k.starts_with("entry_") || k.starts_with("capture_") => {
             k.to_string()
@@ -1576,7 +1598,12 @@ fn apply_setting(
         name
     };
 
-    let flag = || -> Result<bool> { Ok(matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on")) };
+    let flag = || -> Result<bool> {
+        Ok(matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "true" | "1" | "yes" | "on"
+        ))
+    };
     let number = || -> Result<i64> {
         value
             .trim()
@@ -1647,8 +1674,7 @@ fn export_table(
 ) -> Result<()> {
     match format.trim().to_ascii_lowercase().as_str() {
         "csv" => {
-            let destination =
-                output.unwrap_or_else(|| PathBuf::from(format!("{table}.csv")));
+            let destination = output.unwrap_or_else(|| PathBuf::from(format!("{table}.csv")));
             let written = export_table_to_csv(&db, &table, &destination)?;
             if json {
                 println!(
@@ -1732,11 +1758,20 @@ fn persona(seed: Option<u64>, hour: Option<u32>, json: bool) -> Result<()> {
     println!("wpm                      : {}", persona.wpm);
     println!("hesitation               : {}", persona.hesitation);
     println!("curve offset             : {} px", persona.curve_offset);
-    println!("scroll aggressiveness    : {}", persona.scroll_aggressiveness);
-    println!("overshoot probability    : {}", persona.overshoot_probability);
+    println!(
+        "scroll aggressiveness    : {}",
+        persona.scroll_aggressiveness
+    );
+    println!(
+        "overshoot probability    : {}",
+        persona.overshoot_probability
+    );
     println!("mistake rate             : {}", persona.mistake_rate);
     println!("focus slips              : {}", persona.focus_slips);
-    println!("reading delay multiplier : {}", persona.reading_delay_multiplier);
+    println!(
+        "reading delay multiplier : {}",
+        persona.reading_delay_multiplier
+    );
     println!("mouse style              : {}", persona.mouse_style);
     println!(
         "dwell time               : {}..{} ms",
@@ -2053,7 +2088,9 @@ fn sessions(action: SessionsAction) -> Result<()> {
         SessionsAction::Purge { stale, base } => {
             let manager = uc_browser::SessionIsolationManager::new(sessions_base(base))?;
             let removed = match stale {
-                Some(seconds) => manager.purge_stale_sessions(std::time::Duration::from_secs(seconds))?,
+                Some(seconds) => {
+                    manager.purge_stale_sessions(std::time::Duration::from_secs(seconds))?
+                }
                 None => manager.purge_all()?,
             };
             println!("removed {removed} session director(ies)");
@@ -2070,11 +2107,7 @@ fn extensions(
 ) -> Result<()> {
     let root = root.unwrap_or_else(uc_env::install_root);
     let prepared = prepare.then(|| {
-        uc_env::load_chrome_extensions(
-            &root,
-            uc_env::default_unpack_root(&root),
-            !no_rektcaptcha,
-        )
+        uc_env::load_chrome_extensions(&root, uc_env::default_unpack_root(&root), !no_rektcaptcha)
     });
     let dirs = match &prepared {
         Some(report) => report.unique_dirs(),
@@ -2161,12 +2194,10 @@ fn resolve_ai_keys(
     env_single: Option<&str>,
     config_keys: &[String],
 ) -> Vec<String> {
-    for candidate in [explicit, env_multi, env_single] {
-        if let Some(raw) = candidate {
-            let keys = split_keys(raw);
-            if !keys.is_empty() {
-                return keys;
-            }
+    for raw in [explicit, env_multi, env_single].into_iter().flatten() {
+        let keys = split_keys(raw);
+        if !keys.is_empty() {
+            return keys;
         }
     }
     config_keys.to_vec()
@@ -2202,7 +2233,7 @@ fn ai_client(
 ) -> Result<OpenRouterClient> {
     let (resolved_keys, preferred_model) = resolve_ai_settings(keys, config_path)?;
     let client = OpenRouterClient::new(resolved_keys);
-    let model = model.or_else(|| {
+    let model = model.or({
         if preferred_model.is_empty() {
             None
         } else {
@@ -2315,7 +2346,6 @@ fn extension_config(port: u16, root: Option<PathBuf>, timeout: u64, json: bool) 
     Ok(())
 }
 
-
 struct DiscoverOptions {
     url: String,
     config: Option<PathBuf>,
@@ -2337,7 +2367,8 @@ fn discover(options: DiscoverOptions) -> Result<()> {
             .with_context(|| format!("loading settings from {}", path.display()))?,
         None => get_config().as_ref().clone(),
     };
-    let (resolved_keys, preferred_model) = resolve_ai_settings(options.keys, options.config.clone())?;
+    let (resolved_keys, preferred_model) =
+        resolve_ai_settings(options.keys, options.config.clone())?;
 
     let ai = AiSettings {
         api_keys: resolved_keys,
@@ -2373,7 +2404,13 @@ fn discover(options: DiscoverOptions) -> Result<()> {
     } else {
         Some(DiscoveryCache::new(&database_path))
     };
-    let manager = DiscoveryManager::new(ai, capture, AgentBrowserRunner::native(), cache, &database_path);
+    let manager = DiscoveryManager::new(
+        ai,
+        capture,
+        AgentBrowserRunner::native(),
+        cache,
+        &database_path,
+    );
 
     let result = runtime.block_on(manager.run(&options.url, &|message: &str| info!("{message}")));
     let Some(result) = result else {
@@ -2399,8 +2436,8 @@ fn cdp_session<T>(
     headed: bool,
     action: impl FnOnce(&tokio::runtime::Runtime, &mut CdpSession) -> Result<T>,
 ) -> Result<T> {
-    let binary = uc_env::find_chrome_binary()
-        .context("Chrome is not installed; install Chrome first")?;
+    let binary =
+        uc_env::find_chrome_binary().context("Chrome is not installed; install Chrome first")?;
     let profile_dir = uc_env::install_root()
         .join("temp_sessions")
         .join(format!("_uc_session_{}", std::process::id()));
@@ -2440,10 +2477,22 @@ fn browser(action: BrowserAction) -> Result<()> {
                 if geometry.is_null() {
                     bail!("selector '{selector}' did not match an element");
                 }
-                let x = geometry.get("x").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
-                let y = geometry.get("y").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
-                let width = geometry.get("width").and_then(serde_json::Value::as_f64).unwrap_or(100.0);
-                let height = geometry.get("height").and_then(serde_json::Value::as_f64).unwrap_or(30.0);
+                let x = geometry
+                    .get("x")
+                    .and_then(serde_json::Value::as_f64)
+                    .unwrap_or(0.0);
+                let y = geometry
+                    .get("y")
+                    .and_then(serde_json::Value::as_f64)
+                    .unwrap_or(0.0);
+                let width = geometry
+                    .get("width")
+                    .and_then(serde_json::Value::as_f64)
+                    .unwrap_or(100.0);
+                let height = geometry
+                    .get("height")
+                    .and_then(serde_json::Value::as_f64)
+                    .unwrap_or(30.0);
                 let outcome = runtime.block_on(uc_browser::move_mouse_stealth(
                     session,
                     (0.0, 0.0),
@@ -2511,11 +2560,7 @@ fn browser(action: BrowserAction) -> Result<()> {
                 None => bail!("no '{}' field matched the heuristic corpus", kind.key()),
             }
         }
-        BrowserAction::DetectError {
-            kind,
-            url,
-            headed,
-        } => {
+        BrowserAction::DetectError { kind, url, headed } => {
             let category = uc_kernel::heuristics::ErrorKind::parse(&kind)
                 .with_context(|| format!("unknown error category '{kind}'"))?;
             let page = url.unwrap_or_else(|| "about:blank".to_string());
@@ -2563,14 +2608,11 @@ fn browser(action: BrowserAction) -> Result<()> {
                 .with_start_url(url.unwrap_or_else(|| "about:blank".to_string()));
             if extension_load.extensions {
                 let root = extension_load.root.unwrap_or_else(uc_env::install_root);
-                let report = uc_env::load_chrome_extensions(
-                    &root,
-                    uc_env::default_unpack_root(&root),
-                    true,
-                );
+                let report =
+                    uc_env::load_chrome_extensions(&root, uc_env::default_unpack_root(&root), true);
                 if let Some(argument) = report.load_extension_arg() {
-                    options = options
-                        .with_extra_arguments(vec![format!("--load-extension={argument}")]);
+                    options =
+                        options.with_extra_arguments(vec![format!("--load-extension={argument}")]);
                 }
             }
             let runtime = runtime()?;
@@ -2633,8 +2675,7 @@ fn browser(action: BrowserAction) -> Result<()> {
             let mut session = runtime.block_on(CdpSession::attach(&browser, Some(&url)))?;
             runtime.block_on(session.navigate(&url))?;
 
-            let (resolved_keys, preferred_model) =
-                resolve_ai_settings(keys, config.clone())?;
+            let (resolved_keys, preferred_model) = resolve_ai_settings(keys, config.clone())?;
             let model = model.unwrap_or(preferred_model);
             let client = uc_integrations::openrouter::OpenRouterClient::new(resolved_keys);
             let enabled = config.is_some() || !model.is_empty();
@@ -2702,8 +2743,7 @@ fn browser(action: BrowserAction) -> Result<()> {
                     config.languages = languages;
                 }
             }
-            let applied =
-                runtime.block_on(uc_browser::apply_stealth(&mut session, &config));
+            let applied = runtime.block_on(uc_browser::apply_stealth(&mut session, &config));
             let report = runtime.block_on(uc_browser::probe_stealth(&mut session));
             if json {
                 println!(
@@ -2724,7 +2764,10 @@ fn browser(action: BrowserAction) -> Result<()> {
                         println!("vendor    : {}", report["vendor"]);
                         println!("languages : {}", report["languages"]);
                         println!("plugins   : {}", report["plugins"]);
-                        println!("webgl     : {} / {}", report["webglVendor"], report["webglRenderer"]);
+                        println!(
+                            "webgl     : {} / {}",
+                            report["webglVendor"], report["webglRenderer"]
+                        );
                     }
                     None => println!("report    : <unavailable>"),
                 }
@@ -2811,8 +2854,10 @@ fn browser(action: BrowserAction) -> Result<()> {
                 attempt_delay: std::time::Duration::from_secs(delay),
                 settle_delay: std::time::Duration::from_secs(5),
             };
-            let outcome =
-                runtime.block_on(uc_browser::solve_cloudflare_challenge(&mut session, &solver_options));
+            let outcome = runtime.block_on(uc_browser::solve_cloudflare_challenge(
+                &mut session,
+                &solver_options,
+            ));
             let status = match outcome {
                 uc_browser::SolveOutcome::NotDetected => "not_detected",
                 uc_browser::SolveOutcome::Solved { .. } => "solved",
@@ -2847,11 +2892,7 @@ fn browser(action: BrowserAction) -> Result<()> {
             yes,
             json,
         } => browser_purge(user_data, yes, json),
-        BrowserAction::RotateHwid {
-            node_id,
-            eco,
-            json,
-        } => {
+        BrowserAction::RotateHwid { node_id, eco, json } => {
             let options = uc_browser::HwidOptions {
                 node_id: node_id.as_deref(),
                 disable_entropy: eco,
@@ -2996,7 +3037,11 @@ fn update(action: UpdateAction) -> Result<()> {
 
 fn driver(action: DriverAction) -> Result<()> {
     match action {
-        DriverAction::Update { chrome, force, json } => {
+        DriverAction::Update {
+            chrome,
+            force,
+            json,
+        } => {
             let updater = ChromeDriverUpdater::new(chrome)?;
             let installed = runtime()?.block_on(updater.ensure_driver(force))?;
             match installed {
@@ -3016,9 +3061,9 @@ fn driver(action: DriverAction) -> Result<()> {
                     }
                     Ok(())
                 }
-                None => bail!(
-                    "could not determine the installed Chrome version; driver left unchanged"
-                ),
+                None => {
+                    bail!("could not determine the installed Chrome version; driver left unchanged")
+                }
             }
         }
         DriverAction::Prewarm { json } => {
@@ -3109,8 +3154,7 @@ fn captcha(action: CaptchaAction) -> Result<()> {
                 std::time::Duration::from_secs(3),
             ));
             if json {
-                let config = healthy
-                    .then(|| build_proxy_config(None, Some(&base_url), None, None));
+                let config = healthy.then(|| build_proxy_config(None, Some(&base_url), None, None));
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
@@ -3147,8 +3191,8 @@ fn tab_monitor(
         .append(true)
         .open(&log_path)
         .with_context(|| format!("cannot write {}", log_path.display()))?;
-    let mut monitor =
-        uc_browser::TabMonitor::new(&log_path).with_interval(Duration::from_millis(interval_ms.max(1)));
+    let mut monitor = uc_browser::TabMonitor::new(&log_path)
+        .with_interval(Duration::from_millis(interval_ms.max(1)));
     if let Some(port) = port {
         monitor = monitor
             .with_candidates(vec![port])
@@ -3174,7 +3218,10 @@ fn tab_monitor(
         return Ok(());
     }
     if polls.is_some() {
-        println!("{with_tabs} poll(s) reported tabs; log written to {}", log_path.display());
+        println!(
+            "{with_tabs} poll(s) reported tabs; log written to {}",
+            log_path.display()
+        );
     }
     Ok(())
 }
@@ -3327,7 +3374,10 @@ fn chrome(headless: bool, debug_port: u16, json: bool) -> Result<()> {
     println!("chrome version       : {:?}", config.chrome_version);
     println!("chromedriver         : {:?}", config.driver());
     println!("chromedriver version : {driver_version:?}");
-    println!("user data dir        : {}", chrome_user_data_dir().display());
+    println!(
+        "user data dir        : {}",
+        chrome_user_data_dir().display()
+    );
     match (&config.chrome_binary, &config.chrome_version) {
         (Some(binary), Some(version)) => println!(
             "version probe        : {} -> {version}",
@@ -3464,11 +3514,7 @@ struct VisionCaptchaSolver {
 }
 
 impl uc_browser::account::CaptchaSolver for VisionCaptchaSolver {
-    async fn solve_image(
-        &mut self,
-        image_png: Vec<u8>,
-        previous: &[String],
-    ) -> Option<String> {
+    async fn solve_image(&mut self, image_png: Vec<u8>, previous: &[String]) -> Option<String> {
         if self.client.keys().is_empty() {
             return None;
         }
@@ -3613,12 +3659,7 @@ fn check_accounts(args: CheckArgs) -> Result<()> {
                 Verdict::Aborted(reason) => format!(" ({reason})"),
                 _ => String::new(),
             };
-            println!(
-                "{}\t{}{}",
-                account.email,
-                report.verdict.label(),
-                reason
-            );
+            println!("{}\t{}{}", account.email, report.verdict.label(), reason);
         }
     }
     let valid = outcomes
@@ -3630,7 +3671,11 @@ fn check_accounts(args: CheckArgs) -> Result<()> {
             "{valid} valid of {} checked, {} skipped{}",
             outcomes.len(),
             summary.skipped,
-            if summary.stopped { ", stopped early" } else { "" }
+            if summary.stopped {
+                ", stopped early"
+            } else {
+                ""
+            }
         );
     }
     Ok(())
@@ -3647,21 +3692,19 @@ struct ChromeRunner {
 
 impl AccountRunner for ChromeRunner {
     async fn run(&mut self, account: &Account, _index: usize, _total: usize) -> CheckReport {
-        let profile_dir = uc_env::install_root()
-            .join("temp_sessions")
-            .join(format!(
-                "_uc_check_{}_{}",
-                std::process::id(),
-                account
-                    .email
-                    .chars()
-                    .map(|character| if character.is_ascii_alphanumeric() {
-                        character
-                    } else {
-                        '_'
-                    })
-                    .collect::<String>()
-            ));
+        let profile_dir = uc_env::install_root().join("temp_sessions").join(format!(
+            "_uc_check_{}_{}",
+            std::process::id(),
+            account
+                .email
+                .chars()
+                .map(|character| if character.is_ascii_alphanumeric() {
+                    character
+                } else {
+                    '_'
+                })
+                .collect::<String>()
+        ));
         let options = LaunchOptions::new(self.binary.clone(), profile_dir)
             .with_headless(!self.headed)
             .with_start_url(self.url.clone());
@@ -3850,7 +3893,16 @@ fn rules(action: RulesAction) -> Result<()> {
             config,
             headed,
             json,
-        } => rules_run(&file, &url, email, password, hook, config, headed, json),
+        } => rules_run(RulesRunRequest {
+            file,
+            url,
+            email,
+            password,
+            hook,
+            config,
+            headed,
+            json,
+        }),
     }
 }
 
@@ -3873,18 +3925,32 @@ impl RuleAi for OpenRouterAi {
     }
 }
 
-fn rules_run(
-    file: &Path,
-    url: &str,
+/// Everything `uc rules run` needs: the rule file, the page, the credentials to
+/// seed the context with, and the output switches.
+struct RulesRunRequest {
+    file: PathBuf,
+    url: String,
     email: Option<String>,
     password: Option<String>,
     hook: Option<String>,
     config: Option<PathBuf>,
     headed: bool,
     json: bool,
-) -> Result<()> {
-    let raw = std::fs::read_to_string(file)
-        .with_context(|| format!("reading {}", file.display()))?;
+}
+
+fn rules_run(request: RulesRunRequest) -> Result<()> {
+    let RulesRunRequest {
+        file,
+        url,
+        email,
+        password,
+        hook,
+        config,
+        headed,
+        json,
+    } = request;
+    let raw =
+        std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
     let document: serde_json::Value =
         serde_json::from_str(&raw).with_context(|| format!("parsing {}", file.display()))?;
     let rules = match document {
@@ -3901,7 +3967,9 @@ fn rules_run(
         None => get_config().as_ref().clone(),
     };
     let mut ai = OpenRouterAi {
-        client: uc_integrations::openrouter::OpenRouterClient::new(settings.openrouter_keys.clone()),
+        client: uc_integrations::openrouter::OpenRouterClient::new(
+            settings.openrouter_keys.clone(),
+        ),
     };
 
     let binary = uc_env::find_chrome_binary()
@@ -3915,10 +3983,12 @@ fn rules_run(
     let runtime = runtime()?;
     let outcome = runtime.block_on(async {
         let browser = launch(&options).await.context("launching Chrome")?;
-        let mut page = CdpSession::attach(&browser, Some(url))
+        let mut page = CdpSession::attach(&browser, Some(url.as_str()))
             .await
             .context("attaching to Chrome over CDP")?;
-        page.navigate(url).await.context("opening the target page")?;
+        page.navigate(&url)
+            .await
+            .context("opening the target page")?;
         page.wait_for_ready_state("complete", std::time::Duration::from_secs(30))
             .await
             .ok();
@@ -3966,11 +4036,7 @@ fn rules_run(
 fn notify(action: NotifyAction) -> Result<()> {
     let config = get_config();
     let (token, chat, kind) = match action {
-        NotifyAction::Message {
-            text,
-            token,
-            chat,
-        } => (token, chat, NotifyKind::Message { text }),
+        NotifyAction::Message { text, token, chat } => (token, chat, NotifyKind::Message { text }),
         NotifyAction::Photo {
             path,
             caption,
@@ -4010,8 +4076,13 @@ fn notify(action: NotifyAction) -> Result<()> {
 }
 
 enum NotifyKind {
-    Message { text: String },
-    Photo { path: PathBuf, caption: Option<String> },
+    Message {
+        text: String,
+    },
+    Photo {
+        path: PathBuf,
+        caption: Option<String>,
+    },
 }
 
 fn non_empty(value: &str) -> Option<String> {
@@ -4062,8 +4133,8 @@ fn ingest_import(
     }
     let (hits, _totals) = collect_scan(sources, workers, max_depth, encoding);
     let records: Vec<ScannedRecord> = hits.into_iter().map(ScannedRecord::from).collect();
-    let valid = IngestionPipeline::process(&records)
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    let valid =
+        IngestionPipeline::process(&records).map_err(|error| anyhow::anyhow!(error.to_string()))?;
 
     if dry_run {
         if json {
@@ -4293,20 +4364,22 @@ fn convert(
     output: Option<PathBuf>,
 ) -> Result<()> {
     let source_format = match from {
-        Some(raw) => ConfigFormat::parse(&raw)
-            .with_context(|| format!("unknown source format '{raw}'"))?,
+        Some(raw) => {
+            ConfigFormat::parse(&raw).with_context(|| format!("unknown source format '{raw}'"))?
+        }
         None => ConfigFormat::from_path(&input)
             .with_context(|| format!("cannot infer format from {}", input.display()))?,
     };
-    let target_format = ConfigFormat::parse(&to)
-        .with_context(|| format!("unknown target format '{to}'"))?;
-    let bytes = std::fs::read(&input)
-        .with_context(|| format!("reading {}", input.display()))?;
+    let target_format =
+        ConfigFormat::parse(&to).with_context(|| format!("unknown target format '{to}'"))?;
+    let bytes = std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
 
     let config = if source_format == ConfigFormat::Opk {
         let result = from_opk_bytes(&bytes);
         if !result.success {
-            bail!(result.error.unwrap_or_else(|| "OPK parsing failed".to_string()));
+            bail!(result
+                .error
+                .unwrap_or_else(|| "OPK parsing failed".to_string()));
         }
         let text = result
             .data
@@ -4350,16 +4423,16 @@ struct SnapshotProbe {
 }
 
 impl Probe for SnapshotProbe {
-    fn query_css(&mut self, selector: &str) -> std::result::Result<Option<ProbedElement>, KernelError> {
+    fn query_css(
+        &mut self,
+        selector: &str,
+    ) -> std::result::Result<Option<ProbedElement>, KernelError> {
         Ok(self.elements.get(selector).cloned())
     }
 }
 
 /// Resolve a corpus field against a captured snapshot.
-pub fn resolve_field_from_snapshot(
-    snapshot: &str,
-    field: FieldKind,
-) -> Result<Option<String>> {
+pub fn resolve_field_from_snapshot(snapshot: &str, field: FieldKind) -> Result<Option<String>> {
     let elements: Vec<ProbedElement> = serde_json::from_str(snapshot)
         .context("snapshot must be a JSON array of ProbedElement objects")?;
     let table: HashMap<String, ProbedElement> = elements
@@ -4412,7 +4485,12 @@ mod tests {
             vec!["flag-key-111111".to_string()]
         );
         assert_eq!(
-            resolve_ai_keys(None, Some("env-multi-222222"), Some("env-single-333333"), &file_keys),
+            resolve_ai_keys(
+                None,
+                Some("env-multi-222222"),
+                Some("env-single-333333"),
+                &file_keys
+            ),
             vec!["env-multi-222222".to_string()]
         );
         assert_eq!(
@@ -4426,7 +4504,12 @@ mod tests {
     fn blank_ai_sources_fall_through_to_the_next_one() {
         let file_keys = vec!["file-key-bbbbbbbb".to_string()];
         assert_eq!(
-            resolve_ai_keys(Some("   "), Some(","), Some("env-single-444444"), &file_keys),
+            resolve_ai_keys(
+                Some("   "),
+                Some(","),
+                Some("env-single-444444"),
+                &file_keys
+            ),
             vec!["env-single-444444".to_string()]
         );
         assert_eq!(resolve_ai_keys(Some(""), None, None, &file_keys), file_keys);

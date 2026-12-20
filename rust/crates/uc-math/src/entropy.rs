@@ -24,12 +24,11 @@ use sha2::{Digest, Sha256};
 use statrs::distribution::{ContinuousCDF, LogNormal, Normal};
 use tree_sitter::Parser;
 
-use crate::probability::{
-    dirichlet_sample, kl_divergence, renyi_entropy, tsallis_entropy,
-};
+use crate::probability::{dirichlet_sample, kl_divergence, renyi_entropy, tsallis_entropy};
 
 /// Directory names skipped by the project scanner.
-pub const IGNORED_DIRECTORIES: &[&str] = &[".git", ".venv", "node_modules", "__pycache__", "DELETED"];
+pub const IGNORED_DIRECTORIES: &[&str] =
+    &[".git", ".venv", "node_modules", "__pycache__", "DELETED"];
 
 /// Files smaller than this are still analysed; the constant documents the
 /// Python behaviour of skipping only unreadable files.
@@ -389,11 +388,9 @@ impl StructuralEntropyMonitor {
 }
 
 fn relative_components(file: &Path, root: &Path) -> Vec<String> {
-    file
-        .strip_prefix(root)
+    file.strip_prefix(root)
         .map(|rel| {
-            rel
-                .components()
+            rel.components()
                 .map(|c| c.as_os_str().to_string_lossy().to_string())
                 .collect()
         })
@@ -401,8 +398,7 @@ fn relative_components(file: &Path, root: &Path) -> Vec<String> {
 }
 
 fn relative_display(file: &Path, root: &Path) -> String {
-    file
-        .strip_prefix(root)
+    file.strip_prefix(root)
         .map(|rel| {
             let parts: Vec<String> = rel
                 .components()
@@ -495,7 +491,7 @@ pub fn vectorize_profile(features: &HashMap<String, serde_json::Value>, n_bins: 
         return vec![1.0 / bins as f64; bins];
     }
     if values.len() < bins {
-        values.extend(std::iter::repeat(1.0).take(bins - values.len()));
+        values.extend(std::iter::repeat_n(1.0, bins - values.len()));
     } else {
         values.truncate(bins);
     }
@@ -516,7 +512,7 @@ fn render_feature_value(value: &serde_json::Value) -> String {
             } else {
                 "False".to_string()
             }
-        },
+        }
         other => other.to_string(),
     }
 }
@@ -563,7 +559,10 @@ pub fn load_telemetry_distributions(
     calibration_mode: CalibrationMode,
     n_bins: usize,
 ) -> TelemetryReferences {
-    let organic = if matches!(calibration_mode, CalibrationMode::OrganicBaseline | CalibrationMode::Hybrid) {
+    let organic = if matches!(
+        calibration_mode,
+        CalibrationMode::OrganicBaseline | CalibrationMode::Hybrid
+    ) {
         crate::organic::build_organic_distributions(None, n_bins).ok()
     } else {
         None
@@ -622,7 +621,10 @@ fn load_threat_mimicry_references(base_dir: &Path, n_bins: usize) -> TelemetryRe
         return TelemetryReferences { d1, d2, d3, d4 };
     }
 
-    let registry_path = base_dir.join("engine").join("registry").join("telemetry_base.json");
+    let registry_path = base_dir
+        .join("engine")
+        .join("registry")
+        .join("telemetry_base.json");
     if let Ok(text) = std::fs::read_to_string(&registry_path) {
         if let Ok(parsed) = serde_json::from_str::<TelemetrySnapshot>(&text) {
             if parsed.is_complete() {
@@ -757,11 +759,7 @@ fn profile_cookies(cookies: &[CookieProfile], n_bins: usize) -> Vec<f64> {
     for cookie in cookies {
         let raw = format!(
             "{}:{}:{}:{}:{}",
-            cookie.domain,
-            cookie.name,
-            cookie.value_len,
-            cookie.secure,
-            cookie.http_only
+            cookie.domain, cookie.name, cookie.value_len, cookie.secure, cookie.http_only
         );
         let mut hasher = Sha256::new();
         hasher.update(raw.as_bytes());
@@ -776,7 +774,7 @@ fn profile_cookies(cookies: &[CookieProfile], n_bins: usize) -> Vec<f64> {
         return vec![1.0 / bins as f64; bins];
     }
     if values.len() < bins {
-        values.extend(std::iter::repeat(1.0).take(bins - values.len()));
+        values.extend(std::iter::repeat_n(1.0, bins - values.len()));
     } else {
         values.truncate(bins);
     }
@@ -787,7 +785,7 @@ fn profile_cookies(cookies: &[CookieProfile], n_bins: usize) -> Vec<f64> {
     values.iter().map(|v| v / sum).collect()
 }
 
-fn rotate(values: &mut Vec<f64>, offset: usize) {
+fn rotate(values: &mut [f64], offset: usize) {
     if values.is_empty() {
         return;
     }
@@ -795,7 +793,7 @@ fn rotate(values: &mut Vec<f64>, offset: usize) {
     values.rotate_right(effective);
 }
 
-fn normalise_in_place(values: &mut Vec<f64>) {
+fn normalise_in_place(values: &mut [f64]) {
     let sum: f64 = values.iter().sum();
     if sum > 0.0 {
         for value in values.iter_mut() {
@@ -825,7 +823,11 @@ impl DirichletBayesianUpdater {
     }
 
     /// Penalise blocked strata (−0.2, floor 0.01) and reward successes (+1.0).
-    pub fn update_weights(&mut self, blocked_strata: &[usize], successful_strata: &[usize]) -> Vec<f64> {
+    pub fn update_weights(
+        &mut self,
+        blocked_strata: &[usize],
+        successful_strata: &[usize],
+    ) -> Vec<f64> {
         for stratum in blocked_strata {
             if let Some(value) = self.alpha.get_mut(*stratum) {
                 *value = (*value - 0.2).max(0.01);
@@ -850,7 +852,10 @@ impl DirichletBayesianUpdater {
 }
 
 /// Weighted stratified reference `R = Σ w_i D_i`, normalised.
-pub fn generate_stratified_reference(weights: &[f64], references: &TelemetryReferences) -> Vec<f64> {
+pub fn generate_stratified_reference(
+    weights: &[f64],
+    references: &TelemetryReferences,
+) -> Vec<f64> {
     let d1 = &references.d1;
     let d2 = &references.d2;
     let d3 = &references.d3;
@@ -915,8 +920,16 @@ impl ThresholdCalibration {
                 (false, false) => tn += 1,
             }
         }
-        let tpr = if tp + fn_ > 0 { tp as f64 / (tp + fn_) as f64 } else { 0.0 };
-        let fpr = if fp + tn > 0 { fp as f64 / (fp + tn) as f64 } else { 0.0 };
+        let tpr = if tp + fn_ > 0 {
+            tp as f64 / (tp + fn_) as f64
+        } else {
+            0.0
+        };
+        let fpr = if fp + tn > 0 {
+            fp as f64 / (fp + tn) as f64
+        } else {
+            0.0
+        };
         tpr - fpr
     }
 
@@ -961,7 +974,10 @@ impl ThresholdCalibration {
             };
         }
         let minimum = divergences.iter().copied().fold(f64::INFINITY, f64::min);
-        let maximum = divergences.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let maximum = divergences
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
         let mut candidates: Vec<f64> = Vec::with_capacity(50);
         for step in 0..50 {
             candidates.push(minimum + (maximum - minimum) * (step as f64 / 49.0));
@@ -1054,11 +1070,8 @@ pub fn synthesize_behavioral_fingerprint(
     correlation: Option<[[f64; 4]; 4]>,
     seed: Option<u64>,
 ) -> BehaviouralFingerprint {
-    let matrix = DMatrix::from_row_slice(
-        4,
-        4,
-        &(correlation.unwrap_or(DEFAULT_CORRELATION)).concat(),
-    );
+    let matrix =
+        DMatrix::from_row_slice(4, 4, &(correlation.unwrap_or(DEFAULT_CORRELATION)).concat());
     let factor = match matrix.clone().cholesky() {
         Some(cholesky) => cholesky.l(),
         None => {
@@ -1090,7 +1103,10 @@ pub fn synthesize_behavioral_fingerprint(
         Some(seed) => StdRng::seed_from_u64(seed),
         None => StdRng::from_os_rng(),
     };
-    let raw = nalgebra::DVector::from_iterator(4, (0..4).map(|_| normal.inverse_cdf(rng.random::<f64>())));
+    let raw = nalgebra::DVector::from_iterator(
+        4,
+        (0..4).map(|_| normal.inverse_cdf(rng.random::<f64>())),
+    );
     let correlated = factor * raw;
     let uniforms: Vec<f64> = correlated
         .iter()

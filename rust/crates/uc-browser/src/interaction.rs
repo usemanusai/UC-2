@@ -99,12 +99,7 @@ pub fn typing_operations<R: Rng + ?Sized>(text: &str, rng: &mut R) -> Vec<Typing
         operations.push(TypingOp::Backspace);
         operations.push(TypingOp::Wait(rng.random_range(0.05..0.15)));
         operations.push(TypingOp::Type(correct));
-        operations.extend(
-            characters[index + 1..]
-                .iter()
-                .copied()
-                .map(TypingOp::Type),
-        );
+        operations.extend(characters[index + 1..].iter().copied().map(TypingOp::Type));
     }
     operations
 }
@@ -227,14 +222,9 @@ pub fn bezier_path<R: Rng + ?Sized>(
         start.1 + (target.1 - start.1) * 0.66 + rng.random_range(-offset_scale..offset_scale),
     );
     let steps = (distance / 8.0).clamp(15.0, 80.0) as usize;
-    bezier_curve_with_easing(
-        start,
-        control_one,
-        control_two,
-        target,
-        steps,
-        |u| (1.0 - (u * std::f64::consts::PI).cos()) / 2.0,
-    )
+    bezier_curve_with_easing(start, control_one, control_two, target, steps, |u| {
+        (1.0 - (u * std::f64::consts::PI).cos()) / 2.0
+    })
 }
 
 /// Move the cursor along a Bézier path with 1–5 ms pauses between events.
@@ -448,8 +438,7 @@ pub async fn type_text<R: Rng>(
     let mut corrections = 0usize;
 
     for (index, operation) in operations.iter().enumerate() {
-        let mut delay =
-            base_delay * rng.random_range(0.5..2.5) * (1.0 + 0.15 * noise[index]);
+        let mut delay = base_delay * rng.random_range(0.5..2.5) * (1.0 + 0.15 * noise[index]);
         delay = delay.max(0.01);
 
         match operation {
@@ -555,14 +544,10 @@ mod tests {
         assert_eq!(path.last().copied(), Some((10, 10)));
         assert_eq!(path.len(), 11);
 
-        let eased = bezier_curve_with_easing(
-            (0.0, 0.0),
-            (0.0, 0.0),
-            (10.0, 10.0),
-            (10.0, 10.0),
-            4,
-            |u| u * u,
-        );
+        let eased =
+            bezier_curve_with_easing((0.0, 0.0), (0.0, 0.0), (10.0, 10.0), (10.0, 10.0), 4, |u| {
+                u * u
+            });
         assert_eq!(eased.first().copied(), Some((0, 0)));
         assert_eq!(eased.last().copied(), Some((10, 10)));
     }
@@ -588,7 +573,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(typed.len(), text.chars().count() + 1 * backspaces);
+        assert_eq!(typed.len(), text.chars().count() + backspaces);
     }
 
     #[test]
@@ -603,7 +588,9 @@ mod tests {
             })
             .collect();
         assert_eq!(typed, "a !?..");
-        assert!(!operations.iter().any(|operation| matches!(operation, TypingOp::Backspace)));
+        assert!(!operations
+            .iter()
+            .any(|operation| matches!(operation, TypingOp::Backspace)));
     }
 
     #[test]
@@ -621,7 +608,7 @@ mod tests {
 
     #[tokio::test]
     async fn types_into_a_real_page() {
-        let _browser_guard = crate::test_support::chrome_test_lock();
+        let _browser_guard = crate::test_support::chrome_test_lock().await;
         let Some(binary) = uc_env::find_chrome_binary() else {
             eprintln!("Chrome not installed; skipping typing smoke test.");
             return;
@@ -632,7 +619,10 @@ mod tests {
             .with_start_url("data:text/html,<input id=q>")
             .with_timeout(Duration::from_secs(60));
         let mut browser = launch(&options).await.expect("launch");
-        browser.prune_tabs(None, Some("data:text/html")).await.expect("prune");
+        browser
+            .prune_tabs(None, Some("data:text/html"))
+            .await
+            .expect("prune");
         let mut session = CdpSession::attach(&browser, Some("data:text/html"))
             .await
             .expect("attach");
@@ -689,7 +679,7 @@ mod tests {
 
     #[tokio::test]
     async fn clicks_and_scrolls_on_a_real_page() {
-        let _browser_guard = crate::test_support::chrome_test_lock();
+        let _browser_guard = crate::test_support::chrome_test_lock().await;
         let Some(binary) = uc_env::find_chrome_binary() else {
             eprintln!("Chrome not installed; skipping pointer smoke test.");
             return;
@@ -701,7 +691,10 @@ mod tests {
             .with_start_url(page)
             .with_timeout(Duration::from_secs(60));
         let mut browser = launch(&options).await.expect("launch");
-        browser.prune_tabs(None, Some("data:text/html")).await.expect("prune");
+        browser
+            .prune_tabs(None, Some("data:text/html"))
+            .await
+            .expect("prune");
         let mut session = CdpSession::attach(&browser, Some("data:text/html"))
             .await
             .expect("attach");
@@ -717,13 +710,26 @@ mod tests {
             )
             .await
             .expect("center");
-        let x = center.get("x").and_then(serde_json::Value::as_f64).unwrap_or(60.0);
-        let y = center.get("y").and_then(serde_json::Value::as_f64).unwrap_or(35.0);
+        let x = center
+            .get("x")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(60.0);
+        let y = center
+            .get("y")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(35.0);
 
         let mut rng = StdRng::seed_from_u64(21);
-        let outcome = move_mouse_stealth(&mut session, (0.0, 0.0), (x, y), (100.0, 50.0), false, &mut rng)
-            .await
-            .expect("move");
+        let outcome = move_mouse_stealth(
+            &mut session,
+            (0.0, 0.0),
+            (x, y),
+            (100.0, 50.0),
+            false,
+            &mut rng,
+        )
+        .await
+        .expect("move");
         assert!(!outcome.misclicked);
         assert!(outcome.points >= 2);
 
@@ -735,7 +741,9 @@ mod tests {
             .evaluate("window.scrollTo(0, 1000)", false)
             .await
             .expect("seed scroll position");
-        let scrolled = scroll(&mut session, &persona, &mut rng).await.expect("scroll");
+        let scrolled = scroll(&mut session, &persona, &mut rng)
+            .await
+            .expect("scroll");
         assert!((5..=12).contains(&scrolled.steps));
         assert!(scrolled.amount >= 250);
         let offset = session

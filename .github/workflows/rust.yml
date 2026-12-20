@@ -10,7 +10,36 @@ on:
       - "rust/**"
       - ".github/workflows/rust.yml"
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
+  lint:
+    name: lint (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: rustfmt, clippy
+          cache-workspaces: rust -> target
+          cache-on-failure: true
+
+      - name: Formatting
+        run: cargo fmt --all --check
+
+      - name: Lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -36,5 +65,46 @@ jobs:
       - name: Test
         run: cargo test --all-targets
 
-      - name: Release build
-        run: cargo build --release
+  release:
+    name: release (windows-latest)
+    runs-on: windows-latest
+    needs: [lint, test]
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache-workspaces: rust -> target
+          cache-on-failure: true
+
+      - name: Build the release binary
+        run: cargo build --release -p uc-cli
+
+      - name: Package the binary
+        shell: bash
+        working-directory: rust
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --no-deps --format-version 1 \
+            | grep -o '"version":"[^"]*"' | head -n1 | cut -d'"' -f4)
+          stage="uc-${version}-x86_64-pc-windows-msvc"
+          mkdir -p "dist/${stage}"
+          cp "target/release/uc.exe" "dist/${stage}/uc.exe"
+          cp README.md RUNBOOK.md SECURITY.md "dist/${stage}/"
+          ( cd dist && 7z a "${stage}.zip" "${stage}" > /dev/null )
+          ( cd dist && sha256sum "${stage}.zip" > "${stage}.zip.sha256" )
+          echo "PACKAGE=${stage}.zip" >> "$GITHUB_ENV"
+
+      - name: Upload the artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: uc-release-windows
+          path: |
+            rust/dist/*.zip
+            rust/dist/*.sha256
+          if-no-files-found: error
+          retention-days: 30

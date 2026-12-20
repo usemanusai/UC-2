@@ -133,10 +133,13 @@ pub fn parse_native(raw_data: &str) -> NativeConfig {
         for entry in capture_raw.values() {
             let mut item = CaptureItem::default();
             for (key, value) in entry {
-                item.set_str(key, match value {
-                    Value::String(text) => text.clone(),
-                    other => other.to_string(),
-                });
+                item.set_str(
+                    key,
+                    match value {
+                        Value::String(text) => text.clone(),
+                        other => other.to_string(),
+                    },
+                );
             }
             let raw_capture = item.get_str("is_capture");
             item.set_bool(
@@ -167,7 +170,9 @@ pub fn parse_native(raw_data: &str) -> NativeConfig {
 /// Translate an external payload into the native configuration.
 pub fn to_native(raw_data: &str, file_format: ConfigFormat) -> ConversionResult {
     match file_format {
-        ConfigFormat::Native => ConversionResult::ok_text(serialize_native(&parse_native(raw_data))),
+        ConfigFormat::Native => {
+            ConversionResult::ok_text(serialize_native(&parse_native(raw_data)))
+        }
         ConfigFormat::Loli | ConfigFormat::Svb => {
             let config = parse_loli_or_svb(raw_data);
             ConversionResult::ok_text(serialize_native(&config))
@@ -194,9 +199,7 @@ pub fn from_opk_bytes(zip_bytes: &[u8]) -> ConversionResult {
             let parsed = parse_loli_or_svb(&text);
             return ConversionResult::ok_text(serialize_native(&parsed));
         }
-        Err(err) => {
-            return ConversionResult::fail(format!("Not a valid ZIP or LoliScript: {err}"))
-        }
+        Err(err) => return ConversionResult::fail(format!("Not a valid ZIP or LoliScript: {err}")),
     };
 
     let mut config_json: Option<String> = None;
@@ -280,7 +283,9 @@ pub fn from_opk_bytes(zip_bytes: &[u8]) -> ConversionResult {
                         break;
                     }
                 }
-                if let Some(proxy_settings) = settings.get("proxySettings").and_then(Value::as_object) {
+                if let Some(proxy_settings) =
+                    settings.get("proxySettings").and_then(Value::as_object)
+                {
                     if let Some(mode) = proxy_settings.get("proxyMode").and_then(Value::as_str) {
                         if !mode.is_empty() && !mode.eq_ignore_ascii_case("none") {
                             native.set_str("proxy_mode", mode);
@@ -367,12 +372,15 @@ pub fn parse_loli_or_svb(script_content: &str) -> NativeConfig {
         match action_type.as_str() {
             "SENDKEYS" | "TYPE" | "INPUT" => {
                 let selector_lower = selector.to_lowercase();
-                if value.contains("<USER>") || value.contains("<USERNAME>")
-                    || selector_lower.contains("email") || selector_lower.contains("user")
+                if value.contains("<USER>")
+                    || value.contains("<USERNAME>")
+                    || selector_lower.contains("email")
+                    || selector_lower.contains("user")
                 {
                     config.set_str("css_selector_email", selector);
                     last_input_action = Some("email".to_string());
-                } else if value.contains("<PASS>") || value.contains("<PASSWORD>")
+                } else if value.contains("<PASS>")
+                    || value.contains("<PASSWORD>")
                     || selector_lower.contains("pass")
                 {
                     config.set_str("css_selector_password", selector);
@@ -486,10 +494,8 @@ fn apply_key_checks(config: &mut NativeConfig, lines: &[&str]) {
                 }
                 "FAIL" => config.set_str("invalid_redirect", value),
                 "RETRY" => config.set_str("captcha_redirect", value),
-                "BAN" => {
-                    if !ban_patterns.contains(&value) {
-                        ban_patterns.push(value);
-                    }
+                "BAN" if !ban_patterns.contains(&value) => {
+                    ban_patterns.push(value);
                 }
                 _ => {}
             }
@@ -523,10 +529,8 @@ fn apply_key_checks(config: &mut NativeConfig, lines: &[&str]) {
                         config.set_str("captcha_inner_html", value);
                     }
                 }
-                "BAN" => {
-                    if !ban_patterns.contains(&value) {
-                        ban_patterns.push(value);
-                    }
+                "BAN" if !ban_patterns.contains(&value) => {
+                    ban_patterns.push(value);
                 }
                 _ => {}
             }
@@ -540,10 +544,8 @@ fn apply_key_checks(config: &mut NativeConfig, lines: &[&str]) {
                 "SUCCESS" => config.set_str("website_valid_link", value),
                 "FAIL" => config.set_str("invalid_inner_html", value),
                 "RETRY" => config.set_str("captcha_inner_html", value),
-                "BAN" => {
-                    if !ban_patterns.contains(&value) {
-                        ban_patterns.push(value);
-                    }
+                "BAN" if !ban_patterns.contains(&value) => {
+                    ban_patterns.push(value);
                 }
                 _ => {}
             }
@@ -606,7 +608,11 @@ fn apply_parse_blocks(config: &mut NativeConfig, script: &str) {
                 item.set_str("selector", param1);
                 item.set_str(
                     "attribute",
-                    if param2.is_empty() { "textContent" } else { param2 },
+                    if param2.is_empty() {
+                        "textContent"
+                    } else {
+                        param2
+                    },
                 );
             }
             "LR" => {
@@ -625,12 +631,14 @@ fn apply_parse_blocks(config: &mut NativeConfig, script: &str) {
     }
 }
 
-fn rebuild_field_sequence(config: &NativeConfig, lines: &[&str], urls: &[String]) -> Vec<FieldSequenceEntry> {
+fn rebuild_field_sequence(
+    config: &NativeConfig,
+    lines: &[&str],
+    urls: &[String],
+) -> Vec<FieldSequenceEntry> {
     let navigate_regex = Regex::new(r#"^NAVIGATE\s+"([^"]+)""#).expect("NAVIGATE regex");
-    let action_regex = Regex::new(
-        r#"^ELEMENTACTION\s+([A-Za-z]+)\s+"([^"]+)"(?:\s+"([^"]+)")?"#,
-    )
-    .expect("ELEMENTACTION regex");
+    let action_regex = Regex::new(r#"^ELEMENTACTION\s+([A-Za-z]+)\s+"([^"]+)"(?:\s+"([^"]+)")?"#)
+        .expect("ELEMENTACTION regex");
     let delay_regex = Regex::new(r#"^UTILITY\s+Delay\s+"([^"]+)""#).expect("UTILITY regex");
 
     let mut sequence: Vec<FieldSequenceEntry> = Vec::new();
@@ -693,7 +701,10 @@ fn rebuild_field_sequence(config: &NativeConfig, lines: &[&str], urls: &[String]
                         sequence.push(FieldSequenceEntry::new(&[
                             ("id", Value::from("css_selector_password")),
                             ("type", Value::from("default")),
-                            ("label", Value::from("CSS Selector for Password (Required):")),
+                            (
+                                "label",
+                                Value::from("CSS Selector for Password (Required):"),
+                            ),
                             ("var_name", Value::from("css_selector_password")),
                             ("selector", Value::from(selector)),
                         ]));
@@ -716,7 +727,10 @@ fn rebuild_field_sequence(config: &NativeConfig, lines: &[&str], urls: &[String]
                             sequence.push(FieldSequenceEntry::new(&[
                                 ("id", Value::from("css_selector_next_button_password")),
                                 ("type", Value::from("default")),
-                                ("label", Value::from("CSS Selector for Next Button (Optional):")),
+                                (
+                                    "label",
+                                    Value::from("CSS Selector for Next Button (Optional):"),
+                                ),
                                 ("var_name", Value::from("css_selector_next_button_password")),
                                 ("selector", Value::from(selector)),
                             ]));
@@ -724,7 +738,10 @@ fn rebuild_field_sequence(config: &NativeConfig, lines: &[&str], urls: &[String]
                             sequence.push(FieldSequenceEntry::new(&[
                                 ("id", Value::from("css_selector_next_button")),
                                 ("type", Value::from("default")),
-                                ("label", Value::from("CSS Selector for Next Button (Optional):")),
+                                (
+                                    "label",
+                                    Value::from("CSS Selector for Next Button (Optional):"),
+                                ),
                                 ("var_name", Value::from("css_selector_next_button")),
                                 ("selector", Value::from(selector)),
                             ]));
@@ -739,7 +756,10 @@ fn rebuild_field_sequence(config: &NativeConfig, lines: &[&str], urls: &[String]
                         sequence.push(FieldSequenceEntry::new(&[
                             ("id", Value::from("css_selector_submit")),
                             ("type", Value::from("default")),
-                            ("label", Value::from("CSS Selector for Submit / Login Button (Required):")),
+                            (
+                                "label",
+                                Value::from("CSS Selector for Submit / Login Button (Required):"),
+                            ),
                             ("var_name", Value::from("css_selector_submit")),
                             ("selector", Value::from(selector)),
                         ]));
@@ -790,7 +810,7 @@ fn apply_settings_block(config: &mut NativeConfig, script: &str) {
             let needs_proxies = settings
                 .get("NeedsProxies")
                 .or_else(|| settings.get("needsProxies"))
-                .map(|value| value.as_bool().unwrap_or(false) || value.to_string() == "true")
+                .map(|value| value.as_bool().unwrap_or(false) || value == "true")
                 .unwrap_or(false);
             if needs_proxies {
                 config.set_str("proxy_enabled", "True");
@@ -801,7 +821,7 @@ fn apply_settings_block(config: &mut NativeConfig, script: &str) {
             let only_socks = settings
                 .get("OnlySocks")
                 .or_else(|| settings.get("onlySocks"))
-                .map(|value| value.as_bool().unwrap_or(false) || value.to_string() == "true")
+                .map(|value| value.as_bool().unwrap_or(false) || value == "true")
                 .unwrap_or(false);
             if only_socks {
                 config.set_str("proxy_protocol", "socks5");
@@ -844,9 +864,17 @@ fn apply_ban_patterns(config: &mut NativeConfig, lines: &[&str]) {
     config.set_ban_patterns(patterns.clone());
     for pattern in &patterns {
         let lower = pattern.to_lowercase();
-        if ["captcha", "challenge", "robot", "bot", "verify", "blocked", "rate"]
-            .iter()
-            .any(|term| lower.contains(term))
+        if [
+            "captcha",
+            "challenge",
+            "robot",
+            "bot",
+            "verify",
+            "blocked",
+            "rate",
+        ]
+        .iter()
+        .any(|term| lower.contains(term))
         {
             config.set_str("captcha_error_selector", pattern);
             break;
@@ -855,8 +883,8 @@ fn apply_ban_patterns(config: &mut NativeConfig, lines: &[&str]) {
 }
 
 fn apply_captcha_dispatch(config: &mut NativeConfig, script: &str) {
-    let solve_regex = Regex::new(r#"SOLVECAPTCHA\s+(\S+)\s+"([^"]*)"\s+"([^"]*)""#)
-        .expect("SOLVECAPTCHA regex");
+    let solve_regex =
+        Regex::new(r#"SOLVECAPTCHA\s+(\S+)\s+"([^"]*)"\s+"([^"]*)""#).expect("SOLVECAPTCHA regex");
     let word_types: BTreeMap<&str, (&str, &str)> = BTreeMap::from([
         ("recaptchav2", ("recaptcha_v2", "g-recaptcha-response")),
         ("recaptchav3", ("recaptcha_v3", "g-recaptcha-response")),
@@ -892,7 +920,8 @@ fn apply_captcha_dispatch(config: &mut NativeConfig, script: &str) {
             config.set_str("website_target_link", pageurl.clone());
         }
         let current = config.get_str("captcha_inner_html");
-        if current.is_empty() || current == "Wrong captcha" || current == crate::model::PLACEHOLDER {
+        if current.is_empty() || current == "Wrong captcha" || current == crate::model::PLACEHOLDER
+        {
             config.set_str("captcha_inner_html", "solve, captcha, challenge");
         }
         return;
@@ -907,7 +936,10 @@ fn apply_captcha_dispatch(config: &mut NativeConfig, script: &str) {
                 config.set_str("captcha_response_field", *response_field);
             }
             let current = config.get_str("captcha_inner_html");
-            if current.is_empty() || current == "Wrong captcha" || current == crate::model::PLACEHOLDER {
+            if current.is_empty()
+                || current == "Wrong captcha"
+                || current == crate::model::PLACEHOLDER
+            {
                 config.set_str("captcha_inner_html", "solve, captcha, challenge");
             }
             break;
@@ -916,7 +948,8 @@ fn apply_captcha_dispatch(config: &mut NativeConfig, script: &str) {
     if upper.contains("CAPTCHA") && config.get_str("rektcaptcha_enabled") != "True" {
         config.set_str("rektcaptcha_enabled", "True");
         let current = config.get_str("captcha_inner_html");
-        if current.is_empty() || current == "Wrong captcha" || current == crate::model::PLACEHOLDER {
+        if current.is_empty() || current == "Wrong captcha" || current == crate::model::PLACEHOLDER
+        {
             config.set_str("captcha_inner_html", "solve, captcha, challenge");
         }
     }
@@ -965,8 +998,8 @@ fn apply_transforms(config: &mut NativeConfig, lines: &[&str]) {
 }
 
 fn apply_headers(config: &mut NativeConfig, script: &str) {
-    let header_regex = Regex::new(r#"(?:SETHEADER|HEADER)\s+"([^"]+)"\s+"([^"]+)""#)
-        .expect("header regex");
+    let header_regex =
+        Regex::new(r#"(?:SETHEADER|HEADER)\s+"([^"]+)"\s+"([^"]+)""#).expect("header regex");
     let mut headers: IndexMap<String, String> = IndexMap::new();
     for captures in header_regex.captures_iter(script) {
         headers.insert(captures[1].to_string(), captures[2].to_string());
@@ -977,8 +1010,8 @@ fn apply_headers(config: &mut NativeConfig, script: &str) {
 }
 
 fn apply_cookie_hint(config: &mut NativeConfig, script: &str) {
-    let cookie_regex = Regex::new(r"(COOKIEJAR|SETCOOKIE|BROWSERACTION\s+SetCookie)")
-        .expect("cookie regex");
+    let cookie_regex =
+        Regex::new(r"(COOKIEJAR|SETCOOKIE|BROWSERACTION\s+SetCookie)").expect("cookie regex");
     if cookie_regex.is_match(script) && config.get_str("cookie_list_path").is_empty() {
         config.set_str("cookie_list_path", "configs/cookies.txt");
     }
@@ -1062,8 +1095,9 @@ fn urldecode(value: &str) -> String {
 
 /// Extract DOM selectors from an `EXECUTEJS` block.
 pub fn analyze_js_selectors(js_code: &str) -> (Option<String>, Option<String>, Option<String>) {
-    let query_regex = Regex::new(r#"document\.querySelector\(['"]([^'"]+)['"]\)(?:\.value|\.click\(\))?"#)
-        .expect("querySelector regex");
+    let query_regex =
+        Regex::new(r#"document\.querySelector\(['"]([^'"]+)['"]\)(?:\.value|\.click\(\))?"#)
+            .expect("querySelector regex");
     let id_regex = Regex::new(r#"document\.getElementById\(['"]([^'"]+)['"]\)"#)
         .expect("getElementById regex");
     let name_regex = Regex::new(r#"document\.getElementsByName\(['"]([^'"]+)['"]\)"#)
@@ -1080,7 +1114,8 @@ pub fn analyze_js_selectors(js_code: &str) -> (Option<String>, Option<String>, O
     for captures in query_regex.captures_iter(js_code) {
         let selector = captures[1].to_string();
         let lower = selector.to_lowercase();
-        if has_user && (lower.contains("user") || lower.contains("mail") || lower.contains("login")) {
+        if has_user && (lower.contains("user") || lower.contains("mail") || lower.contains("login"))
+        {
             email = Some(selector.clone());
         }
         if has_pass && lower.contains("pass") {

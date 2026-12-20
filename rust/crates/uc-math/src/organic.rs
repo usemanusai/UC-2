@@ -77,10 +77,7 @@ pub fn probe_endpoint(url: &str) -> ProbeObservation {
                 .and_then(|value| value.to_str().ok())
                 .unwrap_or("");
             observation.content_type_hash = content_type_prefix_hash(content_type);
-            observation.body_size_bytes = response
-                .bytes()
-                .map(|bytes| bytes.len())
-                .unwrap_or(0);
+            observation.body_size_bytes = response.bytes().map(|bytes| bytes.len()).unwrap_or(0);
         }
         Err(err) => {
             tracing::debug!("[OrganicBaseline] probe failed for {url}: {err}");

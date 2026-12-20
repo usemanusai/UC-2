@@ -24,8 +24,8 @@ pub use dispatcher::{
 };
 pub use error::{CaptchaError, CaptchaResult};
 pub use providers::{
-    AntiCaptchaApi, CapsolverApi, TaskApi, TwoCaptchaApi, ANTICAPTCHA_BASE_URL,
-    CAPSOLVER_BASE_URL, DEFAULT_POLL_ATTEMPTS, DEFAULT_POLL_INTERVAL, TWOCAPTCHA_BASE_URL,
+    AntiCaptchaApi, CapsolverApi, TaskApi, TwoCaptchaApi, ANTICAPTCHA_BASE_URL, CAPSOLVER_BASE_URL,
+    DEFAULT_POLL_ATTEMPTS, DEFAULT_POLL_INTERVAL, TWOCAPTCHA_BASE_URL,
 };
 pub use proxy_bridge::{
     build_proxy_config, get_proxy_config_if_available, intercept_and_verify_response,

@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 use uc_core::discovery::{parse_result, DiscoveryResult};
 
-use crate::discovery::agent_browser::{capture_accessibility_tree, AgentBrowserRunner, CaptureOptions};
+use crate::discovery::agent_browser::{
+    capture_accessibility_tree, AgentBrowserRunner, CaptureOptions,
+};
 use crate::discovery::ask::{ask_ai, AiSettings};
 use crate::discovery::cache::DiscoveryCache;
 use crate::discovery::html::{extract_dom_elements, fetch_page_html};
@@ -68,7 +70,9 @@ pub async fn run_and_validate(
         let owned_runner = request.runner.clone();
         let tree = tokio::task::spawn_blocking(move || {
             let replay = move |message: &str| {
-                sink.lock().expect("capture log poisoned").push(message.to_string());
+                sink.lock()
+                    .expect("capture log poisoned")
+                    .push(message.to_string());
             };
             capture_accessibility_tree(&owned_capture, &owned_runner, &replay)
         })
@@ -79,10 +83,7 @@ pub async fn run_and_validate(
             log(&message);
         }
         if let Some(tree) = tree {
-            PipelineRequest::safe_log(
-                log,
-                "[Bridge] Accessibility tree captured. Querying AI...",
-            );
+            PipelineRequest::safe_log(log, "[Bridge] Accessibility tree captured. Querying AI...");
             let prompt = accessibility_prompt(target_url, &tree);
             match ask_ai(&request.ai.request(prompt)).await {
                 Ok(raw) => match parse_result(raw) {
@@ -146,14 +147,19 @@ pub async fn run_and_validate(
     PipelineRequest::safe_log(log, "[Bridge] Sending DOM snapshot to AI for analysis...");
     let raw = ask_ai(&request.ai.request(prompt)).await.map_err(|error| {
         tracing::error!("[Bridge] AI query raised: {error}");
-        IntegrationError::Pipeline(format!("Discovery pipeline failed for {target_url}: {error}"))
+        IntegrationError::Pipeline(format!(
+            "Discovery pipeline failed for {target_url}: {error}"
+        ))
     })?;
 
     let keys = raw
         .as_object()
         .map(|object| object.len())
         .unwrap_or_default();
-    PipelineRequest::safe_log(log, format!("[Bridge] Raw output received ({keys} keys). Validating..."));
+    PipelineRequest::safe_log(
+        log,
+        format!("[Bridge] Raw output received ({keys} keys). Validating..."),
+    );
     let received_keys = raw_keys(&raw);
     parse_result(raw).map_err(|error| {
         tracing::warn!(
@@ -217,7 +223,9 @@ pub async fn run_and_validate_cached(
 mod tests {
     use super::*;
     use crate::discovery::ask::BRIDGE_OPENROUTER_URL;
-    use crate::test_support::{agent_reply, agent_runner, discovery_payload, npx_shim, MockHttpServer};
+    use crate::test_support::{
+        agent_reply, agent_runner, discovery_payload, npx_shim, MockHttpServer,
+    };
 
     fn capture_for(target: &str) -> CaptureOptions {
         CaptureOptions {
@@ -315,7 +323,6 @@ mod tests {
             .any(|message| message.contains("interactive DOM elements")));
     }
 
-
     #[tokio::test]
     async fn capture_navigates_the_requested_url_not_the_configured_one() {
         let shim_dir = tempfile::tempdir().expect("shim dir");
@@ -352,7 +359,11 @@ mod tests {
     async fn schema_violations_are_reported_without_falling_back() {
         let shim_dir = tempfile::tempdir().expect("shim dir");
         npx_shim(shim_dir.path());
-        let ai = MockHttpServer::start(vec![(200, agent_reply("{\"email_field\": \"http://evil\"}"))]).await;
+        let ai = MockHttpServer::start(vec![(
+            200,
+            agent_reply("{\"email_field\": \"http://evil\"}"),
+        )])
+        .await;
         let settings = ai_settings_for(&ai).await;
         let capture = capture_for("https://login.test/");
         // No snapshot: the capture fails and the HTML path is used, where the

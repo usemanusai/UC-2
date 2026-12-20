@@ -44,8 +44,16 @@ fn corpus_contains_the_full_python_tables() {
 
 #[test]
 fn selectors_cover_every_field_role() {
-    for field in [FieldKind::Email, FieldKind::Password, FieldKind::Submit, FieldKind::Next] {
-        assert!(!selectors_for(field).is_empty(), "missing corpus for {field:?}");
+    for field in [
+        FieldKind::Email,
+        FieldKind::Password,
+        FieldKind::Submit,
+        FieldKind::Next,
+    ] {
+        assert!(
+            !selectors_for(field).is_empty(),
+            "missing corpus for {field:?}"
+        );
     }
     assert!(selectors_for(FieldKind::Password).contains(&"input[type='password']"));
     assert!(error_selectors_for(ErrorKind::InvalidCredentials).contains(&"div.alert-danger"));
@@ -77,7 +85,9 @@ fn finder_rejects_non_password_input_for_password_role() {
     let mut text_input = element("input#password", "input", true, true, "");
     text_input.attributes.insert("type".into(), "text".into());
     let mut password_input = element("input[type='password']", "input", true, true, "");
-    password_input.attributes.insert("type".into(), "password".into());
+    password_input
+        .attributes
+        .insert("type".into(), "password".into());
 
     let mut probe = TableProbe {
         elements: HashMap::from([
@@ -113,16 +123,28 @@ fn detector_captures_invalid_credentials_evidence() {
     assert_eq!(signal.kind, ErrorKind::InvalidCredentials);
     assert_eq!(signal.inner_html, "Invalid credentials, please try again");
     assert!(signal.outer_html.starts_with("<div>"));
-    assert!(signal.matched_pattern.to_lowercase().contains("invalid credentials"));
+    assert!(signal
+        .matched_pattern
+        .to_lowercase()
+        .contains("invalid credentials"));
 
     let settings = detector.settings();
     assert!(settings.invalid_account_enabled);
-    assert_eq!(settings.invalid_error_selector.as_deref(), Some("div.alert-danger"));
+    assert_eq!(
+        settings.invalid_error_selector.as_deref(),
+        Some("div.alert-danger")
+    );
 }
 
 #[test]
 fn detector_truncates_outer_html_to_limit() {
-    let mut error_box = element("div.captcha-error", "div", true, true, "captcha verification failed");
+    let mut error_box = element(
+        "div.captcha-error",
+        "div",
+        true,
+        true,
+        "captcha verification failed",
+    );
     error_box.outer_html = format!("<div>{}</div>", "x".repeat(2000));
     let mut probe = TableProbe {
         elements: HashMap::from([("div.captcha-error".to_string(), error_box)]),

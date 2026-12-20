@@ -15,9 +15,9 @@ pub mod pipeline;
 pub mod prompts;
 
 pub use agent_browser::{
-    capture_accessibility_tree, capture_plan, normalize_args, parse_snapshot,
-    patch_extensions, patch_rektcaptcha_defaults, shell_command, shell_command_with,
-    workflow_commands, AgentBrowserRunner, CaptureOptions, CapturePlan, ChainStyle, CommandOutcome,
+    capture_accessibility_tree, capture_plan, normalize_args, parse_snapshot, patch_extensions,
+    patch_rektcaptcha_defaults, shell_command, shell_command_with, workflow_commands,
+    AgentBrowserRunner, CaptureOptions, CapturePlan, ChainStyle, CommandOutcome,
     DEVELOPER_MODE_SCRIPT, SESSION_NAME, STEALTH_ARGS,
 };
 pub use ask::{ask_ai, AiRequest, AiSettings};

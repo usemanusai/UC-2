@@ -81,11 +81,7 @@ impl TaskApi {
     ///
     /// `params` are merged into the task object after `type`, so a caller can
     /// override the type key exactly as the Python `**kwargs` spread does.
-    pub async fn solve(
-        &self,
-        task_type: &str,
-        params: Map<String, Value>,
-    ) -> CaptchaResult<Value> {
+    pub async fn solve(&self, task_type: &str, params: Map<String, Value>) -> CaptchaResult<Value> {
         let mut task = Map::new();
         task.insert("type".to_string(), Value::String(task_type.to_string()));
         for (key, value) in params {
@@ -103,11 +99,7 @@ impl TaskApi {
         let task_id = match created.get("taskId") {
             Some(Value::String(id)) => id.clone(),
             Some(Value::Number(id)) => id.to_string(),
-            _ => {
-                return Err(CaptchaError::MissingField {
-                    field: "taskId",
-                })
-            }
+            _ => return Err(CaptchaError::MissingField { field: "taskId" }),
         };
 
         for _ in 0..self.poll_attempts {
@@ -153,10 +145,7 @@ impl TaskApi {
 }
 
 fn ensure_success(response: &Value) -> CaptchaResult<()> {
-    let error_id = response
-        .get("errorId")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+    let error_id = response.get("errorId").and_then(Value::as_i64).unwrap_or(0);
     if error_id == 0 {
         return Ok(());
     }
@@ -192,11 +181,7 @@ impl CapsolverApi {
     }
 
     /// Solve one task.
-    pub async fn solve(
-        &self,
-        task_type: &str,
-        params: Map<String, Value>,
-    ) -> CaptchaResult<Value> {
+    pub async fn solve(&self, task_type: &str, params: Map<String, Value>) -> CaptchaResult<Value> {
         self.0.solve(task_type, params).await
     }
 
@@ -221,11 +206,7 @@ impl TwoCaptchaApi {
     }
 
     /// Solve one task.
-    pub async fn solve(
-        &self,
-        task_type: &str,
-        params: Map<String, Value>,
-    ) -> CaptchaResult<Value> {
+    pub async fn solve(&self, task_type: &str, params: Map<String, Value>) -> CaptchaResult<Value> {
         self.0.solve(task_type, params).await
     }
 
@@ -250,11 +231,7 @@ impl AntiCaptchaApi {
     }
 
     /// Solve one task.
-    pub async fn solve(
-        &self,
-        task_type: &str,
-        params: Map<String, Value>,
-    ) -> CaptchaResult<Value> {
+    pub async fn solve(&self, task_type: &str, params: Map<String, Value>) -> CaptchaResult<Value> {
         self.0.solve(task_type, params).await
     }
 
@@ -279,7 +256,9 @@ pub(crate) mod test_support {
     pub async fn scripted_server(
         responses: Vec<&'static str>,
     ) -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind test server");
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test server");
         let address = listener.local_addr().expect("local address");
         let captured = Arc::new(Mutex::new(Vec::new()));
         let captured_for_task = Arc::clone(&captured);
@@ -332,7 +311,10 @@ pub(crate) mod test_support {
     }
 
     fn find_headers_end(buffer: &[u8]) -> Option<usize> {
-        buffer.windows(4).position(|window| window == b"\r\n\r\n").map(|index| index + 4)
+        buffer
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .map(|index| index + 4)
     }
 
     /// Poll cadence used by tests so the 30-poll budget finishes instantly.
@@ -384,14 +366,20 @@ mod tests {
 
     #[tokio::test]
     async fn caller_params_override_task_type() {
-        let (base_url, captured, handle) =
-            scripted_server(vec![r#"{"errorId":0,"taskId":"t"}"#, r#"{"status":"ready","solution":{}}"#]).await;
+        let (base_url, captured, handle) = scripted_server(vec![
+            r#"{"errorId":0,"taskId":"t"}"#,
+            r#"{"status":"ready","solution":{}}"#,
+        ])
+        .await;
         let (interval, attempts) = fast_polling(2);
         let api = TaskApi::with_client(reqwest::Client::new(), "k", base_url)
             .with_polling(interval, attempts);
-        api.solve("ignored", params(&[("type", Value::String("Custom".into()))]))
-            .await
-            .expect("solution");
+        api.solve(
+            "ignored",
+            params(&[("type", Value::String("Custom".into()))]),
+        )
+        .await
+        .expect("solution");
         handle.await.expect("server task");
         let requests = captured.lock().await;
         assert!(requests[0].contains("\"type\":\"Custom\""));
@@ -405,7 +393,10 @@ mod tests {
         ])
         .await;
         let api = TaskApi::with_client(reqwest::Client::new(), "bad", base_url);
-        let error = api.solve("ReCaptchaV2Task", Map::new()).await.expect_err("error");
+        let error = api
+            .solve("ReCaptchaV2Task", Map::new())
+            .await
+            .expect_err("error");
         match error {
             CaptchaError::Api {
                 error_id,
@@ -445,12 +436,18 @@ mod tests {
 
     #[tokio::test]
     async fn ready_response_without_solution_is_missing_field() {
-        let (base_url, _captured, handle) =
-            scripted_server(vec![r#"{"errorId":0,"taskId":"t"}"#, r#"{"status":"ready"}"#]).await;
+        let (base_url, _captured, handle) = scripted_server(vec![
+            r#"{"errorId":0,"taskId":"t"}"#,
+            r#"{"status":"ready"}"#,
+        ])
+        .await;
         let (interval, attempts) = fast_polling(1);
         let api = TaskApi::with_client(reqwest::Client::new(), "k", base_url)
             .with_polling(interval, attempts);
-        let error = api.solve("task", Map::new()).await.expect_err("missing solution");
+        let error = api
+            .solve("task", Map::new())
+            .await
+            .expect_err("missing solution");
         assert!(matches!(
             error,
             CaptchaError::MissingField { field: "solution" }

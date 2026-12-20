@@ -150,9 +150,10 @@ impl DiscoveryManager {
                 .map_err(|error| format!("creating {}: {error}", parent.display()))?;
         }
         let connection = self.connection().map_err(|error| error.to_string())?;
-        self.ensure_table(&connection).map_err(|error| error.to_string())?;
-        let document = serde_json::to_string(&result.to_gui_dict())
+        self.ensure_table(&connection)
             .map_err(|error| error.to_string())?;
+        let document =
+            serde_json::to_string(&result.to_gui_dict()).map_err(|error| error.to_string())?;
         connection
             .execute(
                 "INSERT INTO discovery_results (target_url, result_json, discovered_at) \
@@ -185,7 +186,9 @@ fn now_seconds() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{agent_runner, discovery_payload, agent_reply, npx_shim, MockHttpServer};
+    use crate::test_support::{
+        agent_reply, agent_runner, discovery_payload, npx_shim, MockHttpServer,
+    };
     use serde_json::json;
 
     fn capture_for(target: &str) -> CaptureOptions {
@@ -260,7 +263,9 @@ mod tests {
         let messages = std::sync::Mutex::new(Vec::new());
         let log = |message: &str| messages.lock().expect("lock").push(message.to_string());
         assert!(manager.run("http://127.0.0.1:1/nope", &log).await.is_none());
-        assert!(manager.get_cached_result("http://127.0.0.1:1/nope").is_none());
+        assert!(manager
+            .get_cached_result("http://127.0.0.1:1/nope")
+            .is_none());
         assert!(messages
             .lock()
             .expect("lock")

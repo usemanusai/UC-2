@@ -87,7 +87,9 @@ impl SessionIsolationManager {
             .map_err(|error| BrowserError::DevTools(format!("session registry: {error}")))?;
         connection
             .execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")
-            .map_err(|error| BrowserError::DevTools(format!("session registry pragmas: {error}")))?;
+            .map_err(|error| {
+                BrowserError::DevTools(format!("session registry pragmas: {error}"))
+            })?;
         Ok(connection)
     }
 
@@ -517,8 +519,14 @@ mod tests {
     fn session_key_is_the_md5_prefix() {
         assert_eq!(session_key("abc"), "900150983cd2");
         assert_eq!(session_key("alice@example.com").len(), 12);
-        assert_eq!(session_key("alice@example.com"), session_key("alice@example.com"));
-        assert_ne!(session_key("alice@example.com"), session_key("bob@example.com"));
+        assert_eq!(
+            session_key("alice@example.com"),
+            session_key("alice@example.com")
+        );
+        assert_ne!(
+            session_key("alice@example.com"),
+            session_key("bob@example.com")
+        );
     }
 
     #[test]
@@ -554,11 +562,10 @@ mod tests {
             .get_isolated_session("alice@example.com", true, "Profile 1", &project)
             .expect("isolated");
 
-        assert_eq!(
-            isolated.session_id,
-            session_key("alice@example.com")
-        );
-        assert!(isolated.data_dir.ends_with(format!("session_{}", isolated.session_id)));
+        assert_eq!(isolated.session_id, session_key("alice@example.com"));
+        assert!(isolated
+            .data_dir
+            .ends_with(format!("session_{}", isolated.session_id)));
         assert_eq!(
             isolated.extension_arg.as_deref(),
             Some(format!("--load-extension={}", ext.display()).as_str())

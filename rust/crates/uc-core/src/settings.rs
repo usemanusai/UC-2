@@ -20,8 +20,7 @@ pub const SETTINGS_RELATIVE: &str = "engine/registry/settings.json";
 pub const BACKUP_SUFFIX: &str = ".bak";
 
 /// Default OpenRouter model, exactly as the reference stores it.
-pub const DEFAULT_OPENROUTER_MODEL: &str =
-    "google/gemini-2.0-flash-lite-preview-02-05:free";
+pub const DEFAULT_OPENROUTER_MODEL: &str = "google/gemini-2.0-flash-lite-preview-02-05:free";
 
 /// Default Claude-proxy model.
 pub const DEFAULT_CLAUDE_PROXY_MODEL: &str = "gemini-3-flash";
@@ -155,7 +154,10 @@ pub fn load_document(
     }
 }
 
-fn read_document(path: &Path, cipher: &dyn SettingsCipher) -> Result<Map<String, Value>, SettingsError> {
+fn read_document(
+    path: &Path,
+    cipher: &dyn SettingsCipher,
+) -> Result<Map<String, Value>, SettingsError> {
     let stored = std::fs::read_to_string(path).map_err(|source| SettingsError::Io {
         path: path.display().to_string(),
         source,
@@ -164,9 +166,7 @@ fn read_document(path: &Path, cipher: &dyn SettingsCipher) -> Result<Map<String,
     if trimmed.is_empty() {
         return Err(SettingsError::Json("document is empty".to_string()));
     }
-    let plain = cipher
-        .decrypt(trimmed)
-        .map_err(SettingsError::Cipher)?;
+    let plain = cipher.decrypt(trimmed).map_err(SettingsError::Cipher)?;
     let value: Value =
         serde_json::from_str(&plain).map_err(|error| SettingsError::Json(error.to_string()))?;
     match value {
@@ -441,55 +441,127 @@ impl GuiSettings {
         let mut extra: BTreeMap<String, Value> = BTreeMap::new();
         for (key, value) in document {
             match key.as_str() {
-                "var_inner_html_capture" => settings.inner_html_capture = as_bool(value, settings.inner_html_capture),
-                "var_outer_html_capture" => settings.outer_html_capture = as_bool(value, settings.outer_html_capture),
-                "var_cleanup_enabled" => settings.cleanup_enabled = as_bool(value, settings.cleanup_enabled),
-                "var_telegram_enabled" => settings.telegram_enabled = as_bool(value, settings.telegram_enabled),
+                "var_inner_html_capture" => {
+                    settings.inner_html_capture = as_bool(value, settings.inner_html_capture)
+                }
+                "var_outer_html_capture" => {
+                    settings.outer_html_capture = as_bool(value, settings.outer_html_capture)
+                }
+                "var_cleanup_enabled" => {
+                    settings.cleanup_enabled = as_bool(value, settings.cleanup_enabled)
+                }
+                "var_telegram_enabled" => {
+                    settings.telegram_enabled = as_bool(value, settings.telegram_enabled)
+                }
                 "capture_telegram_bot_token" => settings.telegram_bot_token = as_string(value),
                 "capture_telegram_chat_id" => settings.telegram_chat_id = as_string(value),
-                "var_proxy_enabled" => settings.proxy_enabled = as_bool(value, settings.proxy_enabled),
-                "var_dynamic_proxy_enabled" => settings.dynamic_proxy_enabled = as_bool(value, settings.dynamic_proxy_enabled),
+                "var_proxy_enabled" => {
+                    settings.proxy_enabled = as_bool(value, settings.proxy_enabled)
+                }
+                "var_dynamic_proxy_enabled" => {
+                    settings.dynamic_proxy_enabled = as_bool(value, settings.dynamic_proxy_enabled)
+                }
                 "var_proxy_source_url" => settings.proxy_source_url = as_string(value),
-                "var_proxy_fetch_interval" => settings.proxy_fetch_interval = as_int(value, settings.proxy_fetch_interval),
-                "var_load_extensions" => settings.load_extensions = as_bool(value, settings.load_extensions),
-                "var_disable_notifications" => settings.disable_notifications = as_bool(value, settings.disable_notifications),
-                "var_disable_infobars" => settings.disable_infobars = as_bool(value, settings.disable_infobars),
-                "var_start_maximized" => settings.start_maximized = as_bool(value, settings.start_maximized),
-                "var_disable_extensions_option" => settings.disable_extensions_option = as_bool(value, settings.disable_extensions_option),
+                "var_proxy_fetch_interval" => {
+                    settings.proxy_fetch_interval = as_int(value, settings.proxy_fetch_interval)
+                }
+                "var_load_extensions" => {
+                    settings.load_extensions = as_bool(value, settings.load_extensions)
+                }
+                "var_disable_notifications" => {
+                    settings.disable_notifications = as_bool(value, settings.disable_notifications)
+                }
+                "var_disable_infobars" => {
+                    settings.disable_infobars = as_bool(value, settings.disable_infobars)
+                }
+                "var_start_maximized" => {
+                    settings.start_maximized = as_bool(value, settings.start_maximized)
+                }
+                "var_disable_extensions_option" => {
+                    settings.disable_extensions_option =
+                        as_bool(value, settings.disable_extensions_option)
+                }
                 "var_headless" => settings.headless = as_bool(value, settings.headless),
-                "var_custom_user_agents" => settings.custom_user_agents = as_bool(value, settings.custom_user_agents),
-                "var_enable_mouse_clicks" => settings.enable_mouse_clicks = as_bool(value, settings.enable_mouse_clicks),
-                "var_incognito_mode" => settings.incognito_mode = as_bool(value, settings.incognito_mode),
-                "var_tab_nav_enabled" => settings.tab_nav_enabled = as_bool(value, settings.tab_nav_enabled),
-                "var_tab_nav_max_tabs" => settings.tab_nav_max_tabs = as_int(value, settings.tab_nav_max_tabs),
-                "var_tab_nav_pause_ms" => settings.tab_nav_pause_ms = as_int(value, settings.tab_nav_pause_ms),
-                "var_tab_nav_arrow_keys" => settings.tab_nav_arrow_keys = as_bool(value, settings.tab_nav_arrow_keys),
-                "var_tab_nav_esc_first" => settings.tab_nav_esc_first = as_bool(value, settings.tab_nav_esc_first),
-                "var_invalid_account_enabled" => settings.invalid_account_enabled = as_bool(value, settings.invalid_account_enabled),
-                "var_captcha_wrong_enabled" => settings.captcha_wrong_enabled = as_bool(value, settings.captcha_wrong_enabled),
-                "var_heuristic_invalid_enabled" => settings.heuristic_invalid_enabled = as_bool(value, settings.heuristic_invalid_enabled),
-                "var_heuristic_captcha_enabled" => settings.heuristic_captcha_enabled = as_bool(value, settings.heuristic_captcha_enabled),
-                "var_heuristic_valid_enabled" => settings.heuristic_valid_enabled = as_bool(value, settings.heuristic_valid_enabled),
-                "var_static_link_validation" => settings.static_link_validation = as_bool(value, settings.static_link_validation),
+                "var_custom_user_agents" => {
+                    settings.custom_user_agents = as_bool(value, settings.custom_user_agents)
+                }
+                "var_enable_mouse_clicks" => {
+                    settings.enable_mouse_clicks = as_bool(value, settings.enable_mouse_clicks)
+                }
+                "var_incognito_mode" => {
+                    settings.incognito_mode = as_bool(value, settings.incognito_mode)
+                }
+                "var_tab_nav_enabled" => {
+                    settings.tab_nav_enabled = as_bool(value, settings.tab_nav_enabled)
+                }
+                "var_tab_nav_max_tabs" => {
+                    settings.tab_nav_max_tabs = as_int(value, settings.tab_nav_max_tabs)
+                }
+                "var_tab_nav_pause_ms" => {
+                    settings.tab_nav_pause_ms = as_int(value, settings.tab_nav_pause_ms)
+                }
+                "var_tab_nav_arrow_keys" => {
+                    settings.tab_nav_arrow_keys = as_bool(value, settings.tab_nav_arrow_keys)
+                }
+                "var_tab_nav_esc_first" => {
+                    settings.tab_nav_esc_first = as_bool(value, settings.tab_nav_esc_first)
+                }
+                "var_invalid_account_enabled" => {
+                    settings.invalid_account_enabled =
+                        as_bool(value, settings.invalid_account_enabled)
+                }
+                "var_captcha_wrong_enabled" => {
+                    settings.captcha_wrong_enabled = as_bool(value, settings.captcha_wrong_enabled)
+                }
+                "var_heuristic_invalid_enabled" => {
+                    settings.heuristic_invalid_enabled =
+                        as_bool(value, settings.heuristic_invalid_enabled)
+                }
+                "var_heuristic_captcha_enabled" => {
+                    settings.heuristic_captcha_enabled =
+                        as_bool(value, settings.heuristic_captcha_enabled)
+                }
+                "var_heuristic_valid_enabled" => {
+                    settings.heuristic_valid_enabled =
+                        as_bool(value, settings.heuristic_valid_enabled)
+                }
+                "var_static_link_validation" => {
+                    settings.static_link_validation =
+                        as_bool(value, settings.static_link_validation)
+                }
                 "var_use_database" => settings.use_database = as_bool(value, settings.use_database),
-                "var_capture_screenshot" => settings.capture_screenshot = as_bool(value, settings.capture_screenshot),
-                "var_use_same_session" => settings.use_same_session = as_bool(value, settings.use_same_session),
+                "var_capture_screenshot" => {
+                    settings.capture_screenshot = as_bool(value, settings.capture_screenshot)
+                }
+                "var_use_same_session" => {
+                    settings.use_same_session = as_bool(value, settings.use_same_session)
+                }
                 "var_openrouter_keys" => settings.openrouter_keys = as_string(value),
                 "var_openrouter_model" => settings.openrouter_model = as_string(value),
-                "var_claude_proxy_enabled" => settings.claude_proxy_enabled = as_bool(value, settings.claude_proxy_enabled),
+                "var_claude_proxy_enabled" => {
+                    settings.claude_proxy_enabled = as_bool(value, settings.claude_proxy_enabled)
+                }
                 "var_claude_proxy_url" => settings.claude_proxy_url = as_string(value),
                 "var_claude_proxy_model" => settings.claude_proxy_model = as_string(value),
                 "var_proxy_list_path" => settings.proxy_list_path = as_string(value),
                 "var_cookie_list_path" => settings.cookie_list_path = as_string(value),
                 "var_isolation" => settings.isolation = as_bool(value, settings.isolation),
-                "var_developer_mode" => settings.developer_mode = as_bool(value, settings.developer_mode),
+                "var_developer_mode" => {
+                    settings.developer_mode = as_bool(value, settings.developer_mode)
+                }
                 "var_jitter" => settings.jitter = as_bool(value, settings.jitter),
                 "var_reinstall" => settings.reinstall = as_bool(value, settings.reinstall),
                 "var_hwid_spoof" => settings.hwid_spoof = as_bool(value, settings.hwid_spoof),
-                "var_rektcaptcha_enabled" => settings.rektcaptcha_enabled = as_bool(value, settings.rektcaptcha_enabled),
+                "var_rektcaptcha_enabled" => {
+                    settings.rektcaptcha_enabled = as_bool(value, settings.rektcaptcha_enabled)
+                }
                 "var_driver_mode" => settings.driver_mode = as_string(value),
-                "var_log_ingestion_enabled" => settings.log_ingestion_enabled = as_bool(value, settings.log_ingestion_enabled),
-                "var_log_ingestion_isolate" => settings.log_ingestion_isolate = as_bool(value, settings.log_ingestion_isolate),
+                "var_log_ingestion_enabled" => {
+                    settings.log_ingestion_enabled = as_bool(value, settings.log_ingestion_enabled)
+                }
+                "var_log_ingestion_isolate" => {
+                    settings.log_ingestion_isolate = as_bool(value, settings.log_ingestion_isolate)
+                }
                 _ => {
                     extra.insert(key.clone(), value.clone());
                 }
@@ -522,17 +594,32 @@ impl GuiSettings {
         set("var_outer_html_capture", self.outer_html_capture.into());
         set("var_cleanup_enabled", self.cleanup_enabled.into());
         set("var_telegram_enabled", self.telegram_enabled.into());
-        set("capture_telegram_bot_token", self.telegram_bot_token.clone().into());
-        set("capture_telegram_chat_id", self.telegram_chat_id.clone().into());
+        set(
+            "capture_telegram_bot_token",
+            self.telegram_bot_token.clone().into(),
+        );
+        set(
+            "capture_telegram_chat_id",
+            self.telegram_chat_id.clone().into(),
+        );
         set("var_proxy_enabled", self.proxy_enabled.into());
-        set("var_dynamic_proxy_enabled", self.dynamic_proxy_enabled.into());
+        set(
+            "var_dynamic_proxy_enabled",
+            self.dynamic_proxy_enabled.into(),
+        );
         set("var_proxy_source_url", self.proxy_source_url.clone().into());
         set("var_proxy_fetch_interval", self.proxy_fetch_interval.into());
         set("var_load_extensions", self.load_extensions.into());
-        set("var_disable_notifications", self.disable_notifications.into());
+        set(
+            "var_disable_notifications",
+            self.disable_notifications.into(),
+        );
         set("var_disable_infobars", self.disable_infobars.into());
         set("var_start_maximized", self.start_maximized.into());
-        set("var_disable_extensions_option", self.disable_extensions_option.into());
+        set(
+            "var_disable_extensions_option",
+            self.disable_extensions_option.into(),
+        );
         set("var_headless", self.headless.into());
         set("var_custom_user_agents", self.custom_user_agents.into());
         set("var_enable_mouse_clicks", self.enable_mouse_clicks.into());
@@ -542,12 +629,30 @@ impl GuiSettings {
         set("var_tab_nav_pause_ms", self.tab_nav_pause_ms.into());
         set("var_tab_nav_arrow_keys", self.tab_nav_arrow_keys.into());
         set("var_tab_nav_esc_first", self.tab_nav_esc_first.into());
-        set("var_invalid_account_enabled", self.invalid_account_enabled.into());
-        set("var_captcha_wrong_enabled", self.captcha_wrong_enabled.into());
-        set("var_heuristic_invalid_enabled", self.heuristic_invalid_enabled.into());
-        set("var_heuristic_captcha_enabled", self.heuristic_captcha_enabled.into());
-        set("var_heuristic_valid_enabled", self.heuristic_valid_enabled.into());
-        set("var_static_link_validation", self.static_link_validation.into());
+        set(
+            "var_invalid_account_enabled",
+            self.invalid_account_enabled.into(),
+        );
+        set(
+            "var_captcha_wrong_enabled",
+            self.captcha_wrong_enabled.into(),
+        );
+        set(
+            "var_heuristic_invalid_enabled",
+            self.heuristic_invalid_enabled.into(),
+        );
+        set(
+            "var_heuristic_captcha_enabled",
+            self.heuristic_captcha_enabled.into(),
+        );
+        set(
+            "var_heuristic_valid_enabled",
+            self.heuristic_valid_enabled.into(),
+        );
+        set(
+            "var_static_link_validation",
+            self.static_link_validation.into(),
+        );
         set("var_use_database", self.use_database.into());
         set("var_capture_screenshot", self.capture_screenshot.into());
         set("var_use_same_session", self.use_same_session.into());
@@ -555,7 +660,10 @@ impl GuiSettings {
         set("var_openrouter_model", self.openrouter_model.clone().into());
         set("var_claude_proxy_enabled", self.claude_proxy_enabled.into());
         set("var_claude_proxy_url", self.claude_proxy_url.clone().into());
-        set("var_claude_proxy_model", self.claude_proxy_model.clone().into());
+        set(
+            "var_claude_proxy_model",
+            self.claude_proxy_model.clone().into(),
+        );
         set("var_proxy_list_path", self.proxy_list_path.clone().into());
         set("var_cookie_list_path", self.cookie_list_path.clone().into());
         set("var_isolation", self.isolation.into());
@@ -565,8 +673,14 @@ impl GuiSettings {
         set("var_hwid_spoof", self.hwid_spoof.into());
         set("var_rektcaptcha_enabled", self.rektcaptcha_enabled.into());
         set("var_driver_mode", self.driver_mode.clone().into());
-        set("var_log_ingestion_enabled", self.log_ingestion_enabled.into());
-        set("var_log_ingestion_isolate", self.log_ingestion_isolate.into());
+        set(
+            "var_log_ingestion_enabled",
+            self.log_ingestion_enabled.into(),
+        );
+        set(
+            "var_log_ingestion_isolate",
+            self.log_ingestion_isolate.into(),
+        );
         document
     }
 }
@@ -623,7 +737,10 @@ mod tests {
         document.insert("var_developer_mode".to_string(), Value::Bool(true));
         document.insert("var_load_extensions".to_string(), Value::Bool(false));
         let settings = GuiSettings::from_document(&document);
-        assert!(settings.load_extensions, "developer mode repairs the stale flag");
+        assert!(
+            settings.load_extensions,
+            "developer mode repairs the stale flag"
+        );
 
         let mut document = Map::new();
         document.insert("var_developer_mode".to_string(), Value::Bool(false));
@@ -668,11 +785,13 @@ mod tests {
 
     #[test]
     fn a_document_round_trip_keeps_every_modelled_key() {
-        let mut settings = GuiSettings::default();
-        settings.headless = true;
-        settings.telegram_enabled = true;
-        settings.telegram_chat_id = "42".to_string();
-        settings.tab_nav_max_tabs = 7;
+        let settings = GuiSettings {
+            headless: true,
+            telegram_enabled: true,
+            telegram_chat_id: "42".to_string(),
+            tab_nav_max_tabs: 7,
+            ..GuiSettings::default()
+        };
         let document = settings.to_document();
         let reloaded = GuiSettings::from_document(&document);
         assert_eq!(reloaded, settings);
@@ -726,7 +845,10 @@ mod tests {
         let loaded = load_document(&path, &PlainCipher).expect("load");
         assert_eq!(loaded.origin, SettingsOrigin::Defaults);
         assert!(loaded.document.is_empty());
-        assert_eq!(GuiSettings::from_document(&loaded.document), GuiSettings::default());
+        assert_eq!(
+            GuiSettings::from_document(&loaded.document),
+            GuiSettings::default()
+        );
     }
 
     #[test]

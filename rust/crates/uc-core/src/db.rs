@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use rusqlite::{Connection, OpenFlags, Row as SqliteRow, types::ValueRef};
+use rusqlite::{types::ValueRef, Connection, OpenFlags, Row as SqliteRow};
 use serde_json::Value as JsonValue;
 use tokio::sync::Semaphore;
 use tracing::info;
@@ -131,7 +131,9 @@ impl DbRow {
                 Ok(ValueRef::Null) => JsonValue::Null,
                 Ok(ValueRef::Integer(v)) => JsonValue::from(v),
                 Ok(ValueRef::Real(v)) => JsonValue::from(v),
-                Ok(ValueRef::Text(bytes)) => JsonValue::String(String::from_utf8_lossy(bytes).into()),
+                Ok(ValueRef::Text(bytes)) => {
+                    JsonValue::String(String::from_utf8_lossy(bytes).into())
+                }
                 Ok(ValueRef::Blob(bytes)) => JsonValue::String(hex_encode(bytes)),
                 Err(_) => JsonValue::Null,
             };
@@ -177,8 +179,7 @@ pub struct PooledConnection {
 impl PooledConnection {
     /// Borrow the underlying connection.
     pub fn connection(&mut self) -> UcResult<&mut Connection> {
-        self
-            .conn
+        self.conn
             .as_mut()
             .ok_or_else(|| UcError::Database("pooled connection already released".to_string()))
     }
@@ -206,16 +207,14 @@ impl PooledConnection {
         let conn = self.connection()?;
         let bound: Vec<Box<dyn rusqlite::ToSql>> = params.iter().map(SqlParam::bind).collect();
         let refs: Vec<&dyn rusqlite::ToSql> = bound.iter().map(|b| b.as_ref()).collect();
-        conn
-            .execute(sql, refs.as_slice())
+        conn.execute(sql, refs.as_slice())
             .map_err(|e| UcError::Database(e.to_string()))
     }
 
     /// Commit the open transaction (rusqlite autocommits single statements,
     /// this is required after explicit `BEGIN`).
     pub fn commit(&mut self) -> UcResult<()> {
-        self
-            .connection()?
+        self.connection()?
             .execute_batch("COMMIT;")
             .map_err(|e| UcError::Database(e.to_string()))
     }
@@ -261,7 +260,10 @@ impl DatabasePool {
     }
 
     /// Override or extend the pragma set before initialisation.
-    pub fn with_pragmas(pool: &Arc<Self>, pragmas: impl IntoIterator<Item = (String, String)>) -> Arc<Self> {
+    pub fn with_pragmas(
+        pool: &Arc<Self>,
+        pragmas: impl IntoIterator<Item = (String, String)>,
+    ) -> Arc<Self> {
         let mut merged = default_pragmas();
         for (key, value) in pragmas {
             if let Some(existing) = merged.iter_mut().find(|(k, _)| k == &key) {
@@ -316,8 +318,7 @@ impl DatabasePool {
         )
         .map_err(|e| UcError::Database(e.to_string()))?;
         for (pragma, value) in &self.pragmas {
-            conn
-                .execute_batch(&format!("PRAGMA {pragma} = {value}"))
+            conn.execute_batch(&format!("PRAGMA {pragma} = {value}"))
                 .map_err(|e| UcError::Database(e.to_string()))?;
         }
         Ok(conn)
@@ -370,18 +371,15 @@ impl DatabasePool {
     ) -> UcResult<()> {
         let mut guard = self.acquire().await?;
         let conn = guard.connection()?;
-        conn
-            .execute_batch("BEGIN;")
+        conn.execute_batch("BEGIN;")
             .map_err(|e| UcError::Database(e.to_string()))?;
         for params in parameter_sets {
             let bound: Vec<Box<dyn rusqlite::ToSql>> = params.iter().map(SqlParam::bind).collect();
             let refs: Vec<&dyn rusqlite::ToSql> = bound.iter().map(|b| b.as_ref()).collect();
-            conn
-                .execute(sql, refs.as_slice())
+            conn.execute(sql, refs.as_slice())
                 .map_err(|e| UcError::Database(e.to_string()))?;
         }
-        conn
-            .execute_batch("COMMIT;")
+        conn.execute_batch("COMMIT;")
             .map_err(|e| UcError::Database(e.to_string()))?;
         Ok(())
     }
@@ -424,7 +422,9 @@ impl SyncPool {
             .ok_or_else(|| UcError::Database("sync pool connection already closed".to_string()))?;
         let bound: Vec<Box<dyn rusqlite::ToSql>> = params.iter().map(SqlParam::bind).collect();
         let refs: Vec<&dyn rusqlite::ToSql> = bound.iter().map(|b| b.as_ref()).collect();
-        let mut statement = conn.prepare(sql).map_err(|e| UcError::Database(e.to_string()))?;
+        let mut statement = conn
+            .prepare(sql)
+            .map_err(|e| UcError::Database(e.to_string()))?;
         let mut rows = statement
             .query(refs.as_slice())
             .map_err(|e| UcError::Database(e.to_string()))?;
@@ -460,8 +460,7 @@ pub fn init_pool(db_path: impl AsRef<Path>) -> UcResult<()> {
     }
     let conn = Connection::open(path).map_err(|e| UcError::Database(e.to_string()))?;
     for (pragma, value) in default_pragmas() {
-        conn
-            .execute_batch(&format!("PRAGMA {pragma} = {value}"))
+        conn.execute_batch(&format!("PRAGMA {pragma} = {value}"))
             .map_err(|e| UcError::Database(e.to_string()))?;
     }
     let pool = Arc::new(SyncPool {

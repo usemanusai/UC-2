@@ -198,7 +198,10 @@ impl CredentialFileDetector {
     }
 
     /// Parse `path`, surfacing I/O failures to the caller.
-    pub fn try_parse(path: impl AsRef<Path>, encoding: &str) -> std::io::Result<Vec<CredentialPair>> {
+    pub fn try_parse(
+        path: impl AsRef<Path>,
+        encoding: &str,
+    ) -> std::io::Result<Vec<CredentialPair>> {
         let text = Self::read_text(path, encoding)?;
         Ok(Self::parse_text(&text))
     }
@@ -213,7 +216,10 @@ impl CredentialFileDetector {
         let mut block_password: Option<String> = None;
         let mut in_block = false;
 
-        let emit = |login: &str, password: &str, seen: &mut Vec<(String, String)>, results: &mut Vec<CredentialPair>| {
+        let emit = |login: &str,
+                    password: &str,
+                    seen: &mut Vec<(String, String)>,
+                    results: &mut Vec<CredentialPair>| {
             let login = login.trim();
             let password = password.trim();
             if !Self::is_valid_login(login) || !Self::is_valid_password(password) {
@@ -424,7 +430,9 @@ fn decode(bytes: &[u8], encoding: &str) -> Option<String> {
     match encoding.to_lowercase().as_str() {
         "utf-8" | "utf8" => std::str::from_utf8(bytes).ok().map(str::to_string),
         "utf-16" | "utf16" => decode_utf16(bytes),
-        "latin-1" | "latin1" | "iso-8859-1" => Some(bytes.iter().map(|byte| char::from(*byte)).collect()),
+        "latin-1" | "latin1" | "iso-8859-1" => {
+            Some(bytes.iter().map(|byte| char::from(*byte)).collect())
+        }
         "cp1252" => decode_cp1252(bytes),
         other => decode(bytes, "utf-8").or_else(|| {
             tracing::warn!("[Ingestion] Unknown encoding {other}; falling back to UTF-8");
@@ -440,7 +448,9 @@ fn decode_utf16(bytes: &[u8]) -> Option<String> {
         _ => return None,
     };
     let units: Vec<u16> = payload
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             if little_endian {
                 u16::from_le_bytes([pair[0], pair[1]])
@@ -454,8 +464,9 @@ fn decode_utf16(bytes: &[u8]) -> Option<String> {
 
 fn decode_cp1252(bytes: &[u8]) -> Option<String> {
     const HIGH: [char; 32] = [
-        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}',
-        '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
+        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}',
+        'ž', 'Ÿ',
     ];
     let mut text = String::with_capacity(bytes.len());
     for byte in bytes {
@@ -477,7 +488,13 @@ mod tests {
         let text = "alice@example.com:hunter2\nbob@example.com\tcorrect horse\ncarol@example.com|s3cret!\n";
         let pairs = CredentialFileDetector::parse_text(text);
         assert_eq!(pairs.len(), 3);
-        assert_eq!(pairs[0], CredentialPair { login: "alice@example.com".into(), password: "hunter2".into() });
+        assert_eq!(
+            pairs[0],
+            CredentialPair {
+                login: "alice@example.com".into(),
+                password: "hunter2".into()
+            }
+        );
         assert_eq!(pairs[1].login, "bob@example.com");
         assert_eq!(pairs[2].password, "s3cret!");
     }
@@ -502,7 +519,9 @@ mod tests {
 
     #[test]
     fn trailing_block_is_flushed_at_eof() {
-        let pairs = CredentialFileDetector::parse_text("URL: https://x.test\nLogin: x@test.dev\nPassword: final");
+        let pairs = CredentialFileDetector::parse_text(
+            "URL: https://x.test\nLogin: x@test.dev\nPassword: final",
+        );
         assert_eq!(pairs.len(), 1);
     }
 
@@ -571,7 +590,8 @@ mod tests {
 
     #[test]
     fn splits_on_python_line_boundaries() {
-        let text = "a@test.dev:one\u{0c}b@test.dev:two\u{85}c@test.dev:three\u{2028}d@test.dev:four";
+        let text =
+            "a@test.dev:one\u{0c}b@test.dev:two\u{85}c@test.dev:three\u{2028}d@test.dev:four";
         let pairs = CredentialFileDetector::parse_text(text);
         assert_eq!(pairs.len(), 4, "{pairs:?}");
     }
@@ -586,7 +606,10 @@ mod tests {
 
     #[test]
     fn masks_passwords_for_display() {
-        let pair = CredentialPair { login: "a@test.dev".into(), password: "supersecretvalue".into() };
+        let pair = CredentialPair {
+            login: "a@test.dev".into(),
+            password: "supersecretvalue".into(),
+        };
         let masked = pair.masked();
         assert!(masked.starts_with("a@test.dev:********"));
         assert!(!masked.contains("supersecret"));

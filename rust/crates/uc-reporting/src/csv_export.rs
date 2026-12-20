@@ -42,9 +42,7 @@ pub fn export_table_to_csv(
 ) -> ReportingResult<bool> {
     match export_table_to_csv_strict(db_path, table, output_csv_path) {
         Ok(written) => Ok(written),
-        Err(ReportingError::InvalidTableName(name)) => {
-            Err(ReportingError::InvalidTableName(name))
-        }
+        Err(ReportingError::InvalidTableName(name)) => Err(ReportingError::InvalidTableName(name)),
         Err(error) => {
             tracing::error!("Failed to export CSV: {error}");
             Ok(false)
@@ -67,7 +65,11 @@ pub fn export_table_to_csv_strict(
     let conn = Connection::open(db_path)?;
     let mut stmt = conn.prepare(&format!("SELECT * FROM \"{table}\""))?;
 
-    let column_names: Vec<String> = stmt.column_names().into_iter().map(str::to_string).collect();
+    let column_names: Vec<String> = stmt
+        .column_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
     let mut rows_iter = stmt.query([])?;
 
     let mut rows: Vec<Vec<String>> = Vec::new();
@@ -126,9 +128,7 @@ fn write_csv_row<W: Write>(writer: &mut W, fields: &[String]) -> std::io::Result
 
 /// Apply the `csv` module's minimal quoting rules.
 fn quote_field(field: &str) -> String {
-    let needs_quotes = field
-        .chars()
-        .any(|c| matches!(c, ',' | '"' | '\r' | '\n'));
+    let needs_quotes = field.chars().any(|c| matches!(c, ',' | '"' | '\r' | '\n'));
     if !needs_quotes {
         return field.to_string();
     }
@@ -160,10 +160,20 @@ fn python_float_repr(value: f64) -> String {
         return "nan".to_string();
     }
     if value.is_infinite() {
-        return if value.is_sign_positive() { "inf" } else { "-inf" }.to_string();
+        return if value.is_sign_positive() {
+            "inf"
+        } else {
+            "-inf"
+        }
+        .to_string();
     }
     if value == 0.0 {
-        return if value.is_sign_negative() { "-0.0" } else { "0.0" }.to_string();
+        return if value.is_sign_negative() {
+            "-0.0"
+        } else {
+            "0.0"
+        }
+        .to_string();
     }
 
     let magnitude = value.abs();
@@ -282,8 +292,9 @@ mod tests {
     fn rejects_unsafe_table_names() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db_path = fixture_db(dir.path());
-        let error = export_table_to_csv(&db_path, "hits; DROP TABLE hits", dir.path().join("x.csv"))
-            .expect_err("guard");
+        let error =
+            export_table_to_csv(&db_path, "hits; DROP TABLE hits", dir.path().join("x.csv"))
+                .expect_err("guard");
         assert!(matches!(error, ReportingError::InvalidTableName(_)));
     }
 

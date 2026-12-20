@@ -59,12 +59,13 @@ impl CdpSession {
         origin: Option<&str>,
         connect_timeout: Duration,
     ) -> BrowserResult<Self> {
-        let mut request = web_socket_url
-            .into_client_request()
-            .map_err(|error| BrowserError::Cdp {
-                method: "connect".to_string(),
-                message: error.to_string(),
-            })?;
+        let mut request =
+            web_socket_url
+                .into_client_request()
+                .map_err(|error| BrowserError::Cdp {
+                    method: "connect".to_string(),
+                    message: error.to_string(),
+                })?;
         if let Some(origin) = origin {
             let header = HeaderValue::from_str(origin).map_err(|error| BrowserError::Cdp {
                 method: "connect".to_string(),
@@ -212,7 +213,11 @@ impl CdpSession {
     }
 
     /// Evaluate `expression`, returning the by-value result.
-    pub async fn evaluate(&mut self, expression: &str, await_promise: bool) -> BrowserResult<Value> {
+    pub async fn evaluate(
+        &mut self,
+        expression: &str,
+        await_promise: bool,
+    ) -> BrowserResult<Value> {
         let result = self
             .call(
                 "Runtime.evaluate",
@@ -362,7 +367,6 @@ mod tests {
     use crate::launch::LaunchOptions;
     use crate::process::launch;
 
-
     #[tokio::test]
     async fn bounded_connect_times_out_on_a_stalled_handshake() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -394,7 +398,7 @@ mod tests {
 
     #[tokio::test]
     async fn drives_a_real_page_over_cdp() {
-        let _browser_guard = crate::test_support::chrome_test_lock();
+        let _browser_guard = crate::test_support::chrome_test_lock().await;
         let Some(binary) = uc_env::find_chrome_binary() else {
             eprintln!("Chrome not installed; skipping CDP smoke test.");
             return;
@@ -406,17 +410,17 @@ mod tests {
             .with_timeout(Duration::from_secs(60));
 
         let mut browser = launch(&options).await.expect("launch");
-        browser.prune_tabs(None, Some("data:text/html")).await.expect("prune");
+        browser
+            .prune_tabs(None, Some("data:text/html"))
+            .await
+            .expect("prune");
 
         let mut session = CdpSession::attach(&browser, Some("data:text/html"))
             .await
             .expect("attach");
         assert_eq!(session.title().await.expect("title"), "cdp-first");
 
-        let sum = session
-            .evaluate("6 * 7", false)
-            .await
-            .expect("arithmetic");
+        let sum = session.evaluate("6 * 7", false).await.expect("arithmetic");
         assert_eq!(sum, json!(42));
 
         let node = session.query_selector("#q").await.expect("query");

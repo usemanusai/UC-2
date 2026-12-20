@@ -31,7 +31,11 @@ pub struct CleanupConfig {
 
 impl CleanupConfig {
     /// Build from the GUI defaults (300 s / 3600 s / `temp_sessions`).
-    pub fn new(temp_sessions_dir: impl Into<PathBuf>, check_interval_secs: u64, max_session_age_secs: u64) -> Self {
+    pub fn new(
+        temp_sessions_dir: impl Into<PathBuf>,
+        check_interval_secs: u64,
+        max_session_age_secs: u64,
+    ) -> Self {
         Self {
             check_interval: Duration::from_secs(check_interval_secs.max(1)),
             max_session_age: Duration::from_secs(max_session_age_secs.max(1)),
@@ -180,7 +184,9 @@ impl CleanupDaemon {
             let metadata = match std::fs::metadata(&path) {
                 Ok(metadata) => metadata,
                 Err(err) => {
-                    report.errors.push(format!("cannot stat {}: {err}", path.display()));
+                    report
+                        .errors
+                        .push(format!("cannot stat {}: {err}", path.display()));
                     continue;
                 }
             };
@@ -261,7 +267,7 @@ pub fn kill_chrome_processes_for_profile(profile_dir: &Path) -> usize {
     let mut system = System::new();
     system.refresh_processes(ProcessesToUpdate::All, true);
     let mut killed = 0usize;
-    for (_pid, process) in system.processes() {
+    for process in system.processes().values() {
         let name = process.name().to_string_lossy().to_lowercase();
         if !(name.contains("chrome") || name.contains("chromium")) {
             continue;
@@ -300,9 +306,8 @@ pub fn short_path_name(path: &Path) -> Option<String> {
         let mut buffer = vec![0u16; 512];
         // SAFETY: `wide` is NUL-terminated and `buffer` is writable for its
         // full length. The call writes at most `buffer.len()` wide chars.
-        let written = unsafe {
-            GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32)
-        };
+        let written =
+            unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) };
         if written == 0 || written >= buffer.len() as u32 {
             return None;
         }
