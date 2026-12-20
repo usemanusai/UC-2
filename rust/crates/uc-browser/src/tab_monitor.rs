@@ -365,22 +365,23 @@ pub fn started_at() -> String {
         .to_string()
 }
 
-/// Serve canned DevTools endpoints until `accepts` connections have arrived.
+/// Serve canned DevTools endpoints until the test sets `stop`.
 ///
 /// Answers by request path, because the port probe opens an unanswered
 /// connection before every HTTP request the monitor makes.
 #[cfg(test)]
 fn serve_devtools(
     listener: TcpListener,
-    accepts: usize,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     version: &'static str,
     tabs: &'static str,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut served = 0usize;
+        // Serve until the test says it is done, so a starved runner cannot
+        // close the fixture between the port probe and the /json request.
+        let deadline = Instant::now() + Duration::from_secs(30);
         listener.set_nonblocking(true).expect("nonblocking");
-        while served < accepts && Instant::now() < deadline {
+        while !stop.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < deadline {
             let mut stream = match listener.accept() {
                 Ok((stream, _peer)) => stream,
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -389,7 +390,6 @@ fn serve_devtools(
                 }
                 Err(_) => break,
             };
-            served += 1;
             let mut buffer = [0u8; 1024];
             let Ok(read) = stream.read(&mut buffer) else { continue };
             if read == 0 {
@@ -468,9 +468,10 @@ mod tests {
     fn discovery_scans_the_configured_range_and_caches_the_port() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let server = serve_devtools(
             listener,
-            2,
+            stop.clone(),
             r#"{"Browser":"Chrome/159.0.7390.54"}"#,
             "[]",
         );
@@ -480,6 +481,7 @@ mod tests {
             .with_scan_range(port..=port);
         assert_eq!(monitor.find_chrome_port(), Some(port));
         assert_eq!(monitor.candidates().first().copied(), Some(port));
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
         server.join().expect("server");
 
         // A closed port finds nothing.
@@ -496,9 +498,10 @@ mod tests {
     fn a_monitor_run_writes_the_log_and_reports_lines() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let server = serve_devtools(
             listener,
-            3,
+            stop.clone(),
             r#"{"Browser":"Chrome/159"}"#,
             r#"[{"id":"AAAABBBBCCCC","type":"page","url":"https://app.test/a"}]"#,
         );
@@ -518,6 +521,7 @@ mod tests {
         assert!(written.contains("TabMonitor started at"));
         assert!(written.contains("PORT="));
 
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = server.join();
     }
 }
