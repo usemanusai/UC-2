@@ -425,10 +425,15 @@ driven (click/type/frame switch), and closed reliably 20× consecutively.
 - ✅ Tests: coordinate conversion, the `USE_HID_SPOOF` flag, payload coverage of
   every event class, the injection parameters, and the probe result.
 
-### P8-E5 · Selector discoverer (`selector_discoverer.py`, 310)
-- `P8-E5-T1` (M) Candidate generation from DOM snapshot (attributes, labels,
-  nesting), scoring, and stable-selector preference.
-- `P8-E5-T2` (S) Deduplicate against the Tier-1/Tier-2 corpora.
+### P8-E5 · Selector discoverer (`selector_discoverer.py`, 310) — done
+- ✅ `P8-E5-T1` `_extract_dom_via_cdp` + `_heuristic_score` + `_best_selector`
+  in `uc-browser::discoverer`: the reference field set, the stability table, the
+  auto-generated-value regex, per-field scoring with the typeless-input keyword
+  rule and the submit-label list, and the confidence test.
+- ✅ `P8-E5-T2` The AI tier (`_ai_discover`): the 60-element prompt, the
+  `SelectorAi` trait for the caller's client, and the heuristic, AI, best-guess
+  chain with non-fatal AI failure; `uc browser discover` drives it.
+- ✅ `P8-E6` `keyboard_navigator.py` landed earlier as `uc-browser::keyboard_nav`.
 
 ### P8-E6 · Keyboard navigator (`keyboard_navigator.py`, 335)
 - `P8-E6-T1` (M) Tab/arrow/Enter/Escape sequences with configurable pause,
