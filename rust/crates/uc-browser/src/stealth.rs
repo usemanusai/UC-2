@@ -416,8 +416,18 @@ mod tests {
         assert_eq!(report["platform"], json!("Win32"));
         assert_eq!(report["vendor"], json!("Google Inc."));
         assert_eq!(report["languages"], json!(["en-US", "en"]));
-        assert_eq!(report["webglVendor"], json!("Intel Inc."));
-        assert_eq!(report["webglRenderer"], json!("Intel Iris OpenGL Engine"));
+        // Headless Linux runners have no GL context, so the WebGL strings are
+        // only asserted where the browser can create one.
+        if report["webglVendor"].is_string() {
+            assert_eq!(report["webglVendor"], json!("Intel Inc."));
+            assert_eq!(report["webglRenderer"], json!("Intel Iris OpenGL Engine"));
+        } else {
+            assert_eq!(
+                report["webglVendor"],
+                Value::Null,
+                "a missing context must be reported as null, not a spoofed value"
+            );
+        }
         assert!(report["plugins"].as_u64().unwrap_or(0) >= 1);
 
         browser.kill();
