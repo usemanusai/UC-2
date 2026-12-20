@@ -642,7 +642,11 @@ exports CSV, and exits 0.
   out-of-scope with evidence links.
 - `P11-T2` (M) Fuzz targets: selector parser, config converter, discovery
   schema, HTML extraction.
-- `P11-T3` (S) Benchmarks: entropy scan, persistence homology, 10k-row CSV.
+- ✅ `P11-T3` Four dependency-free examples: `entropy_bench` (structural scan
+  over a Python tree, asserting a rescan sees the same files and scores),
+  `persistence_bench` (Vietoris–Rips over a deterministic 200-point cloud),
+  `csv_bench` (CSV and JSON export of a 10 000-row accounts table) and
+  `message_bench` (P10-E5-T1). `cargo test` compiles them, so they cannot rot.
 - `P11-T4` (M) CI: fmt, clippy `-D warnings`, test matrix (Windows/Linux),
   release build artifact.
 - `P11-T5` (S) Security pass: no secret logging, zeroized buffers, path traversal

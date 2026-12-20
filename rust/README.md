@@ -46,6 +46,18 @@ The workspace also sets `[profile.dev] debug = 0` for the same reason: the
 full-debuginfo test artifacts passed 4 GB and filled the build volume during the
 port. Release builds keep their defaults.
 
+## Benchmarks
+
+Four examples measure the paths Phase 11 cares about; none of them pulls in a
+benchmark framework, and `cargo test` compiles all of them:
+
+| Example | Measures |
+|---|---|
+| `cargo run --release --example entropy_bench -p uc-math -- ../..` | structural scan over a Python tree (files, coupling scores, energies) |
+| `cargo run --release --example persistence_bench -p uc-math -- 200` | Vietoris–Rips persistence over a 200-point circle |
+| `cargo run --release --example csv_bench -p uc-reporting -- 10000` | CSV and JSON export of a 10 000-row accounts table |
+| `cargo run --release --example message_bench -p uc-reporting` | Telegram message composition over the reference's 1000-key map |
+
 ## Commands
 
 | Command | Purpose |
