@@ -730,6 +730,24 @@ enum BrowserAction {
         #[arg(long)]
         json: bool,
     },
+    /// Inject hardware-level input through Win32 SendInput (Windows only).
+    Hid {
+        /// Absolute screen X for the cursor move.
+        #[arg(long)]
+        x: Option<i64>,
+        /// Absolute screen Y for the cursor move.
+        #[arg(long)]
+        y: Option<i64>,
+        /// Click after moving: left, right, or none.
+        #[arg(long, default_value = "none")]
+        click: String,
+        /// Text typed as Unicode key events.
+        #[arg(long)]
+        text: Option<String>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Detect and click through a Cloudflare Turnstile or interstitial challenge.
     Cloudflare {
         /// Page to load; defaults to about:blank.
@@ -2025,6 +2043,60 @@ fn browser(action: BrowserAction) -> Result<()> {
                 );
             }
             browser.kill();
+            Ok(())
+        }
+        BrowserAction::Hid {
+            x,
+            y,
+            click,
+            text,
+            json,
+        } => {
+            if !uc_browser::HidEventSpoofer::available() {
+                bail!("SendInput is Windows-only; hardware-level injection is unavailable here");
+            }
+            let spoofer = uc_browser::HidEventSpoofer::new();
+            let mut moved = false;
+            if let (Some(x), Some(y)) = (x, y) {
+                spoofer.move_mouse(x, y, uc_browser::hid::DEFAULT_PATH_DELAY_MS);
+                moved = true;
+            }
+            let mut clicked = false;
+            match click.as_str() {
+                "left" => {
+                    spoofer.left_click(uc_browser::hid::DEFAULT_HOLD_MS);
+                    clicked = true;
+                }
+                "right" => {
+                    spoofer.right_click(uc_browser::hid::DEFAULT_HOLD_MS);
+                    clicked = true;
+                }
+                "none" => {}
+                other => bail!("unknown click button '{other}': use left, right, or none"),
+            }
+            let mut typed = 0usize;
+            if let Some(value) = &text {
+                for character in value.chars() {
+                    if !character.is_control() {
+                        spoofer.type_char(character, uc_browser::hid::DEFAULT_HOLD_MS);
+                        typed += 1;
+                    }
+                }
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "moved": moved,
+                        "clicked": clicked,
+                        "typed": typed,
+                    }))?
+                );
+            } else {
+                println!("moved   : {moved}");
+                println!("clicked : {clicked}");
+                println!("typed   : {typed}");
+            }
             Ok(())
         }
         BrowserAction::Cloudflare {

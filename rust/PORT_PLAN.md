@@ -361,7 +361,7 @@ driven (click/type/frame switch), and closed reliably 20× consecutively.
   distance and pauses.
 - ✅ Verified live: a 16-point path clicked a real button and the integration
   test asserts the click effect and a non-zero scroll offset.
-- ⬜ HID `SendInput` injection remains.
+- ✅ HID `SendInput` injection landed as `uc-browser::hid` (P8-E4).
 - `P8-E1-T1` (L) Bézier cursor paths (cubic control-point selection, overshoot,
   velocity easing) wired to `uc-math::langevin` FLE trajectories.
 - `P8-E1-T2` (L) Typing model: Gaussian WPM, per-key delays, cognitive
@@ -410,10 +410,18 @@ driven (click/type/frame switch), and closed reliably 20× consecutively.
   session is reclaimed exactly once.
 
 ### P8-E4 · HID spoof (`hid_spoof.py`, 401)
-- `P8-E4-T1` (L) Windows registry-backed hardware ID rotation with backup,
-  restore, and privilege checks; dry-run report mode.
-- `P8-E4-T2` (M) Non-Windows: explicit `Unsupported` error, no silent no-op.
-- `P8-E4-T3` (M) Tests: registry fixture round-trip; restore after failure.
+### P8-E4 · HID spoof (`hid_spoof.py`, 401) — done
+- ✅ `P8-E4-T1` `HIDEventSpoofer`: `SendInput` with raw `MOUSEINPUT`/`KEYBDINPUT`
+  structs, absolute virtual-desktop coordinates from `GetSystemMetrics(78/79)`,
+  left/right click with hold, and Unicode key down/up through `KEYEVENTF_UNICODE`.
+- ✅ `P8-E4-T2` Non-Windows: every method is an explicit no-op and
+  `HidEventSpoofer::available()` reports it, matching the reference.
+- ✅ `P8-E4-T3` `isTrustedPatcher`: the idempotent payload applied through
+  `Runtime.evaluate` with the reference flags, the verification probe, and the
+  call from the Cloudflare solver before it clicks; `uc browser hid` drives the
+  injector.
+- ✅ Tests: coordinate conversion, the `USE_HID_SPOOF` flag, payload coverage of
+  every event class, the injection parameters, and the probe result.
 
 ### P8-E5 · Selector discoverer (`selector_discoverer.py`, 310)
 - `P8-E5-T1` (M) Candidate generation from DOM snapshot (attributes, labels,
