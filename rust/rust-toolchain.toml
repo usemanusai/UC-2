@@ -1,3 +1,7 @@
 [toolchain]
-channel = "stable"
+# Pinned to the compiler the tree is verified against: `rustfmt` and `clippy`
+# agree with CI only for one release, and a floating `stable` lets a new nightly
+# lint break a build nobody changed. Bump this with the release, not on a whim.
+channel = "1.100.1"
 profile = "minimal"
+components = ["rustfmt", "clippy"]

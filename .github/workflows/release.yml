@@ -1,0 +1,74 @@
+name: release
+
+# Publishing is a tag operation: `v2.0.0` builds the binary, packages it with the
+# operator documents, and attaches the archive and its checksum to the release.
+# Ordinary builds keep their artifact in the `rust` workflow instead.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to publish; defaults to v<version in Cargo.toml>"
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: publish (windows-latest)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache-workspaces: rust -> target
+          cache-on-failure: true
+
+      - name: Build the release binary
+        run: cargo build --release -p uc-cli
+
+      - name: Package the binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive=$(bash scripts/package-release.sh)
+          echo "ARCHIVE=${archive}" >> "$GITHUB_ENV"
+
+      - name: Resolve the tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            tag="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.tag }}" ]]; then
+            tag="${{ inputs.tag }}"
+          else
+            version=$(cargo metadata --no-deps --format-version 1 \
+              | sed -n 's/.*"name":"uc-cli","version":"\([^"]*\)".*/\1/p' | head -n1)
+            tag="v${version}"
+          fi
+          echo "TAG=${tag}" >> "$GITHUB_ENV"
+
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd dist
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ARCHIVE}" "${ARCHIVE}.sha256" --clobber
+          else
+            gh release create "${TAG}" "${ARCHIVE}" "${ARCHIVE}.sha256" \
+              --title "${TAG}" --generate-notes --target "${GITHUB_SHA}"
+          fi
