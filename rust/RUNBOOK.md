@@ -118,7 +118,36 @@ this build does not model are preserved on write.
 | Stale Chrome keeps the profile locked | `uc sessions purge --stale 900`, or `uc run --for-secs 60` for one sweep |
 | Settings look wrong | `uc settings show --json` reports whether it loaded main, backup, or defaults |
 
-## 10. Destructive commands
+## 10. Installing a release
+
+Every green build on `main` produces the same artefact the release carries:
+`uc-2.0.0-x86_64-pc-windows-msvc.zip`, holding `uc.exe` plus `README.md`,
+`RUNBOOK.md`, and `SECURITY.md`, with a `.sha256` sidecar next to it. CI keeps it
+as the `uc-release-windows` artifact, and a `v*` tag publishes the same two
+files to the GitHub release.
+
+```powershell
+# verify before you unpack — the sidecar is what CI computed
+Get-FileHash uc-2.0.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+Get-Content uc-2.0.0-x86_64-pc-windows-msvc.zip.sha256     # compare, they must match
+
+Expand-Archive uc-2.0.0-x86_64-pc-windows-msvc.zip -DestinationPath C:\Tools
+C:\Tools\uc-2.0.0-x86_64-pc-windows-msvc\uc.exe host      # prints version, cores, key backend
+```
+
+On Linux the same archive contents work with `sha256sum -c` and `unzip`.
+
+`uc --version` reports the workspace version, and the binary refuses nothing when
+it is newer or older than the settings document it finds — a document written by
+a newer build keeps its unmodelled keys (see §8) instead of being rejected.
+Upgrades are `uc update check --apply`, which fetches the latest release, reports
+its SHA-256, and stages it over the install root.
+
+Building from source pins the compiler in `rust-toolchain.toml` (currently
+1.100.1, with `rustfmt` and `clippy`), because CI's formatting and lint gates are
+only meaningful against one toolchain release.
+
+## 11. Destructive commands
 
 Three commands remove state. They are listed here so nobody runs one by accident:
 
