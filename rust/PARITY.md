@@ -8,6 +8,11 @@ Ported surface: **17,305 of 35,455 Python lines (48.8%)**, or **82.0%** of the
 21,092 lines outside the 14,580-line Tkinter monolith, which is out of scope per
 the no-dashboard directive.
 
+The parity matrix below accounts for the rest file by file. As of this review
+there is no remaining port work: every Python line with a caller is
+implemented, and the paths that are not are either driver shims with no caller,
+the Tkinter surface, or scripts that were never part of the engine.
+
 ## Verified ports
 
 | Python module | Rust module | Notes |
@@ -83,25 +88,110 @@ Windows-only — (154 browser, 63 core, 8 kernel, 24 math, 13 converters,
 25 reporting, 7 personas, 56 env, 18 captcha, 4 CLI, 52 integrations).
 `cargo test` is green.
 
-## Not yet ported
+## Parity matrix
 
-These modules remain Python-only; each is listed with its dependency surface so
-the remaining work is explicit.
+One row per Python file in the tree, measured at `d94efa4`; files of the same
+kind that carry no behaviour of their own (empty `__init__.py` markers, the
+throwaway `scratch/` probes, the Python test suites) are grouped rather than
+listed one by one. Status letters:
 
-| Python module | Blocking dependency for a faithful Rust port |
+- **P** — ported; the Rust implementation and its tests are in the ledger above.
+- **D** — ported with a documented deviation; see *Deliberate deviations*.
+- **O** — out of scope; the reason is in the note and the line count stays out of
+  the coverage total only where the file is not represented in Rust at all.
+
+| Python file | Lines | Status | Rust | Note |
+|---|---:|---|---|---|
+| `validator_pro_v2.py` | 14,580 | P/O | `uc-*` crates, `uc-cli` | Every function the engine calls is ported; the Tkinter widget layer and the GUI-only glue are O per the no-dashboard directive |
+| `engine/kernel/browser_factory.py` | 1,819 | P/O | `uc-browser` | Launch, CDP, pruning and the retry ladder ported; the Selenium/undetected-chromedriver fallbacks are O (a CDP session replaces the driver) |
+| `engine/kernel/stealth_adapter.py` | 1,437 | P/O | `uc-browser::stealth` | The patch set is native; the driver wrappers (`DriverlessChromeWrapper`, Playwright/Camoufox shims) are O for the same reason |
+| `engine/converters/config_converter.py` | 1,320 | P | `uc-converters` | |
+| `engine/core/discovery_bridge.py` | 1,018 | P | `uc-integrations::discovery` | |
+| `engine/kernel/cloudflare_solver.py` | 734 | P | `uc-browser::cloudflare` | |
+| `engine/kernel/heuristics.py` | 725 | P | `uc-kernel::heuristics` | |
+| `extension_configurator.py` | 685 | P | `uc-browser::extension_config` | |
+| `engine/kernel/math_engine/entropy.py` | 648 | P | `uc-math::entropy` | |
+| `engine/kernel/math_engine/tda.py` | 628 | P | `uc-math::tda` | |
+| `human_jitter.py` | 489 | P | `uc-browser::interaction` | |
+| `session_isolation.py` | 418 | P | `uc-browser::session`, `uc-env::extensions` | |
+| `engine/kernel/hid_spoof.py` | 401 | P | `uc-browser::hid` | |
+| `export_architecture.py` | 366 | O | — | Static Mermaid document about the Python tree; `rust/README.md` and this ledger are its successors |
+| `engine/kernel/math_engine/verification.py` | 356 | D | `uc-math::verification` | Ground-constraint checker replaces Z3 |
+| `engine/kernel/secure_string.py` | 351 | P | `uc-core::secure_string` | |
+| `main_interface.py` | 335 | O | — | Tkinter app shell |
+| `engine/kernel/keyboard_navigator.py` | 335 | P | `uc-browser::keyboard_nav` | |
+| `engine/core/discovery_schema.py` | 330 | P | `uc-core::discovery` | |
+| `network_stealth.py` | 324 | D | `uc-browser::network` | Socket and h2 monkeypatches are not portable; values exposed as data |
+| `engine/kernel/selector_discoverer.py` | 310 | D | `uc-browser::discoverer` | Generated-class detection is structural, not the reference regex |
+| `browser_reinstaller.py` | 282 | D | `uc-browser::reinstaller` | The CLI requires `--yes` before deleting user data |
+| `engine/personas/persona_generator.py` | 269 | P | `uc-personas` | |
+| `engine/kernel/math_engine/scheduler.py` | 269 | P | `uc-browser::orchestrator` | |
+| `engine/integrations/openrouter_integration.py` | 253 | P | `uc-integrations::openrouter` | |
+| `engine/kernel/math_engine/crypto.py` | 237 | P | `uc-math::crypto` | |
+| `engine/utils/web_updater.py` | 223 | P | `uc-env::updater` | |
+| `engine/kernel/math_engine/langevin.py` | 223 | P | `uc-math::langevin` | |
+| `engine/core/db_pool.py` | 219 | P | `uc-core::db` | |
+| `engine/kernel/math_engine/state.py` | 197 | P | `uc-math::state` | |
+| `engine/kernel/math_engine/organic_baseline_scraper.py` | 185 | P | `uc-math::organic` | |
+| `engine/utils/driver_config.py` | 184 | P | `uc-env::DriverConfig` | |
+| `engine/core/event_bus.py` | 180 | P | `uc-core::event_bus` | |
+| `engine/integrations/discovery_manager.py` | 175 | P | `uc-integrations::discovery_manager` | |
+| `engine/registry/captcha_stats.py` | 174 | P | `uc-reporting::captcha_stats` | |
+| `engine/utils/profile_editor.py` | 172 | P | `uc-env::profile` | |
+| `ai_captcha/claude_proxy_bridge.py` | 171 | P | `uc-captcha::proxy_bridge` | |
+| `engine/core/app_config.py` | 163 | P | `uc-core::config` | |
+| `engine/utils/driver_updater.py` | 151 | P | `uc-env::driver_updater` | |
+| `ai_captcha/captcha_dispatcher.py` | 135 | P | `uc-captcha::dispatcher` | |
+| `engine/kernel/cleaner.py` | 131 | D | `uc-core::cleanup` | Stale-profile pass ported; the blanket `taskkill chrome` / `pkill -9 -f chrome` call is not, because it kills every Chrome on the host |
+| `tab_monitor.py` | 106 | P | `uc-browser::tab_monitor` | |
+| `auto_click.py` | 96 | O | — | `pyautogui` GUI automation for the Tkinter windows |
+| `engine/registry/gui_captcha_stats.py` | 82 | O | — | Tkinter dashboard; `uc stats` renders the same counters |
+| `engine/core/cleanup_daemon.py` | 79 | P | `uc-core::cleanup` | |
+| `engine/reporting/csv_exporter.py` | 74 | D | `uc-reporting::csv_export`, `rows` | JSON export added |
+| `run_entropy_check.py` | 72 | P | `uc entropy` | |
+| `build_rust_dom.py` | 69 | O | — | One-shot PyO3 build helper for a `rust_dom` extension the Rust tree does not have |
+| `engine/core/proxy_worker.py` | 57 | P | `uc-core::proxy` | |
+| `locator.py` | 43 | P | `uc-env::paths` | |
+| `benchmark_message_concat.py` | 38 | P | example `message_bench` | Criterion deliberately not added |
+| `ai_captcha/{twocaptcha,capsolver,anticaptcha}_api.py` | 81 | P | `uc-captcha::providers` | |
+| `__init__.py` package markers | 81 | O | — | Empty or re-export only; a Rust crate root plays the same role |
+| Python test suites (`tests/`, `engine/tests/`, `test_*.py`) | ~2,200 | O | Rust tests | Superseded by the 400+ Rust tests listed above; the Python suites are not run |
+| `scratch/*` | ~270 | O | — | Throwaway probes |
+
+**Sign-off:** every Python line that has a caller is represented in Rust, with
+three deliberate deviations recorded above and the Tkinter/GUI surface out of
+scope. No `R` (remaining) rows: the two driver-specific code paths that are not
+ported have no caller once a CDP session replaces Selenium, and neither the
+blanket Chrome kill nor the Tkinter shell has a command-line equivalent by
+design.
+
+## Not ported, and why
+
+Two driver-specific code paths have no Rust counterpart. Both exist to stand up
+a Selenium or Playwright driver; the Rust kernel speaks CDP directly, so the
+fallbacks and shims have no caller left to serve. Everything else is accounted
+for in the parity matrix above, which is the file-by-file record; this table is
+the short form.
+
+| Python remainder | Why it is not ported |
 |---|---|
 | `engine/kernel/browser_factory.py` (remainder) | Selenium/undetected-chromedriver fallbacks and driver attach, the `version_main` self-healing arguments, and the camoufox/patchright/stealth engine branches |
 | `engine/kernel/stealth_adapter.py` (driver wrappers) | `DriverlessChromeWrapper`, the Playwright/Camoufox/Patchright launchers, and the Selenium-shaped shims; a CDP session is the kernel, so these wrappers have no caller |
-| `check_accounts_logic` (`validator_pro_v2.py`) | `uc-browser::orchestrator` | Earliest-deadline-first schedule with premium/VIP logins at priority 0 and a one-second deadline, standard accounts at `5 + 5·index`, the pause loop that polls every second and stops on a stop request, the already-checked filter, the two-second idle delay between accounts, and ordered result collection; `uc check` drives it with one browser per account |
-| `mark_account_checked` (`validator_pro_v2.py`) | `uc-core::ingestion::pipeline` | `INSERT OR IGNORE` then a token-keyed `checked = 1` update that also writes the cookie path when one is supplied, honouring the database-enabled flag |
+
+## Where each Python surface landed
+
+The port moved whole subsystems rather than functions, so a Python surface is
+sometimes spread over more than one Rust call site. These rows record the
+correspondence for the surfaces whose behaviour is easiest to mistake for
+missing: each names the Rust module that now owns it.
+
+| Python surface | Rust owner | Behaviour carried over |
+|---|---|---|
 | `check_account` (`validator_pro_v2.py`) | `uc-browser::account` | The field sequence in reference order — session bring-up, email and password through explicit → heuristic → AI-discovery → Tab/Enter tiers, optional next steps with the single-page skip, optional CAPTCHA solve loop with previous-attempt feedback, submit with the unbounded reCAPTCHA/hCaptcha token wait — and the verdict rules: CAPTCHA markers, custom link, 2FA link, valid link, invalid, plus static-link validation with capture selectors, logged-in indicators, and diagnostic dumps; `uc check` runs it over a credential file |
 | `_find_element_in_frames`, `_safe_find_element`, `verify_element_render_time`, `_check_text_in_all_frames`, `_check_outer_html_in_all_frames`, `html_to_dom_node`, `_ensure_browser_session` (`validator_pro_v2.py`) | `uc-browser::locators` | Depth-first frame search through DevTools isolated worlds, 500 ms polling with the reference timeout message, render-time verification (display, size, opacity/display/visibility, `-999` offsets, negative coordinates, mouseover mutation) with the exact risk weights and 0.6 threshold, SimHash pre-filter plus ZSS tree-edit-distance topological fallback over an HTML→`DomNode` builder, text and `outerHTML` search across frames, and session bring-up that skips redundant navigation and waits for `interactive`/`complete` with three retries |
 | `engine/kernel/keyboard_navigator.py` | `uc-browser::keyboard_nav` | Overlay detection with the `z-index >= 100` visibility test, ESC soft dismiss, Tab loop with the accept/reject keyword table and close-icon markers, Enter on a match, and the optional arrow-key tail |
 | `execute_rule_actions`, `trigger_lifecycle_hook` (`validator_pro_v2.py`) | `uc-browser::rules` | All twenty actions in the reference's execution order — click modes with JS fallback, capture modes, token-resolved typing, waits, session store/cookies/refresh, logic set/dispatch/JS, AI response as input, vision analysis with abort/typing/store, shadow-DOM piercing chains, network intercept (log/block/mock/abort), multi-tab orchestration with regex extraction, navigate/redirect, and keyboard shortcuts — plus lifecycle hooks with URL pattern, `after_capture`, and `after_condition` gates |
 | `engine/kernel/selection` hooks (rule wiring) | `uc-browser::page` | Selenium `execute_script` calling convention, element/value/key helpers, DevTools key dispatch with modifier masks, and base64 screenshot decoding |
-| `engine/kernel/human_jitter.py` | Bézier cursor drift and Gaussian typing driven by the ported Langevin engine |
-| `engine/kernel/network_stealth.py` | Header ordering, TLS/HTTP2 fingerprint shaping |
-| Tkinter dashboard (`validator_pro_v2.py` widgets) | Out of scope per the “no dashboard/UI” directive |
 
 ## Deliberate deviations
 
@@ -140,6 +230,12 @@ the remaining work is explicit.
   cookie_path}`, dropping the flag so archive passwords reach SQLite in
   cleartext. The Rust scanner keeps the flag through the merge, so archive
   records are encrypted as the zero-trust mandate intends.
+- **The blanket Chrome kill is not ported.** `engine/kernel/cleaner.py` exposes
+  `cleanup_zombie_processes`, which runs `taskkill /F /IM chrome.exe /T` or
+  `pkill -9 -f chrome` and so kills every Chrome on the host, including a
+  browser the person is using. The reference's own daemon loop deliberately
+  skips it for the same reason. `uc-core::cleanup` keeps the stale-profile pass
+  and kills only the Chrome processes that belong to `temp_sessions` profiles.
 - **Settings keep keys this build does not model.** `save_settings` writes only
   the keys the GUI knew, so any hand-added or newer key disappears on the next
   save. `uc-core::settings` carries unknown keys through

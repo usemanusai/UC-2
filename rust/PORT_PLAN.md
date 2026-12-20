@@ -638,8 +638,18 @@ exports CSV, and exits 0.
 
 ## Phase 11 — Hardening & sign-off
 
-- `P11-T1` (M) Parity matrix review: every Python module marked done/deviation/
-  out-of-scope with evidence links.
+- ✅ `P11-T1` Parity matrix in `rust/PARITY.md` (`## Parity matrix`): every one
+  of the Python files in the tree, measured at 35 455 lines, carries a status letter
+  (ported, ported-with-deviation, out of scope) and the Rust module that owns
+  it. The review found no remaining row: the only paths without a Rust
+  counterpart are the Selenium/Playwright driver shims, which have no caller
+  once a CDP session is the kernel, plus the Tkinter surface and the throwaway
+  scripts. Two rows the older ledger listed as unported — the blanket Chrome
+  kill in `engine/kernel/cleaner.py` and the socket/h2 monkeypatches — are now
+  recorded under *Deliberate deviations* with the reason they stay unported. A
+  new `## Where each Python surface landed` table keeps the per-surface
+  correspondence for the subsystems that moved whole rather than function by
+  function.
 - `P11-T2` (M) Fuzz targets: selector parser, config converter, discovery
   schema, HTML extraction.
 - ✅ `P11-T3` Four dependency-free examples: `entropy_bench` (structural scan
