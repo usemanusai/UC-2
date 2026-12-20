@@ -854,6 +854,14 @@ mod tests {
                     }
                     Err(_) => break,
                 };
+                // Windows hands the accepted socket back in the listener's
+                // non-blocking mode, so the request bytes would not be there yet
+                // and the probe would see a closed connection; read in blocking
+                // mode with a bound instead.
+                if stream.set_nonblocking(false).is_err() {
+                    continue;
+                }
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
                 let mut buffer = [0u8; 2048];
                 let Ok(read) = stream.read(&mut buffer) else {
                     continue;
