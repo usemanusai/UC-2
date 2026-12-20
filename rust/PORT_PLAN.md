@@ -26,6 +26,7 @@ filed verbatim as issues.
 | 9 | Discovery pipeline & squads | ~1 200 | ✅ Done — discovery bridge, agent-browser capture and CRX extension handling; `src/discovery_squad` has no source in the tree (only `__pycache__`), so its behaviour is covered by the P9-E1 pipeline |
 | 10 | Orchestration, ingestion, delivery CLI | ~14 600 (minus UI) | ✅ Done — ingestion, delivery, rule engine, locators, `check_account`, the run orchestrator, JSON/CSV export, settings documents and the daemon surface |
 | 11 | Packaging, hardening, parity sign-off | — | ✅ Done — parity matrix, fuzz targets, security pass, runbook, benchmarks, fmt/clippy gates, release packaging |
+| 12 | Beyond parity: solver rotation & BYOK | +1 140 | ✅ Done — eight-solver Web Store rotation, CDP extension switchboard, 23-provider BYOK registry |
 
 Definition of Done for **every** task: compiles with zero warnings; unit tests
 cover the documented behaviour; failure paths return typed errors; the Python
@@ -716,6 +717,43 @@ exports CSV, and exits 0.
   `rust-toolchain.toml` pins 1.100.1 with `rustfmt` and `clippy` instead of
   floating on `stable`, so the lint gates mean the same thing everywhere.
   RUNBOOK §10 covers verifying the checksum, unpacking, and upgrading.
+
+---
+
+## Phase 12 — Beyond parity: solver rotation and universal BYOK
+
+Landed after the parity sign-off. This phase is new capability rather than a
+port: the reference only knew Gemini and Cloud Vision, so `uc-core::ai` has no
+counterpart to be measured against. `PARITY.md` records the two Python files the
+work does mirror (`engine/kernel/solver_rotation.py` and the extended
+`extension_configurator.py`/`session_isolation.py`).
+
+- ✅ `P12-T1` One solver at a time. `uc-env::solvers` is the single catalogue for
+  the eight Chrome Web Store solvers (store ID, listing URL, capabilities, host
+  scope, credential requirements, and the exact `chrome.storage` document taken
+  from each published package), replacing the retired Moodle and Shaparak
+  packages. `uc-captcha::solver_rotation` picks one per page — host-specific
+  first, then priority, behind capability, credential, and cooldown gates — and
+  persists attempt telemetry to `engine/registry/solver_rotation.json`.
+  `uc-browser::solver_switchboard` applies the decision to a live Chrome through
+  the CDP `Extensions` domain so exactly one solver runs, and launch-time
+  sessions narrow `--load-extension` to that solver, adding
+  `--enable-unsafe-extension-debugging` because Chrome 137+ ignores
+  `--load-extension` without it. `uc solvers list|status|plan|record|reset|
+  activate|deactivate|fetch` drives the whole cycle.
+- ✅ `P12-T2` Universal BYOK. `uc-core::ai` is one registry of 23 providers over
+  five wire protocols — OpenAI chat, Anthropic messages, Gemini
+  `generateContent`, Cohere v2, and Bedrock converse — with per-provider default
+  model, endpoint, key variables, and a resolved fallback chain. The
+  rektCaptcha-family LLM solver's storage document, the Python
+  `extension_configurator.py` generator, and the unpacked bundle's
+  `recognizeCaptcha` body all read the same table, so the dashboard and the CLI
+  resolve the same provider from the same variables. `uc ai providers` prints the
+  registry and what the environment configures.
+- ✅ `P12-T3` Coverage and gates re-measured after the change: 493 tests (492 on
+  Ubuntu), `cargo fmt --all --check` and
+  `cargo clippy --workspace --all-targets -- -D warnings` clean, release
+  packaging and the eight-job CI matrix unchanged.
 
 ---
 
