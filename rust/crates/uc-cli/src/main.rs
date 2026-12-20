@@ -730,6 +730,24 @@ enum BrowserAction {
         #[arg(long)]
         json: bool,
     },
+    /// Detect and click through a Cloudflare Turnstile or interstitial challenge.
+    Cloudflare {
+        /// Page to load; defaults to about:blank.
+        #[arg(long)]
+        url: Option<String>,
+        /// Solve attempts before giving up.
+        #[arg(long, default_value_t = 5)]
+        attempts: usize,
+        /// Seconds between attempts.
+        #[arg(long, default_value_t = 4)]
+        delay: u64,
+        /// Keep the browser window visible.
+        #[arg(long)]
+        headed: bool,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Kill automation Chrome, drop driver caches, and delete Chrome user data.
     Purge {
         /// Chrome user-data tree; defaults to the detected system profile.
@@ -2005,6 +2023,62 @@ fn browser(action: BrowserAction) -> Result<()> {
                         .filter(|target| target.target_type == "page")
                         .count()
                 );
+            }
+            browser.kill();
+            Ok(())
+        }
+        BrowserAction::Cloudflare {
+            url,
+            attempts,
+            delay,
+            headed,
+            json,
+        } => {
+            let binary = uc_env::find_chrome_binary()
+                .context("Chrome is not installed; install Chrome or set UC_CHROME_BINARY")?;
+            let profile_dir = uc_env::install_root()
+                .join("temp_sessions")
+                .join(format!("_uc_cloudflare_{}", std::process::id()));
+            let start_url = url.unwrap_or_else(|| "about:blank".to_string());
+            let options = LaunchOptions::new(binary, profile_dir)
+                .with_headless(!headed)
+                .with_start_url(start_url.clone());
+            let runtime = runtime()?;
+            let mut browser = runtime.block_on(launch(&options))?;
+            runtime.block_on(browser.prune_tabs(None, Some(&start_url)))?;
+            let mut session = runtime.block_on(CdpSession::attach(&browser, Some(&start_url)))?;
+            let solver_options = uc_browser::SolverOptions {
+                max_attempts: attempts.max(1),
+                attempt_delay: std::time::Duration::from_secs(delay),
+                settle_delay: std::time::Duration::from_secs(5),
+            };
+            let outcome =
+                runtime.block_on(uc_browser::solve_cloudflare_challenge(&mut session, &solver_options));
+            let status = match outcome {
+                uc_browser::SolveOutcome::NotDetected => "not_detected",
+                uc_browser::SolveOutcome::Solved { .. } => "solved",
+                uc_browser::SolveOutcome::Failed { .. } => "failed",
+            };
+            if json {
+                let attempts_made = match outcome {
+                    uc_browser::SolveOutcome::NotDetected => 0,
+                    uc_browser::SolveOutcome::Solved { attempts }
+                    | uc_browser::SolveOutcome::Failed { attempts } => attempts,
+                };
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "url": start_url,
+                        "status": status,
+                        "attempts": attempts_made,
+                    }))?
+                );
+            } else {
+                println!("url      : {start_url}");
+                println!("status   : {status}");
+                if let uc_browser::SolveOutcome::Failed { attempts } = outcome {
+                    println!("attempts : {attempts}");
+                }
             }
             browser.kill();
             Ok(())

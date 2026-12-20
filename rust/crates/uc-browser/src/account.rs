@@ -152,6 +152,10 @@ pub struct CheckSettings {
     /// Optional bound on the submit-time CAPTCHA token wait. The reference
     /// waits indefinitely; `None` keeps that behaviour.
     pub captcha_wait: Option<Duration>,
+    /// Run the Cloudflare click solver after navigation. Enabled by default,
+    /// matching the reference, which calls it unconditionally and ignores
+    /// failures.
+    pub cloudflare_solver: bool,
 }
 
 impl Default for CheckSettings {
@@ -172,6 +176,7 @@ impl Default for CheckSettings {
             tab_nav_enabled: false,
             max_captcha_attempts: 0,
             captcha_wait: None,
+            cloudflare_solver: true,
         }
     }
 }
@@ -390,6 +395,30 @@ where
     hooks
         .fire(page, "page_dom_ready", &account.email, &account.password)
         .await;
+
+    // Cloudflare's Turnstile/interstitial gate sits between navigation and the
+    // login form. The reference solves it here and treats any failure as
+    // non-fatal: the field tiers below still run and decide the verdict.
+    if settings.cloudflare_solver {
+        let outcome = crate::cloudflare::solve_cloudflare_challenge(
+            page,
+            &crate::cloudflare::SolverOptions::default(),
+        )
+        .await;
+        match outcome {
+            crate::cloudflare::SolveOutcome::Solved { attempts } => page.log(
+                LogLevel::Info,
+                &format!("[Session] Cloudflare challenge cleared on attempt {attempts}."),
+            ),
+            crate::cloudflare::SolveOutcome::Failed { attempts } => page.log(
+                LogLevel::Warning,
+                &format!(
+                    "[Session] Cloudflare challenge not cleared after {attempts} attempt(s); continuing."
+                ),
+            ),
+            crate::cloudflare::SolveOutcome::NotDetected => {}
+        }
+    }
 
     if settings.sleep_email > 0.0 {
         page.log(
@@ -1133,6 +1162,9 @@ mod tests {
             sleep_password: 0.0,
             sleep_submit: 0.0,
             captcha_wait: Some(Duration::ZERO),
+            // The solver probes the page before any field is looked up; these
+            // tests script the page for field work only.
+            cloudflare_solver: false,
             ..CheckSettings::default()
         }
     }
@@ -1216,6 +1248,36 @@ mod tests {
         .await;
         assert_eq!(report.verdict, Verdict::Valid);
         assert_eq!(report.final_url, "https://app.test/home");
+    }
+
+    #[tokio::test]
+    async fn the_cloudflare_solver_probes_the_page_before_field_resolution() {
+        let mut page = ScriptedPage::new();
+        let mut settings = settings();
+        settings.cloudflare_solver = true;
+        let report = run_account_check(
+            &mut page,
+            &mut NoCaptchaSolver,
+            &mut NoDiscovery,
+            &mut NoHooks,
+            &Account::new("a@test.dev", "secret"),
+            "https://app.test/login",
+            &settings,
+        )
+        .await;
+        assert!(
+            page.scripts()
+                .iter()
+                .any(|script| script.contains("challenges.cloudflare.com")),
+            "the challenge probe must run after navigation"
+        );
+        assert!(
+            page.logs()
+                .iter()
+                .all(|line| !line.contains("Cloudflare challenge")),
+            "a clean page logs nothing about Cloudflare"
+        );
+        assert_eq!(report.final_url.is_empty(), false);
     }
 
     #[tokio::test]

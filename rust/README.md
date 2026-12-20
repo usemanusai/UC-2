@@ -83,6 +83,7 @@ port. Release builds keep their defaults.
 | `uc browser find --field email [--url …] [--json]` | Resolve a login field with the heuristic corpus on a live page |
 | `uc browser type --selector "#q" --text "…" [--seed N]` | Type with persona-derived WPM, fBm jitter, and typo corrections |
 | `uc browser click --selector "#b" [--url …] [--seed N]` | Bézier cursor path with misclick/correction, then click |
+| `uc browser cloudflare [--url …] [--attempts N] [--delay N] [--json]` | Detect a Turnstile/interstitial challenge and click through it over CDP |
 | `uc browser purge [--user-data PATH] [--json]` | Kill automation Chrome and ChromeDriver, drop driver caches, delete Chrome user data |
 | `uc browser rotate-hwid [--node-id N] [--eco] [--json]` | Rotate Windows `MachineGuid`/`DigitalProductId` behind the vector-clock guard (needs admin) |
 | `uc browser reinstall-portable --dir PATH [--json]` | Wipe fingerprint state directories and files from a profile tree, keeping configuration |

@@ -280,15 +280,24 @@ Stories map to the source function clusters:
 - Test strategy: shared conformance suite run against every backend wrapper
   (one trait, four implementations) using a local fixture page.
 
-### P7-E3 · Cloudflare solver (`engine/kernel/cloudflare_solver.py`, 734)
+### P7-E3 · Cloudflare solver (`engine/kernel/cloudflare_solver.py`, 734) — done
 
-- `P7-E3-T1` (M) `_detect_challenge`: DOM markers for Turnstile/interstitial
-  across selenium and playwright modes.
-- `P7-E3-T2` (L) `_cdp_frame_click`/`_cdp_click`: coordinate math inside iframes,
-  visibility checks, retry with jitter.
-- `P7-E3-T3` (L) `_solve_*_turnstile` and `_solve_*_interstitial`: attempt
-  budgets, attempt delay, success confirmation via post-solve DOM state.
-- `P7-E3-T4` (S) `solve_cloudflare_challenge` façade with structured outcome.
+- ✅ `P7-E3-T1` `_detect_challenge` (`uc-browser::cloudflare::detect_challenge`):
+  title and source markers plus the shadow-DOM iframe search, kept in the
+  reference order because an interstitial also serves a widget.
+- ✅ `P7-E3-T2` `_cdp_frame_click`/`_cdp_click`: `Page.getFrameTree` walk,
+  `Page.createIsolatedWorld`, the pointer/mouse click sequence evaluated inside
+  the frame, and the `x + 35` coordinate fallback through
+  `Input.dispatchMouseEvent`.
+- ✅ `P7-E3-T3` `_solve_*_turnstile`/`_solve_*_interstitial`: attempt budget,
+  attempt delay, the 5 s settle, and success confirmation from the post-solve
+  DOM state (widget gone, or checkbox checked).
+- ✅ `P7-E3-T4` `solve_cloudflare_challenge` façade returning
+  `NotDetected`/`Solved`/`Failed`, called from `check_account` after navigation
+  and ignored on failure, plus `uc browser cloudflare`.
+- ⬜ Not ported: the Playwright/Camoufox and Selenium duplicates of these three
+  actions (`_solve_playwright_*`, `_solve_selenium_*`); a CDP session makes the
+  driver-specific paths unreachable.
 
 ### P7-E4 · Tab monitor
 
