@@ -20,6 +20,13 @@ checked, what the code does, and where a test or guard holds it in place.
 - **The settings document holds a Telegram token.** `uc settings show` prints
   counts and origins, never values, and `uc settings show --json` returns the
   document the operator asked for explicitly.
+- **Discovery errors are redacted before they are stored.** A provider's 401 body
+  echoes a masked form of the key, and a gateway can echo the whole thing, so
+  `uc_core::ai_catalog` replaces the configured key and any `sk-`/`gsk_`/`xai-`/
+  `AIza` token with `<key>` before the message reaches
+  `engine/registry/ai_models.json` or the log — that file is meant to be
+  shareable, and it is the one document besides the settings that records a
+  provider interaction.
 
 ## Secret storage
 

@@ -204,7 +204,8 @@ fresh catalogue entry → the static default, and the static table is now exactl
 Entries are trusted for six hours; a failed refresh keeps the previous models and records the error
 (a 401, say) with the key redacted, and Bedrock — which has no listing endpoint for bearer-token keys
 — always resolves from its default. `uc ai models` shows the resolved model and the source for each
-provider; `uc ai providers` shows it as a column.
+provider; `uc ai providers` shows it as a column. Setting `UC_AI_MODEL` (or a provider's own model
+variable) still wins over discovery, and `UC_AI_MODEL=auto` is what asks the catalogue to choose.
 
 `uc-integrations::openrouter` keeps OpenRouter's rotation and backoff, then falls back to the BYOK
 chain — `chat_json`, `chat_text`, `chat_messages`, and a new `vision()` that takes raw base64 PNG
