@@ -223,7 +223,7 @@ impl Daemon {
             (worker.spawn(), rotator)
         });
 
-        let mut monitor_stop = Arc::new(AtomicBool::new(false));
+        let monitor_stop = Arc::new(AtomicBool::new(false));
         let monitor_thread = self.config.monitor.as_ref().map(|service| {
             let mut monitor = TabMonitor::new(&service.log_path)
                 .with_interval(service.interval)
