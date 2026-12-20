@@ -1033,7 +1033,7 @@ fn run() -> Result<()> {
         Command::Crypto { action } => crypto(action),
         Command::Proxy { path, mode } => proxy(path, mode),
         Command::Host => host_report(),
-        Command::Run(args) => run(args),
+        Command::Run(args) => run_services(args),
         Command::Stats { path, json, reset } => stats(path, json, reset),
         Command::ExportCsv { db, table, output } => export_csv(db, table, output),
         Command::Persona { seed, hour, json } => persona(seed, hour, json),
@@ -2906,7 +2906,7 @@ fn browser_purge(user_data: Option<PathBuf>, yes: bool, json: bool) -> Result<()
     Ok(())
 }
 
-fn run(args: RunArgs) -> Result<()> {
+fn run_services(args: RunArgs) -> Result<()> {
     let mut config = uc_browser::DaemonConfig::new();
     if !args.no_cleanup {
         config = config.with_cleanup(uc_browser::CleanupService {
