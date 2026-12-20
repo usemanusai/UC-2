@@ -123,7 +123,10 @@ impl ProfileEditor {
         std::fs::rename(&tmp_path, &prefs_path)
             .map_err(|source| EnvError::io(prefs_path.display(), source))?;
 
-        tracing::info!("[ProfileEditor] Merged extra prefs into {}", prefs_path.display());
+        tracing::info!(
+            "[ProfileEditor] Merged extra prefs into {}",
+            prefs_path.display()
+        );
         Ok(true)
     }
 }
@@ -194,8 +197,14 @@ mod tests {
 
         let raw = std::fs::read_to_string(editor.prefs_path()).expect("prefs");
         let prefs: Value = serde_json::from_str(&raw).expect("json");
-        assert_eq!(prefs["profile"]["default_content_setting_values"]["notifications"], 2);
-        assert_eq!(prefs["profile"]["default_content_setting_values"]["popups"], 2);
+        assert_eq!(
+            prefs["profile"]["default_content_setting_values"]["notifications"],
+            2
+        );
+        assert_eq!(
+            prefs["profile"]["default_content_setting_values"]["popups"],
+            2
+        );
         assert_eq!(prefs["profile"]["password_manager_enabled"], false);
         assert_eq!(prefs["profile"]["credentials_enable_service"], false);
         assert_eq!(prefs["browser"]["check_default_browser"], false);
@@ -255,17 +264,26 @@ mod tests {
         let prefs: Value =
             serde_json::from_str(&std::fs::read_to_string(editor.prefs_path()).expect("prefs"))
                 .expect("json");
-        assert_eq!(prefs["profile"]["default_content_setting_values"]["geolocation"], 2);
-        assert_eq!(prefs["profile"]["default_content_setting_values"]["notifications"], 2);
+        assert_eq!(
+            prefs["profile"]["default_content_setting_values"]["geolocation"],
+            2
+        );
+        assert_eq!(
+            prefs["profile"]["default_content_setting_values"]["notifications"],
+            2
+        );
         assert_eq!(prefs["profile"]["exit_type"], "Normal");
-        assert_eq!(prefs["webrtc"]["ip_handling_policy"], "disable_non_proxied_udp");
+        assert_eq!(
+            prefs["webrtc"]["ip_handling_policy"],
+            "disable_non_proxied_udp"
+        );
     }
 
     #[test]
     fn merge_prefs_without_file_reports_false() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let merged = ProfileEditor::merge_prefs(dir.path().join("absent"), &json!({"a": 1}))
-            .expect("merge");
+        let merged =
+            ProfileEditor::merge_prefs(dir.path().join("absent"), &json!({"a": 1})).expect("merge");
         assert!(!merged);
     }
 
@@ -291,7 +309,14 @@ mod tests {
             .collect();
         assert_eq!(
             keys,
-            vec!["profile", "browser", "signin", "translate", "session", "extensions"]
+            vec![
+                "profile",
+                "browser",
+                "signin",
+                "translate",
+                "session",
+                "extensions"
+            ]
         );
     }
 }

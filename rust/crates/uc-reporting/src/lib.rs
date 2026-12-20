@@ -22,7 +22,7 @@ pub use captcha_stats::{
 };
 pub use csv_export::{export_table_to_csv, validate_table_name};
 pub use delivery::{
-    capture_details, compose_valid_account_message, save_valid_account, append_valid_account,
+    append_valid_account, capture_details, compose_valid_account_message, save_valid_account,
     write_captured_info, CaptureSettings, CaptureSource, SaveOutcome, TelegramClient,
     TelegramSettings, TelegramTransport,
 };

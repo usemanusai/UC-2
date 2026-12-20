@@ -6,9 +6,7 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum CaptchaError {
     /// The service rejected the task (`errorId != 0`).
-    #[error(
-        "captcha task rejected: errorId={error_id} code={code:?} description={description:?}"
-    )]
+    #[error("captcha task rejected: errorId={error_id} code={code:?} description={description:?}")]
     Api {
         /// Numeric error identifier from the service.
         error_id: i64,

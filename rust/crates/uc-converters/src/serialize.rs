@@ -29,8 +29,12 @@ pub fn serialize_native(config: &NativeConfig) -> String {
         let rendered = match value {
             Value::String(text) => text.clone(),
             Value::Bool(flag) => {
-                if *flag { "True".to_string() } else { "False".to_string() }
-            },
+                if *flag {
+                    "True".to_string()
+                } else {
+                    "False".to_string()
+                }
+            }
             other => other.to_string(),
         };
         lines.push(format!("{key}={rendered}"));
@@ -60,8 +64,12 @@ pub fn serialize_native(config: &NativeConfig) -> String {
             let rendered = match value {
                 Value::String(text) => text.clone(),
                 Value::Bool(flag) => {
-                    if *flag { "True".to_string() } else { "False".to_string() }
-                },
+                    if *flag {
+                        "True".to_string()
+                    } else {
+                        "False".to_string()
+                    }
+                }
                 other => other.to_string(),
             };
             lines.push(format!("cap_{}_{}={}", index + 1, field, rendered));
@@ -76,11 +84,15 @@ pub fn serialize_loli(config: &NativeConfig, name: &str) -> String {
     let mut lines: Vec<String> = Vec::new();
     lines.push("[SETTINGS]".to_string());
 
-    let has_proxies = config.truthy("proxy_enabled", false)
-        || !config.get_str("proxy_list_path").is_empty();
+    let has_proxies =
+        config.truthy("proxy_enabled", false) || !config.get_str("proxy_list_path").is_empty();
     let proxy_protocol = {
         let value = config.get_str("proxy_protocol").to_lowercase();
-        if value.is_empty() { "http".to_string() } else { value }
+        if value.is_empty() {
+            "http".to_string()
+        } else {
+            value
+        }
     };
     let only_socks = proxy_protocol == "socks4" || proxy_protocol == "socks5";
 
@@ -121,8 +133,7 @@ pub fn serialize_loli(config: &NativeConfig, name: &str) -> String {
     if config.truthy("isolation_enabled", true) {
         lines.push("BROWSERACTION ClearCookies".to_string());
         lines.push(
-            "EXECUTEJS \"window.localStorage.clear(); window.sessionStorage.clear();\""
-                .to_string(),
+            "EXECUTEJS \"window.localStorage.clear(); window.sessionStorage.clear();\"".to_string(),
         );
     }
 
@@ -161,11 +172,18 @@ pub fn serialize_loli(config: &NativeConfig, name: &str) -> String {
             let identifier = field.get_str("id");
             let field_type = {
                 let value = field.get_str("type");
-                if value.is_empty() { "default".to_string() } else { value }
+                if value.is_empty() {
+                    "default".to_string()
+                } else {
+                    value
+                }
             };
             match identifier.as_str() {
                 "website_target_link" => {
-                    let url = fallback(&config.get_str("website_target_link"), "https://example.com");
+                    let url = fallback(
+                        &config.get_str("website_target_link"),
+                        "https://example.com",
+                    );
                     lines.push(format!("NAVIGATE \"{url}\""));
                 }
                 "css_selector_email" => {
@@ -219,7 +237,8 @@ pub fn serialize_loli(config: &NativeConfig, name: &str) -> String {
                         let value = field.get_str("value");
                         if !selector.is_empty() && !value.is_empty() {
                             lines.push(format!("ELEMENTACTION WaitForElement \"{selector}\""));
-                            lines.push(format!("ELEMENTACTION SendKeys \"{selector}\" \"{value}\""));
+                            lines
+                                .push(format!("ELEMENTACTION SendKeys \"{selector}\" \"{value}\""));
                         }
                     }
                     "custom_click" => {
@@ -232,10 +251,8 @@ pub fn serialize_loli(config: &NativeConfig, name: &str) -> String {
                     "custom_sleep" => {
                         let value = fallback(&field.get_str("value"), "5");
                         match value.parse::<f64>() {
-                            Ok(seconds) => lines.push(format!(
-                                "UTILITY Delay \"{}\"",
-                                (seconds * 1000.0) as i64
-                            )),
+                            Ok(seconds) => lines
+                                .push(format!("UTILITY Delay \"{}\"", (seconds * 1000.0) as i64)),
                             Err(_) => lines.push(format!("UTILITY Delay \"{value}\"")),
                         }
                     }
@@ -314,7 +331,9 @@ pub fn serialize_loli(config: &NativeConfig, name: &str) -> String {
                     "FUNCTION {op_loli} \"{input}\" \"{param}\" -> VAR \"{output}\""
                 ));
             } else {
-                lines.push(format!("FUNCTION {op_loli} \"{input}\" -> VAR \"{output}\""));
+                lines.push(format!(
+                    "FUNCTION {op_loli} \"{input}\" -> VAR \"{output}\""
+                ));
             }
         }
     }
@@ -332,20 +351,31 @@ pub fn serialize_loli(config: &NativeConfig, name: &str) -> String {
     if config.truthy("rektcaptcha_enabled", true) {
         let caption_type = {
             let value = config.get_str("captcha_type").to_lowercase();
-            if value.is_empty() { "recaptcha_v2".to_string() } else { value }
+            if value.is_empty() {
+                "recaptcha_v2".to_string()
+            } else {
+                value
+            }
         };
         let sitekey = fallback(
             &config.get_str("captcha_sitekey"),
             "6Le-wvkSAAAAAPBqCwGg2Jvq3w4Vw2CY4oG7ja3w",
         );
         let pageurl = if config.get_str("captcha_pageurl").is_empty() {
-            fallback(&config.get_str("website_target_link"), "https://example.com")
+            fallback(
+                &config.get_str("website_target_link"),
+                "https://example.com",
+            )
         } else {
             config.get_str("captcha_pageurl")
         };
         let response_field = {
             let value = config.get_str("captcha_response_field");
-            if value.is_empty() { "g-recaptcha-response".to_string() } else { value }
+            if value.is_empty() {
+                "g-recaptcha-response".to_string()
+            } else {
+                value
+            }
         };
 
         let dispatch = match caption_type.as_str() {
@@ -374,9 +404,7 @@ pub fn serialize_loli(config: &NativeConfig, name: &str) -> String {
         };
         lines.push(format!("// Solve {caption_type} challenge"));
         lines.push(dispatch.unwrap_or_else(|| {
-            format!(
-                "SOLVECAPTCHA ReCaptchaV2 \"{sitekey}\" \"{pageurl}\" -> VAR \"captcha_token\""
-            )
+            format!("SOLVECAPTCHA ReCaptchaV2 \"{sitekey}\" \"{pageurl}\" -> VAR \"captcha_token\"")
         }));
         if !response_field.is_empty() {
             lines.push(format!(
@@ -451,11 +479,19 @@ pub fn serialize_loli(config: &NativeConfig, name: &str) -> String {
         let key = item.get_str("key");
         let capture_type = {
             let value = item.get_str("type").to_lowercase();
-            if value.is_empty() { "css".to_string() } else { value }
+            if value.is_empty() {
+                "css".to_string()
+            } else {
+                value
+            }
         };
         let source = {
             let value = item.get_str("source");
-            if value.is_empty() { "<SOURCE>".to_string() } else { value }
+            if value.is_empty() {
+                "<SOURCE>".to_string()
+            } else {
+                value
+            }
         };
         let is_capture = item.get_bool("is_capture", true);
         let recursive = item.get_bool("recursive", false);
@@ -480,7 +516,11 @@ pub fn serialize_loli(config: &NativeConfig, name: &str) -> String {
                 let selector = item.get_str("selector");
                 let attribute = {
                     let value = item.get_str("attribute");
-                    if value.is_empty() { "textContent".to_string() } else { value }
+                    if value.is_empty() {
+                        "textContent".to_string()
+                    } else {
+                        value
+                    }
                 };
                 if !selector.is_empty() {
                     lines.push(format!(
@@ -526,8 +566,8 @@ pub fn serialize_opk(config: &NativeConfig, name: &str) -> Result<Vec<u8>, Conve
         let mut writer = ZipWriter::new(&mut buffer);
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
-        let has_proxies = config.truthy("proxy_enabled", false)
-            || !config.get_str("proxy_list_path").is_empty();
+        let has_proxies =
+            config.truthy("proxy_enabled", false) || !config.get_str("proxy_list_path").is_empty();
         let target_link = config.get_str("website_target_link");
         let settings = serde_json::json!({
             "name": name,
@@ -561,7 +601,8 @@ pub fn serialize_opk(config: &NativeConfig, name: &str) -> Result<Vec<u8>, Conve
             .map_err(|err| ConverterError::Serialize(err.to_string()))?;
         writer
             .write_all(
-                format!("# {name}\n\nConverted by Validator Pro v2 ConfigConverter Engine.").as_bytes(),
+                format!("# {name}\n\nConverted by Validator Pro v2 ConfigConverter Engine.")
+                    .as_bytes(),
             )
             .map_err(|err| ConverterError::Serialize(err.to_string()))?;
 

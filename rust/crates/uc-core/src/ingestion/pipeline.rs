@@ -216,9 +216,8 @@ impl IngestionPipeline {
     /// characters, and none of the honeypot markers.
     pub fn validate_record(email: &str, password: &str) -> bool {
         static EMAIL: OnceLock<Regex> = OnceLock::new();
-        let pattern = EMAIL.get_or_init(|| {
-            Regex::new(r"^[^@\s]+@[^@\s]+\.[^@\s]+$").expect("email regex")
-        });
+        let pattern =
+            EMAIL.get_or_init(|| Regex::new(r"^[^@\s]+@[^@\s]+\.[^@\s]+$").expect("email regex"));
         if !pattern.is_match(email) {
             return false;
         }
@@ -265,7 +264,8 @@ pub fn setup_database(db_path: impl AsRef<Path>) -> UcResult<()> {
     let db_path = db_path.as_ref();
     if let Some(parent) = db_path.parent() {
         if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|error| UcError::io(parent.display(), error))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|error| UcError::io(parent.display(), error))?;
         }
     }
     let connection =
@@ -309,7 +309,9 @@ pub fn setup_database(db_path: impl AsRef<Path>) -> UcResult<()> {
             .map_err(|error| UcError::Database(error.to_string()))?;
     }
     connection
-        .execute_batch("CREATE INDEX IF NOT EXISTS idx_accounts_token ON accounts (credential_token)")
+        .execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_accounts_token ON accounts (credential_token)",
+        )
         .map_err(|error| UcError::Database(error.to_string()))?;
     Ok(())
 }
@@ -334,7 +336,10 @@ pub fn handle_db_corruption(db_path: impl AsRef<Path>) -> bool {
         tracing::warn!("[DB] rotated corrupted database to {}", rotated.display());
         return true;
     }
-    tracing::error!("[DB] failed to rotate {}; attempting removal", db_path.display());
+    tracing::error!(
+        "[DB] failed to rotate {}; attempting removal",
+        db_path.display()
+    );
     std::fs::remove_file(db_path).is_ok()
 }
 
@@ -592,11 +597,26 @@ mod tests {
 
     #[test]
     fn validates_email_length_and_honeypots() {
-        assert!(IngestionPipeline::validate_record("user@example.com", "secret1"));
-        assert!(!IngestionPipeline::validate_record("not-an-email", "secret1"));
-        assert!(!IngestionPipeline::validate_record("user@example.com", "abc"));
-        assert!(!IngestionPipeline::validate_record("decoy@example.com", "secret1"));
-        assert!(!IngestionPipeline::validate_record("user@example.com", "Honeypot1"));
+        assert!(IngestionPipeline::validate_record(
+            "user@example.com",
+            "secret1"
+        ));
+        assert!(!IngestionPipeline::validate_record(
+            "not-an-email",
+            "secret1"
+        ));
+        assert!(!IngestionPipeline::validate_record(
+            "user@example.com",
+            "abc"
+        ));
+        assert!(!IngestionPipeline::validate_record(
+            "decoy@example.com",
+            "secret1"
+        ));
+        assert!(!IngestionPipeline::validate_record(
+            "user@example.com",
+            "Honeypot1"
+        ));
         assert!(!IngestionPipeline::validate_record("user@example.com", ""));
     }
 
@@ -678,12 +698,8 @@ mod tests {
         std::fs::write(&cookie, "[]").expect("cookie");
 
         setup_database(&db).expect("schema");
-        populate_db_from_log_scan_batch(
-            &[ScannedRecord::new("a@test.dev", "secret1")],
-            &db,
-            true,
-        )
-        .expect("plain insert");
+        populate_db_from_log_scan_batch(&[ScannedRecord::new("a@test.dev", "secret1")], &db, true)
+            .expect("plain insert");
         let (_, updated) = populate_db_from_log_scan_batch(
             &[ScannedRecord::new("a@test.dev", "secret1")
                 .with_cookie_path(cookie.display().to_string())],
@@ -720,24 +736,22 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = dir.path().join("accounts.db");
         setup_database(&db).expect("schema");
-        populate_db_from_log_scan_batch(
-            &[ScannedRecord::new("a@test.dev", "secret1")],
-            &db,
-            true,
-        )
-        .expect("insert");
+        populate_db_from_log_scan_batch(&[ScannedRecord::new("a@test.dev", "secret1")], &db, true)
+            .expect("insert");
         assert!(!account_already_checked("a@test.dev", "secret1", &db, true));
         {
             let connection = Connection::open(&db).expect("open");
             connection
-                .execute(
-                    "UPDATE accounts SET checked=1 WHERE email='a@test.dev'",
-                    [],
-                )
+                .execute("UPDATE accounts SET checked=1 WHERE email='a@test.dev'", [])
                 .expect("mark");
         }
         assert!(account_already_checked("a@test.dev", "secret1", &db, true));
-        assert!(!account_already_checked("a@test.dev", "secret1", &db, false));
+        assert!(!account_already_checked(
+            "a@test.dev",
+            "secret1",
+            &db,
+            false
+        ));
     }
 
     #[test]

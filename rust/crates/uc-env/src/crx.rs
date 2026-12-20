@@ -197,12 +197,12 @@ pub fn unpack_crx(
         "{}_{}_{}",
         crx_path.display(),
         modified_seconds(crx_path),
-        std::fs::metadata(crx_path).map(|meta| meta.len()).unwrap_or(0)
+        std::fs::metadata(crx_path)
+            .map(|meta| meta.len())
+            .unwrap_or(0)
     );
     let hash = md5_hex(hint.as_bytes());
-    let unpack_dir = unpack_root
-        .as_ref()
-        .join(format!("{stem}_{}", &hash[..8]));
+    let unpack_dir = unpack_root.as_ref().join(format!("{stem}_{}", &hash[..8]));
 
     if unpack_dir.join("manifest.json").is_file() {
         tracing::info!(
@@ -468,7 +468,9 @@ fn is_skipped_dir(directory: &Path) -> bool {
         return true;
     };
     let name = name.to_string_lossy().to_lowercase();
-    SCAN_SKIP_DIRS.iter().any(|skip| skip.to_lowercase() == name)
+    SCAN_SKIP_DIRS
+        .iter()
+        .any(|skip| skip.to_lowercase() == name)
         || SCAN_SKIP_PREFIXES
             .iter()
             .any(|prefix| name.starts_with(&prefix.to_lowercase()))
@@ -657,7 +659,11 @@ pub fn load_chrome_extensions(
 
 fn is_rektcaptcha_dir(dir: &Path) -> bool {
     dir.file_name()
-        .map(|name| name.to_string_lossy().to_lowercase().contains("rektcaptcha"))
+        .map(|name| {
+            name.to_string_lossy()
+                .to_lowercase()
+                .contains("rektcaptcha")
+        })
         .unwrap_or(false)
 }
 
@@ -840,7 +846,7 @@ mod tests {
         raw.extend_from_slice(b"Cr24");
         raw.extend_from_slice(&3u32.to_le_bytes());
         raw.extend_from_slice(&proto_len.to_le_bytes());
-        raw.extend(std::iter::repeat(0x00).take(proto_len as usize));
+        raw.extend(std::iter::repeat_n(0x00, proto_len as usize));
         raw.extend_from_slice(zip_bytes);
         raw
     }
@@ -862,7 +868,10 @@ mod tests {
         write_zip(
             &zip_path,
             &[
-                ("manifest.json", r#"{"manifest_version":3,"name":"t","update_url":"http://x"}"#),
+                (
+                    "manifest.json",
+                    r#"{"manifest_version":3,"name":"t","update_url":"http://x"}"#,
+                ),
                 ("background.js", "x"),
             ],
         );
@@ -905,7 +914,11 @@ mod tests {
         assert!(!dir.path().join("escaped.txt").exists());
         assert!(!dir.path().join("escaped_win.txt").exists());
         if let Some(path) = unpacked {
-            assert!(path.starts_with(&unpack_root), "unpacked into {}", path.display());
+            assert!(
+                path.starts_with(&unpack_root),
+                "unpacked into {}",
+                path.display()
+            );
             assert!(path.join("manifest.json").is_file());
         }
     }
@@ -923,7 +936,7 @@ mod tests {
         raw.extend_from_slice(b"Cr24");
         raw.extend_from_slice(&3u32.to_le_bytes());
         raw.extend_from_slice(&40u32.to_le_bytes());
-        raw.extend(std::iter::repeat(0x00).take(20));
+        raw.extend(std::iter::repeat_n(0x00, 20));
         raw[20] = b'P';
         raw[21] = b'K';
         raw[22] = 0x03;
@@ -1015,10 +1028,12 @@ mod tests {
         std::fs::write(ext.join("manifest.json"), r#"{"manifest_version":3}"#).expect("manifest");
         let nested = dir.path().join("vendor").join("two");
         std::fs::create_dir_all(&nested).expect("nested");
-        std::fs::write(nested.join("manifest.json"), r#"{"manifest_version":2}"#).expect("manifest");
+        std::fs::write(nested.join("manifest.json"), r#"{"manifest_version":2}"#)
+            .expect("manifest");
         let ignored = dir.path().join("node_modules").join("three");
         std::fs::create_dir_all(&ignored).expect("ignored");
-        std::fs::write(ignored.join("manifest.json"), r#"{"manifest_version":3}"#).expect("manifest");
+        std::fs::write(ignored.join("manifest.json"), r#"{"manifest_version":3}"#)
+            .expect("manifest");
         let invalid = dir.path().join("not_an_extension");
         std::fs::create_dir_all(&invalid).expect("invalid");
         std::fs::write(invalid.join("manifest.json"), r#"{"name":"x"}"#).expect("manifest");
@@ -1105,7 +1120,10 @@ mod tests {
         std::fs::create_dir_all(&other).expect("dir");
         std::fs::write(other.join("background.js"), "x").expect("write");
         assert_eq!(inject_rektcaptcha_force_on(&other), InjectOutcome::Skipped);
-        assert_eq!(inject_rektcaptcha_force_on(&ext.join("missing")), InjectOutcome::Skipped);
+        assert_eq!(
+            inject_rektcaptcha_force_on(ext.join("missing")),
+            InjectOutcome::Skipped
+        );
     }
 
     #[test]
@@ -1127,19 +1145,17 @@ mod tests {
     #[test]
     fn load_extension_arguments_merge_without_duplicates() {
         let dirs = vec![PathBuf::from("/ext/a"), PathBuf::from("/ext/b")];
-        assert_eq!(merge_load_extension_arg(&[], &dirs), Some(
-            format!("{}{}{}", "/ext/a", ",", "/ext/b")
-        ));
+        assert_eq!(
+            merge_load_extension_arg(&[], &dirs),
+            Some(format!("{}{}{}", "/ext/a", ",", "/ext/b"))
+        );
         let existing = vec!["/session/ext".to_string(), "/ext/a".to_string()];
         assert_eq!(
             merge_load_extension_arg(&existing, &dirs),
             Some("/session/ext,/ext/a,/ext/b".to_string())
         );
         assert_eq!(merge_load_extension_arg(&[], &[]), None);
-        assert_eq!(
-            merge_load_extension_arg(&[" , ".to_string()], &[]),
-            None
-        );
+        assert_eq!(merge_load_extension_arg(&[" , ".to_string()], &[]), None);
     }
 
     #[test]

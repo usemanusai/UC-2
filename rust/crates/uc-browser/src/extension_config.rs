@@ -162,7 +162,9 @@ impl ExtensionConfigurator {
             .get(format!("{base_url}/json/version"))
             .send()
             .await
-            .map_err(|error| BrowserError::DevTools(format!("extension config /json/version: {error}")))?;
+            .map_err(|error| {
+                BrowserError::DevTools(format!("extension config /json/version: {error}"))
+            })?;
         if !response.status().is_success() {
             return Err(BrowserError::DevTools(format!(
                 "extension config /json/version returned HTTP {}",
@@ -224,7 +226,9 @@ impl ExtensionConfigurator {
                     .cloned()
                     .unwrap_or_default(),
                 Err(error) => {
-                    tracing::debug!("[ExtConfig] Failed to read targets over the browser WebSocket: {error}");
+                    tracing::debug!(
+                        "[ExtConfig] Failed to read targets over the browser WebSocket: {error}"
+                    );
                     sleep(Duration::from_secs(2)).await;
                     continue;
                 }
@@ -375,10 +379,7 @@ impl ExtensionConfigurator {
                 }
             }
         }
-        format!(
-            "ws://127.0.0.1:{}/devtools/page/{target_id}",
-            self.port
-        )
+        format!("ws://127.0.0.1:{}/devtools/page/{target_id}", self.port)
     }
 
     async fn inject_into_target(
@@ -536,7 +537,7 @@ mod tests {
 
     #[tokio::test]
     async fn configures_against_a_live_browser_without_extensions() {
-        let _browser_guard = crate::test_support::chrome_test_lock();
+        let _browser_guard = crate::test_support::chrome_test_lock().await;
         let Some(binary) = uc_env::find_chrome_binary() else {
             eprintln!("Chrome not installed; skipping extension config smoke test.");
             return;
@@ -548,12 +549,9 @@ mod tests {
             .with_timeout(Duration::from_secs(60));
         let mut browser = launch(&options).await.expect("launch");
 
-        let report = configure_extensions_post_launch(
-            browser.port(),
-            &[],
-            Some(Duration::from_secs(2)),
-        )
-        .await;
+        let report =
+            configure_extensions_post_launch(browser.port(), &[], Some(Duration::from_secs(2)))
+                .await;
         assert_eq!(report.debug_port, browser.port());
         assert_eq!(report.expected, 1);
         assert!(report.error.is_none(), "{:?}", report.error);

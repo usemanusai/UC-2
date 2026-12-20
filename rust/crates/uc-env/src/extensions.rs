@@ -230,16 +230,17 @@ pub fn collect_extension_ids(ext_dirs: &[PathBuf]) -> BTreeMap<String, String> {
             .get("name")
             .and_then(Value::as_str)
             .map(str::to_string)
-            .or_else(|| dir.file_name().map(|name| name.to_string_lossy().into_owned()))
+            .or_else(|| {
+                dir.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
             .unwrap_or_default();
         let id = manifest
             .get("key")
             .and_then(Value::as_str)
             .and_then(manifest_key_extension_id)
             .or_else(|| verified_contents_extension_id(dir))
-            .unwrap_or_else(|| {
-                extension_id_from_path(&lexical_absolute(dir), false, platform)
-            });
+            .unwrap_or_else(|| extension_id_from_path(&lexical_absolute(dir), false, platform));
         result.insert(id, name);
     }
     result
@@ -250,7 +251,10 @@ pub fn collect_extension_ids(ext_dirs: &[PathBuf]) -> BTreeMap<String, String> {
 /// Returns the number of pinned IDs after deduplication. An unreadable or
 /// malformed `Preferences` file is replaced with a minimal scaffold, matching
 /// the Python tolerance for half-written profiles.
-pub fn pin_extensions_in_preferences(prefs_path: impl AsRef<Path>, ext_ids: &[String]) -> EnvResult<usize> {
+pub fn pin_extensions_in_preferences(
+    prefs_path: impl AsRef<Path>,
+    ext_ids: &[String],
+) -> EnvResult<usize> {
     if ext_ids.is_empty() {
         return Ok(0);
     }
@@ -456,9 +460,7 @@ fn nested_object<'a>(value: &'a mut Value, path: &[&str]) -> &'a mut Map<String,
                 *value = json!({});
             }
             let map = value.as_object_mut().expect("object inserted above");
-            let child = map
-                .entry((*key).to_string())
-                .or_insert_with(|| json!({}));
+            let child = map.entry((*key).to_string()).or_insert_with(|| json!({}));
             if !child.is_object() {
                 *child = json!({});
             }
@@ -471,8 +473,7 @@ fn decode_base64_relaxed(input: &str) -> Option<Vec<u8>> {
     let mut cleaned: String = input
         .chars()
         .filter(|character| {
-            character.is_ascii_alphanumeric()
-                || matches!(character, '+' | '/' | '-' | '_' | '=')
+            character.is_ascii_alphanumeric() || matches!(character, '+' | '/' | '-' | '_' | '=')
         })
         .map(|character| match character {
             '-' => '+',
@@ -480,7 +481,7 @@ fn decode_base64_relaxed(input: &str) -> Option<Vec<u8>> {
             other => other,
         })
         .collect();
-    while cleaned.len() % 4 != 0 {
+    while !cleaned.len().is_multiple_of(4) {
         cleaned.push('=');
     }
     STANDARD.decode(cleaned.as_bytes()).ok()
@@ -560,8 +561,7 @@ mod tests {
 
     #[test]
     fn manifest_key_derives_a_stable_id() {
-        let key = base64::engine::general_purpose::STANDARD
-            .encode(b"fake-public-key-der-bytes");
+        let key = base64::engine::general_purpose::STANDARD.encode(b"fake-public-key-der-bytes");
         let id = manifest_key_extension_id(&key).expect("id");
         assert_eq!(id.len(), 32);
         assert_eq!(id, manifest_key_extension_id(&key).expect("id"));
@@ -578,10 +578,7 @@ mod tests {
             verified_contents_extension_id(&ext).as_deref(),
             Some("abcdefghijklmnopabcdefghijklmnop")
         );
-        assert_eq!(
-            verified_contents_extension_id(dir.path()).as_deref(),
-            None
-        );
+        assert_eq!(verified_contents_extension_id(dir.path()).as_deref(), None);
     }
 
     #[test]
@@ -622,8 +619,9 @@ mod tests {
         write_verified_contents(&ext, "abcdefghijklmnopabcdefghijklmnop");
 
         let data_dir = dir.path().join("session_abc");
-        let report = seed_profile_for_extensions(&data_dir, "Profile 1", &[ext.clone()])
-            .expect("seed");
+        let report =
+            seed_profile_for_extensions(&data_dir, "Profile 1", std::slice::from_ref(&ext))
+                .expect("seed");
         assert!(report.prefs_written);
         assert_eq!(report.pinned, 1);
         assert_eq!(
@@ -642,7 +640,10 @@ mod tests {
         assert_eq!(prefs["extensions"]["alerts"]["initialized"], true);
         assert_eq!(prefs["extensions"]["last_chrome_version"], "");
         assert_eq!(prefs["extensions"]["ui"]["developer_mode"], true);
-        assert_eq!(prefs["privacy_sandbox"]["m1"]["consent_decision_made"], true);
+        assert_eq!(
+            prefs["privacy_sandbox"]["m1"]["consent_decision_made"],
+            true
+        );
         assert_eq!(
             prefs["extensions"]["toolbar"],
             json!(["abcdefghijklmnopabcdefghijklmnop"])
@@ -723,14 +724,20 @@ mod tests {
         let prefs: Value =
             serde_json::from_str(&std::fs::read_to_string(&prefs_path).expect("prefs"))
                 .expect("json");
-        assert_eq!(prefs["extensions"]["toolbar"], json!(["one", "two", "three"]));
+        assert_eq!(
+            prefs["extensions"]["toolbar"],
+            json!(["one", "two", "three"])
+        );
     }
 
     #[test]
     fn pinning_without_ids_is_a_noop() {
         let dir = tempfile::tempdir().expect("tempdir");
         let prefs_path = dir.path().join("Preferences");
-        assert_eq!(pin_extensions_in_preferences(&prefs_path, &[]).expect("pin"), 0);
+        assert_eq!(
+            pin_extensions_in_preferences(&prefs_path, &[]).expect("pin"),
+            0
+        );
         assert!(!prefs_path.exists());
     }
 
@@ -753,15 +760,13 @@ mod tests {
         let ids = collect_extension_ids(&[keyed, store.clone(), plain.clone()]);
         assert_eq!(ids.get(&key_id).map(String::as_str), Some("Keyed"));
         assert_eq!(
-            ids.get("abcdefghijklmnopabcdefghijklmnop").map(String::as_str),
+            ids.get("abcdefghijklmnopabcdefghijklmnop")
+                .map(String::as_str),
             Some("Store")
         );
 
-        let plain_id = extension_id_from_path(
-            &lexical_absolute(&plain),
-            false,
-            HostPlatform::current(),
-        );
+        let plain_id =
+            extension_id_from_path(&lexical_absolute(&plain), false, HostPlatform::current());
         assert_eq!(ids.get(&plain_id).map(String::as_str), Some("plain"));
     }
 

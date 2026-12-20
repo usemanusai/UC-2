@@ -78,7 +78,11 @@ pub fn kl_divergence(p: &[f64], q: &[f64]) -> f64 {
             total += *a * (*a / *b).log2();
         }
     }
-    if any { total } else { 0.0 }
+    if any {
+        total
+    } else {
+        0.0
+    }
 }
 
 /// Jensen-Shannon divergence via the mixture distribution.

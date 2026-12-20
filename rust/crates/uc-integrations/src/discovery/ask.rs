@@ -249,7 +249,8 @@ mod tests {
 
     #[tokio::test]
     async fn returns_parsed_json_from_the_first_working_key() {
-        let server = MockHttpServer::start(vec![(200, fenced("```json\n{\"confidence\": 0.7}\n```"))]).await;
+        let server =
+            MockHttpServer::start(vec![(200, fenced("```json\n{\"confidence\": 0.7}\n```"))]).await;
         let mut request = AiRequest::new("discover");
         request.api_keys = vec![String::new(), "key-111111".to_string()];
         // Point the bridge at the mock by using the proxy hook: OpenRouter's URL

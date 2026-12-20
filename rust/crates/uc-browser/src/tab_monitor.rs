@@ -7,9 +7,9 @@
 //! drive them against a local HTTP fixture.
 
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
 #[cfg(test)]
 use std::net::TcpListener;
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -17,9 +17,8 @@ use std::time::{Duration, Instant};
 pub const LOG_FILE: &str = "tab_monitor.log";
 
 /// Ports `browser_factory` commonly picks, probed first.
-pub const CANDIDATE_PORTS: [u16; 10] = [
-    15117, 9222, 9223, 9224, 9225, 9226, 9227, 9228, 9229, 9230,
-];
+pub const CANDIDATE_PORTS: [u16; 10] =
+    [15117, 9222, 9223, 9224, 9225, 9226, 9227, 9228, 9229, 9230];
 
 /// First port of the brute-force scan.
 pub const SCAN_START: u16 = 10_000;
@@ -107,7 +106,8 @@ fn http_get(port: u16, path: &str, timeout: Duration) -> Option<String> {
     let mut stream = TcpStream::connect_timeout(&address, timeout).ok()?;
     stream.set_read_timeout(Some(timeout)).ok()?;
     stream.set_write_timeout(Some(timeout)).ok()?;
-    let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    let request =
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).ok()?;
 
     let mut raw = Vec::new();
@@ -302,7 +302,7 @@ impl TabMonitor {
             completed += 1;
             let stamp = timestamp();
 
-            if current_port.is_none() || completed % REDISCOVER_EVERY == 0 {
+            if current_port.is_none() || completed.is_multiple_of(REDISCOVER_EVERY) {
                 match self.find_chrome_port() {
                     Some(found) => {
                         if current_port != Some(found) {
@@ -398,7 +398,9 @@ fn serve_devtools(
             }
             let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
             let mut buffer = [0u8; 1024];
-            let Ok(read) = stream.read(&mut buffer) else { continue };
+            let Ok(read) = stream.read(&mut buffer) else {
+                continue;
+            };
             if read == 0 {
                 continue;
             }
@@ -450,7 +452,10 @@ mod tests {
         let tab_line = lines.next().expect("tab line");
         assert!(tab_line.starts_with("         [AAAABBBB] https://app.test/xxx"));
         assert_eq!(tab_line.chars().count(), 9 + 1 + 8 + 1 + 1 + 120);
-        assert_eq!(render_tab_line("10:00:00.000", 1, &[]), "[10:00:00.000] PORT=1 TABS=0");
+        assert_eq!(
+            render_tab_line("10:00:00.000", 1, &[]),
+            "[10:00:00.000] PORT=1 TABS=0"
+        );
     }
 
     #[test]
@@ -522,7 +527,9 @@ mod tests {
         let mut lines = Vec::new();
         let with_tabs = monitor.run(Some(1), |line| lines.push(line.to_string()));
         assert_eq!(with_tabs, 1);
-        assert!(lines.iter().any(|line| line.contains("Discovered Chrome CDP")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("Discovered Chrome CDP")));
         assert!(lines.iter().any(|line| line.contains("TABS=1")));
         let written = std::fs::read_to_string(&log_path).expect("log");
         assert!(written.contains("TabMonitor started at"));

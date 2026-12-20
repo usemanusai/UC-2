@@ -90,10 +90,7 @@ pub async fn fetch_page_html(target_url: &str, log: &dyn Fn(&str)) -> String {
 /// Matches `name="value"` and `name='value'`, case-insensitively, and returns an
 /// empty string when the attribute is absent.
 pub fn extract_attr(attrs: &str, name: &str) -> String {
-    let pattern = format!(
-        r#"(?i){}\s*=\s*["']([^"']*)["']"#,
-        regex::escape(name)
-    );
+    let pattern = format!(r#"(?i){}\s*=\s*["']([^"']*)["']"#, regex::escape(name));
     match Regex::new(&pattern) {
         Ok(regex) => regex
             .captures(attrs)
@@ -364,6 +361,8 @@ mod tests {
         let html = fetch_page_html("http://127.0.0.1:1/nope", &log).await;
         assert!(html.is_empty());
         let messages = messages.lock().expect("lock");
-        assert!(messages.iter().any(|message| message.contains("HTML fetch failed")));
+        assert!(messages
+            .iter()
+            .any(|message| message.contains("HTML fetch failed")));
     }
 }

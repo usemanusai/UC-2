@@ -37,10 +37,16 @@ impl NativeConfig {
             ("css_selector_submit", Value::from(PLACEHOLDER)),
             ("sleep_submit", Value::from("25")),
             ("css_selector_next_button", Value::from(PLACEHOLDER)),
-            ("css_selector_next_button_password", Value::from(PLACEHOLDER)),
+            (
+                "css_selector_next_button_password",
+                Value::from(PLACEHOLDER),
+            ),
             ("invalid_redirect", Value::from(PLACEHOLDER)),
             ("invalid_error_selector", Value::from(PLACEHOLDER)),
-            ("invalid_inner_html", Value::from("Wrong username or password")),
+            (
+                "invalid_inner_html",
+                Value::from("Wrong username or password"),
+            ),
             ("invalid_outer_html", Value::from(PLACEHOLDER)),
             ("captcha_redirect", Value::from(PLACEHOLDER)),
             ("captcha_error_selector", Value::from(PLACEHOLDER)),
@@ -75,7 +81,10 @@ impl NativeConfig {
             ("captcha_sitekey", Value::from("")),
             ("captcha_pageurl", Value::from("")),
             ("captcha_enterprise", Value::from("False")),
-            ("captcha_response_field", Value::from("g-recaptcha-response")),
+            (
+                "captcha_response_field",
+                Value::from("g-recaptcha-response"),
+            ),
             ("proxy_protocol", Value::from("http")),
             ("proxy_username", Value::from("")),
             ("proxy_password", Value::from("")),
@@ -84,7 +93,10 @@ impl NativeConfig {
         for (key, value) in extended {
             entries.insert(key.to_string(), value);
         }
-        entries.insert("custom_headers".to_string(), Value::Object(serde_json::Map::new()));
+        entries.insert(
+            "custom_headers".to_string(),
+            Value::Object(serde_json::Map::new()),
+        );
         entries.insert("pre_auth_transforms".to_string(), Value::Array(Vec::new()));
         Self { entries }
     }
@@ -111,7 +123,11 @@ impl NativeConfig {
             Some(Value::String(text)) => text.clone(),
             Some(Value::Number(number)) => number.to_string(),
             Some(Value::Bool(flag)) => {
-                if *flag { "True".to_string() } else { "False".to_string() }
+                if *flag {
+                    "True".to_string()
+                } else {
+                    "False".to_string()
+                }
             }
             Some(Value::Null) | None => String::new(),
             Some(other) => other.to_string(),
@@ -120,7 +136,8 @@ impl NativeConfig {
 
     /// Set a string scalar.
     pub fn set_str(&mut self, key: &str, value: impl Into<String>) {
-        self.entries.insert(key.to_string(), Value::String(value.into()));
+        self.entries
+            .insert(key.to_string(), Value::String(value.into()));
     }
 
     /// Set an arbitrary JSON value.
@@ -276,7 +293,10 @@ impl CaptureItem {
     /// Build from a JSON object.
     pub fn from_map(map: &serde_json::Map<String, Value>) -> Self {
         Self {
-            fields: map.iter().map(|(key, value)| (key.clone(), value.clone())).collect(),
+            fields: map
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
         }
     }
 
@@ -311,7 +331,8 @@ impl CaptureItem {
 
     /// Set a text field.
     pub fn set_str(&mut self, key: &str, value: impl Into<String>) {
-        self.fields.insert(key.to_string(), Value::String(value.into()));
+        self.fields
+            .insert(key.to_string(), Value::String(value.into()));
     }
 
     /// Set a boolean field.
@@ -335,7 +356,10 @@ impl Transform {
     /// Build from a JSON object.
     pub fn from_map(map: &serde_json::Map<String, Value>) -> Self {
         Self {
-            fields: map.iter().map(|(key, value)| (key.clone(), value.clone())).collect(),
+            fields: map
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
         }
     }
 
@@ -359,7 +383,8 @@ impl Transform {
 
     /// Set a text field.
     pub fn set_str(&mut self, key: &str, value: impl Into<String>) {
-        self.fields.insert(key.to_string(), Value::String(value.into()));
+        self.fields
+            .insert(key.to_string(), Value::String(value.into()));
     }
 
     /// Raw fields in insertion order.
@@ -378,7 +403,10 @@ impl FieldSequenceEntry {
     /// Build from a JSON object.
     pub fn from_map(map: &serde_json::Map<String, Value>) -> Self {
         Self {
-            fields: map.iter().map(|(key, value)| (key.clone(), value.clone())).collect(),
+            fields: map
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
         }
     }
 

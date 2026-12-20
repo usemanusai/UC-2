@@ -196,7 +196,12 @@ impl ActionVerifier {
                         step_failed = true;
                         unsat_core.push(format!("act_{index}_untyped_size"));
                     }
-                    let text_len = action.text.as_deref().map(str::chars).map(Iterator::count).unwrap_or(0);
+                    let text_len = action
+                        .text
+                        .as_deref()
+                        .map(str::chars)
+                        .map(Iterator::count)
+                        .unwrap_or(0);
                     if text_len == 0 {
                         step_failed = true;
                         unsat_core.push(format!("act_{index}_empty_text"));
@@ -229,7 +234,11 @@ impl ActionVerifier {
             let text = action.text.as_deref().unwrap_or("").to_lowercase();
             match code {
                 action_code::TYPE => {
-                    if field.contains("email") || field.contains("user") || text.contains("email") || text.contains("user") {
+                    if field.contains("email")
+                        || field.contains("user")
+                        || text.contains("email")
+                        || text.contains("user")
+                    {
                         email_idx = index as i64;
                     } else if field.contains("password") || field.contains("pass") {
                         password_idx = index as i64;
@@ -237,7 +246,8 @@ impl ActionVerifier {
                 }
                 action_code::CLICK => {
                     let tag_lower = action.tag.as_deref().unwrap_or("").to_lowercase();
-                    if field.contains("next") || text.contains("next") || tag_lower.contains("next") {
+                    if field.contains("next") || text.contains("next") || tag_lower.contains("next")
+                    {
                         next_btn_idx = index as i64;
                     } else if field.contains("submit")
                         || field.contains("login")
@@ -312,8 +322,7 @@ pub fn verify_semantic_similarity(
     let tokenize = |value: &str| -> std::collections::BTreeSet<String> {
         value
             .to_lowercase()
-            .replace('_', " ")
-            .replace('-', " ")
+            .replace(['_', '-'], " ")
             .split_whitespace()
             .map(str::to_string)
             .collect()

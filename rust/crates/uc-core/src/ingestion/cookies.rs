@@ -80,7 +80,10 @@ impl CookieFileDetector {
     /// JSON variants win outright; a text candidate must start with a Netscape
     /// or Mozilla HTTP cookie header; SQLite jars come last. When no known name
     /// matches, every `.json` in the directory is validated as a cookie array.
-    pub fn detect(dirpath: impl AsRef<Path>, filenames_lower: &BTreeMap<String, String>) -> Option<PathBuf> {
+    pub fn detect(
+        dirpath: impl AsRef<Path>,
+        filenames_lower: &BTreeMap<String, String>,
+    ) -> Option<PathBuf> {
         let dir = dirpath.as_ref();
         for variant in JSON_VARIANTS {
             if let Some(real) = filenames_lower.get(variant) {
@@ -132,8 +135,14 @@ impl CookieFileDetector {
             .file_name()
             .map(|name| name.to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        let sqlite_names: Vec<String> = SQLITE_VARIANTS.iter().map(|name| name.to_lowercase()).collect();
-        let json_names: Vec<String> = JSON_VARIANTS.iter().map(|name| name.to_lowercase()).collect();
+        let sqlite_names: Vec<String> = SQLITE_VARIANTS
+            .iter()
+            .map(|name| name.to_lowercase())
+            .collect();
+        let json_names: Vec<String> = JSON_VARIANTS
+            .iter()
+            .map(|name| name.to_lowercase())
+            .collect();
 
         if extension == ".sqlite" || extension == ".db" || sqlite_names.contains(&base) {
             let cookies = Self::parse_sqlite(path);
@@ -224,7 +233,10 @@ impl CookieFileDetector {
                 expires: if expires.is_empty() {
                     0
                 } else {
-                    expires.parse::<f64>().map(|value| value as i64).unwrap_or(0)
+                    expires
+                        .parse::<f64>()
+                        .map(|value| value as i64)
+                        .unwrap_or(0)
                 },
                 name: captures[6].trim().to_string(),
                 value: captures[7].trim().to_string(),
@@ -264,7 +276,11 @@ impl CookieFileDetector {
                     domain: host,
                     name,
                     value,
-                    path: if cookie_path.is_empty() { "/".to_string() } else { cookie_path },
+                    path: if cookie_path.is_empty() {
+                        "/".to_string()
+                    } else {
+                        cookie_path
+                    },
                     secure: secure != 0,
                     http_only: http_only != 0,
                     expires: if raw_expiry == 0 {
@@ -295,7 +311,11 @@ impl CookieFileDetector {
                     domain: host,
                     name,
                     value,
-                    path: if cookie_path.is_empty() { "/".to_string() } else { cookie_path },
+                    path: if cookie_path.is_empty() {
+                        "/".to_string()
+                    } else {
+                        cookie_path
+                    },
                     secure: secure != 0,
                     http_only: http_only != 0,
                     expires: expiry,
@@ -431,7 +451,11 @@ mod tests {
         assert_eq!(cookies[0].expires, 1_700_000_000);
 
         let wrapped = dir.path().join("wrapped.json");
-        std::fs::write(&wrapped, r#"{"cookies":[{"domain":"a.test","name":"n","value":"v"}]}"#).expect("write");
+        std::fs::write(
+            &wrapped,
+            r#"{"cookies":[{"domain":"a.test","name":"n","value":"v"}]}"#,
+        )
+        .expect("write");
         let cookies = CookieFileDetector::parse(&wrapped);
         assert_eq!(cookies.len(), 1);
         assert_eq!(cookies[0].path, "/");
@@ -471,7 +495,10 @@ mod tests {
         drop(connection);
         let cookies = CookieFileDetector::parse(&chrome);
         assert_eq!(cookies.len(), 1);
-        assert_eq!(cookies[0].expires, 13_340_000_000 - CHROME_EPOCH_OFFSET_SECONDS);
+        assert_eq!(
+            cookies[0].expires,
+            13_340_000_000 - CHROME_EPOCH_OFFSET_SECONDS
+        );
         assert!(cookies[0].http_only);
 
         let firefox = dir.path().join("firefox_cookies.sqlite");
@@ -505,15 +532,21 @@ mod tests {
     #[test]
     fn detects_known_names_then_validating_json() {
         let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(dir.path().join("cookies.json"), r#"[{"domain":"a.test","name":"n","value":"v"}]"#)
-            .expect("write");
+        std::fs::write(
+            dir.path().join("cookies.json"),
+            r#"[{"domain":"a.test","name":"n","value":"v"}]"#,
+        )
+        .expect("write");
         let map = BTreeMap::from([("cookies.json".to_string(), "cookies.json".to_string())]);
         let detected = CookieFileDetector::detect(dir.path(), &map).expect("detected");
         assert!(detected.is_absolute() && detected.ends_with("cookies.json"));
 
         let other = tempfile::tempdir().expect("tempdir");
-        std::fs::write(other.path().join("Export.JSON"), r#"[{"name":"n","domain":"b.test","value":"v"}]"#)
-            .expect("write");
+        std::fs::write(
+            other.path().join("Export.JSON"),
+            r#"[{"name":"n","domain":"b.test","value":"v"}]"#,
+        )
+        .expect("write");
         std::fs::write(other.path().join("junk.json"), "{\"x\":1}").expect("write");
         let map = BTreeMap::from([
             ("export.json".to_string(), "Export.JSON".to_string()),
@@ -544,7 +577,10 @@ mod tests {
             expires: 0,
         };
         assert!(!CookieFileDetector::validate(std::slice::from_ref(&empty)));
-        let complete = Cookie { domain: "a.test".into(), ..empty };
+        let complete = Cookie {
+            domain: "a.test".into(),
+            ..empty
+        };
         assert!(CookieFileDetector::validate(&[complete]));
     }
 

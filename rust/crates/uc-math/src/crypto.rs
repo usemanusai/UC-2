@@ -7,8 +7,8 @@
 
 use std::sync::Arc;
 
-use aes_gcm::aes::cipher::consts::U12;
 use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::aes::cipher::consts::U12;
 use aes_gcm::{Aes256Gcm, Nonce};
 use argon2::{Algorithm, Argon2, Params, Version};
 use rand::RngCore;
@@ -16,7 +16,7 @@ use sysinfo::System;
 use zeroize::Zeroizing;
 
 use uc_core::secure_string::{
-    base64_decode, base64_encode, hardware_fingerprint, TpmKeyStore, volume_serial,
+    base64_decode, base64_encode, hardware_fingerprint, volume_serial, TpmKeyStore,
 };
 
 use crate::MathError;
@@ -65,9 +65,8 @@ pub fn audit_host_capabilities() -> (u64, usize) {
 pub fn derive_key_argon2id(password: &[u8], salt: &[u8]) -> Result<Zeroizing<Vec<u8>>, MathError> {
     let (available_kb, cores) = audit_host_capabilities();
     let scaled = (MEMORY_FRACTION * available_kb as f64) as u64;
-    let memory_cost = scaled
-        .clamp(MIN_MEMORY_COST_KIB as u64, MAX_MEMORY_COST_KIB as u64) as u32;
-    let parallelism = (cores.saturating_sub(1).max(1)).min(4) as u32;
+    let memory_cost = scaled.clamp(MIN_MEMORY_COST_KIB as u64, MAX_MEMORY_COST_KIB as u64) as u32;
+    let parallelism = cores.saturating_sub(1).clamp(1, 4) as u32;
     let params = Params::new(memory_cost, 2, parallelism, Some(KEY_LENGTH))
         .map_err(|e| MathError::Capability(format!("invalid Argon2 parameters: {e}")))?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);

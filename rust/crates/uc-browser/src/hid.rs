@@ -47,10 +47,7 @@ pub fn screen_to_absolute(x: i64, y: i64, screen_width: i64, screen_height: i64)
     } else {
         (screen_width, screen_height)
     };
-    (
-        x * ABSOLUTE_RANGE / width,
-        y * ABSOLUTE_RANGE / height,
-    )
+    (x * ABSOLUTE_RANGE / width, y * ABSOLUTE_RANGE / height)
 }
 
 #[cfg(windows)]

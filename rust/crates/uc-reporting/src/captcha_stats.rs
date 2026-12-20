@@ -138,7 +138,9 @@ pub fn default_path() -> PathBuf {
     } else {
         std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
+            })
     };
     base.unwrap_or_else(|| PathBuf::from("."))
         .join("uc")
@@ -162,7 +164,9 @@ impl CaptchaStatsManager {
     }
 
     fn lock(&self) -> MutexGuard<'_, CaptchaStats> {
-        self.stats.lock().unwrap_or_else(|poison| poison.into_inner())
+        self.stats
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
     }
 
     /// Load the persisted document, tolerating missing or corrupt files.
@@ -331,7 +335,10 @@ pub fn render_summary(stats: &CaptchaStats) -> String {
     let mut rendered = String::new();
     rendered.push_str("Overall Statistics\n");
     rendered.push_str(&format!("  total requests    : {}\n", stats.total_requests));
-    rendered.push_str(&format!("  successful solves : {}\n", stats.successful_solves));
+    rendered.push_str(&format!(
+        "  successful solves : {}\n",
+        stats.successful_solves
+    ));
     rendered.push_str(&format!("  failed solves     : {}\n", stats.failed_solves));
     rendered.push_str(&format!("  success rate      : {success_rate:.1}%\n"));
 
@@ -395,7 +402,10 @@ mod tests {
         assert_eq!(reloaded, stats);
 
         let raw = std::fs::read_to_string(&path).expect("document");
-        assert!(raw.contains("\n    \"total_requests\": 3,"), "indent=4 layout: {raw}");
+        assert!(
+            raw.contains("\n    \"total_requests\": 3,"),
+            "indent=4 layout: {raw}"
+        );
         assert!(raw.contains("\n    \"service_stats\": {"));
     }
 
@@ -454,7 +464,10 @@ mod tests {
         manager.reset();
 
         assert_eq!(manager.get_stats(), CaptchaStats::default());
-        assert_eq!(CaptchaStatsManager::new(&path).get_stats(), CaptchaStats::default());
+        assert_eq!(
+            CaptchaStatsManager::new(&path).get_stats(),
+            CaptchaStats::default()
+        );
     }
 
     #[test]

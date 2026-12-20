@@ -23,14 +23,21 @@ pub type ExportedRow = Map<String, Value>;
 /// blobs become Python's `b'...'` repr — so a CSV and a JSON export of the same
 /// table agree field by field. Non-finite reals have no JSON number, so they
 /// keep Python's `repr` text.
-pub fn read_table_rows(db_path: impl AsRef<Path>, table: &str) -> ReportingResult<Vec<ExportedRow>> {
+pub fn read_table_rows(
+    db_path: impl AsRef<Path>,
+    table: &str,
+) -> ReportingResult<Vec<ExportedRow>> {
     if !validate_table_name(table) {
         return Err(ReportingError::InvalidTableName(table.to_string()));
     }
     let db_path = db_path.as_ref();
     let conn = Connection::open(db_path)?;
     let mut stmt = conn.prepare(&format!("SELECT * FROM \"{table}\""))?;
-    let column_names: Vec<String> = stmt.column_names().into_iter().map(str::to_string).collect();
+    let column_names: Vec<String> = stmt
+        .column_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
     let mut rows_iter = stmt.query([])?;
 
     let mut rows: Vec<ExportedRow> = Vec::new();
@@ -83,7 +90,13 @@ mod tests {
         .expect("schema");
         conn.execute(
             "INSERT INTO accounts VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params!["a@example.com", "secret", 1i64, 0.5f64, Option::<String>::None],
+            rusqlite::params![
+                "a@example.com",
+                "secret",
+                1i64,
+                0.5f64,
+                Option::<String>::None
+            ],
         )
         .expect("row");
         db_path
@@ -110,19 +123,17 @@ mod tests {
     fn an_empty_table_reads_as_no_rows() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db_path = fixture(dir.path());
-        assert!(read_table_rows(&db_path, "empty_table").expect("rows").is_empty());
-        assert_eq!(
-            rows_to_json(&[]),
-            Value::Array(Vec::new())
-        );
+        assert!(read_table_rows(&db_path, "empty_table")
+            .expect("rows")
+            .is_empty());
+        assert_eq!(rows_to_json(&[]), Value::Array(Vec::new()));
     }
 
     #[test]
     fn unsafe_table_names_are_rejected() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db_path = fixture(dir.path());
-        let error = read_table_rows(&db_path, "accounts; DROP TABLE accounts")
-            .expect_err("guard");
+        let error = read_table_rows(&db_path, "accounts; DROP TABLE accounts").expect_err("guard");
         assert!(matches!(error, ReportingError::InvalidTableName(_)));
     }
 

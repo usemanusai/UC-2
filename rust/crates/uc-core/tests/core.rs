@@ -3,11 +3,9 @@
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
-use uc_core::config::{
-    AppConfig, CaptchaService, ProxyMode, parse_list, parse_settings_document,
-};
+use uc_core::config::{parse_list, parse_settings_document, AppConfig, CaptchaService, ProxyMode};
 use uc_core::discovery::{parse_result, validate_css_selector, validate_url};
-use uc_core::event_bus::{EventHandler, EventBus, topics};
+use uc_core::event_bus::{topics, EventBus, EventHandler};
 use uc_core::proxy::{validate_proxy, ProxyRotator, RotationMode};
 use uc_core::secure_string::{base64_decode, base64_encode, SecureStringBuffer};
 
@@ -71,10 +69,8 @@ fn event_bus_delivers_once_per_handler_and_tracks_topic() {
     bus.subscribe(topics::CAPTCHA_SOLVED, handler.clone());
     bus.subscribe("*", handler.clone());
 
-    let payload: Map<String, Value> = Map::from_iter([(
-        "service".to_string(),
-        Value::String("rektCaptcha".into()),
-    )]);
+    let payload: Map<String, Value> =
+        Map::from_iter([("service".to_string(), Value::String("rektCaptcha".into()))]);
     let called = bus.publish(topics::CAPTCHA_SOLVED, Some(payload));
     assert_eq!(called, 1);
     assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -88,13 +84,22 @@ fn event_bus_delivers_once_per_handler_and_tracks_topic() {
 
 #[test]
 fn proxy_validation_matches_python_regex() {
-    assert_eq!(validate_proxy("1.2.3.4:8080"), Some("1.2.3.4:8080".to_string()));
+    assert_eq!(
+        validate_proxy("1.2.3.4:8080"),
+        Some("1.2.3.4:8080".to_string())
+    );
     assert_eq!(
         validate_proxy("http://user:pass@1.2.3.4:8080"),
         Some("http://user:pass@1.2.3.4:8080".to_string())
     );
-    assert_eq!(validate_proxy("localhost:3128"), Some("localhost:3128".to_string()));
-    assert_eq!(validate_proxy("proxy.example.com:8080"), Some("proxy.example.com:8080".to_string()));
+    assert_eq!(
+        validate_proxy("localhost:3128"),
+        Some("localhost:3128".to_string())
+    );
+    assert_eq!(
+        validate_proxy("proxy.example.com:8080"),
+        Some("proxy.example.com:8080".to_string())
+    );
     assert_eq!(validate_proxy("# comment"), None);
     assert_eq!(validate_proxy("not-a-proxy"), None);
     assert_eq!(validate_proxy("1.2.3.4:8"), None);
@@ -112,13 +117,22 @@ fn rotator_round_robins_and_skips_dead_proxies() {
         RotationMode::Static,
     );
     assert_eq!(loaded, 2);
-    assert_eq!(rotator.get_next("HTTP"), Some("http://1.1.1.1:1000".to_string()));
-    assert_eq!(rotator.get_next("SOCKS5"), Some("socks5://2.2.2.2:2000".to_string()));
+    assert_eq!(
+        rotator.get_next("HTTP"),
+        Some("http://1.1.1.1:1000".to_string())
+    );
+    assert_eq!(
+        rotator.get_next("SOCKS5"),
+        Some("socks5://2.2.2.2:2000".to_string())
+    );
 
     for _ in 0..3 {
         rotator.report_failure("1.1.1.1:1000");
     }
-    assert_eq!(rotator.get_next("HTTP"), Some("http://2.2.2.2:2000".to_string()));
+    assert_eq!(
+        rotator.get_next("HTTP"),
+        Some("http://2.2.2.2:2000".to_string())
+    );
     rotator.report_success("1.1.1.1:1000");
     assert_eq!(rotator.count(), 2);
 }
@@ -187,11 +201,14 @@ fn discovery_result_round_trip() {
     assert_eq!(result.invalid_inner_html.as_deref(), Some("Wrong password"));
     assert!(result.missing_fields().is_empty());
     let gui = result.to_gui_dict();
-    assert_eq!(gui.get("email_field").map(String::as_str), Some("input#email"));
+    assert_eq!(
+        gui.get("email_field").map(String::as_str),
+        Some("input#email")
+    );
     assert_eq!(gui.get("auth_pattern").map(String::as_str), Some("2"));
 
-    let invalid = parse_result(serde_json::json!({"email_field": "https://not-a-selector"}))
-        .unwrap_err();
+    let invalid =
+        parse_result(serde_json::json!({"email_field": "https://not-a-selector"})).unwrap_err();
     assert!(invalid.to_string().contains("hallucination"));
 
     let empty = parse_result(serde_json::json!({})).unwrap_err();

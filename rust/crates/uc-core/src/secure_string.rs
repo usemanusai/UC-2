@@ -141,6 +141,12 @@ struct SealedKey {
     wrap_key: Option<LockedKeyPage>,
 }
 
+impl Default for TpmKeyStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TpmKeyStore {
     /// Detect the strongest available backend and build the store.
     pub fn new() -> Self {
@@ -162,7 +168,10 @@ impl TpmKeyStore {
         let sealed = match self.backend {
             KeyBackend::Dpapi => {
                 let blob = dpapi_protect(plaintext_key)?;
-                SealedKey { blob, wrap_key: None }
+                SealedKey {
+                    blob,
+                    wrap_key: None,
+                }
             }
             KeyBackend::LockedMapAesGcm => {
                 let mut page = LockedKeyPage::new_zeroized(32)?;
@@ -314,7 +323,7 @@ impl LockedKeyPage {
 fn dpapi_protect(plaintext: &[u8]) -> UcResult<Vec<u8>> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
-        CRYPT_INTEGER_BLOB, CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN,
+        CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
     };
 
     let input = CRYPT_INTEGER_BLOB {
@@ -351,7 +360,8 @@ fn dpapi_protect(plaintext: &[u8]) -> UcResult<Vec<u8>> {
         ));
     }
     // SAFETY: DPAPI filled `output` with a buffer of `cbData` bytes.
-    let blob = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
+    let blob =
+        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
     // SAFETY: `output.pbData` was allocated by DPAPI and must be released with
     // LocalFree exactly once.
     unsafe {
@@ -364,7 +374,7 @@ fn dpapi_protect(plaintext: &[u8]) -> UcResult<Vec<u8>> {
 fn dpapi_unprotect(blob: &[u8]) -> UcResult<Vec<u8>> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
-        CRYPT_INTEGER_BLOB, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN,
+        CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
     };
 
     let input = CRYPT_INTEGER_BLOB {
@@ -400,7 +410,8 @@ fn dpapi_unprotect(blob: &[u8]) -> UcResult<Vec<u8>> {
         ));
     }
     // SAFETY: DPAPI filled `output` with a buffer of `cbData` bytes.
-    let plaintext = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
+    let plaintext =
+        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
     // SAFETY: DPAPI-owned buffer released exactly once.
     unsafe {
         LocalFree(output.pbData as *mut std::ffi::c_void);
@@ -410,12 +421,16 @@ fn dpapi_unprotect(blob: &[u8]) -> UcResult<Vec<u8>> {
 
 #[cfg(not(windows))]
 fn dpapi_protect(_plaintext: &[u8]) -> UcResult<Vec<u8>> {
-    Err(UcError::Crypto("DPAPI is only available on Windows".to_string()))
+    Err(UcError::Crypto(
+        "DPAPI is only available on Windows".to_string(),
+    ))
 }
 
 #[cfg(not(windows))]
 fn dpapi_unprotect(_blob: &[u8]) -> UcResult<Vec<u8>> {
-    Err(UcError::Crypto("DPAPI is only available on Windows".to_string()))
+    Err(UcError::Crypto(
+        "DPAPI is only available on Windows".to_string(),
+    ))
 }
 
 /// SHA-256 over stable host characteristics.
@@ -552,12 +567,11 @@ pub fn decrypt_string(cipher_text: &str) -> UcResult<String> {
     }
 }
 
-const BASE64_ALPHABET: &[u8] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const BASE64_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// Encode bytes as standard base64 with padding.
 pub fn base64_encode(input: &[u8]) -> String {
-    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     let mut index = 0usize;
     while index + 3 <= input.len() {
         let chunk = ((input[index] as u32) << 16)
@@ -588,11 +602,8 @@ pub fn base64_encode(input: &[u8]) -> String {
 
 /// Decode standard base64, returning `None` on invalid input.
 pub fn base64_decode(input: &str) -> Option<Vec<u8>> {
-    let cleaned: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
-    if cleaned.len() % 4 != 0 {
+    let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !cleaned.len().is_multiple_of(4) {
         return None;
     }
     let mut out = Vec::with_capacity(cleaned.len() / 4 * 3);
@@ -602,12 +613,11 @@ pub fn base64_decode(input: &str) -> Option<Vec<u8>> {
             values[position] = if *byte == b'=' {
                 0
             } else {
-                match BASE64_ALPHABET
-                    .iter()
-                    .position(|candidate| candidate == byte)
                 {
-                    Some(index) => index as u32,
-                    None => return None,
+                    let index = BASE64_ALPHABET
+                        .iter()
+                        .position(|candidate| candidate == byte)?;
+                    index as u32
                 }
             };
         }

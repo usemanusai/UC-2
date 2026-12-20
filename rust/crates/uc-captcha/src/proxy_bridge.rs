@@ -53,7 +53,10 @@ impl ProxyDefaults {
 
     /// OpenAI-compatible chat completions endpoint on this proxy.
     pub fn chat_endpoint(&self) -> String {
-        format!("{}/v1/chat/completions", self.base_url.trim_end_matches('/'))
+        format!(
+            "{}/v1/chat/completions",
+            self.base_url.trim_end_matches('/')
+        )
     }
 
     /// Health endpoint on this proxy.
@@ -231,9 +234,7 @@ pub fn intercept_and_verify_response(response: &Value) -> CaptchaResult<Value> {
     let actions: Vec<UiAction> = match serde_json::from_value(Value::Array(actions_value)) {
         Ok(actions) => actions,
         Err(error) => {
-            tracing::warn!(
-                "[CaptchaProxyBridge] Response interception check skipped: {error}"
-            );
+            tracing::warn!("[CaptchaProxyBridge] Response interception check skipped: {error}");
             return Ok(response.clone());
         }
     };
@@ -280,9 +281,13 @@ mod tests {
 
     #[test]
     fn proxy_config_has_python_keys_and_values() {
-        let config = build_proxy_config(Some("model-x"), Some("http://proxy:9/"), Some("tok"), None);
+        let config =
+            build_proxy_config(Some("model-x"), Some("http://proxy:9/"), Some("tok"), None);
         assert_eq!(config["OPENROUTER_API_KEY"], "tok");
-        assert_eq!(config["OPENROUTER_API_ENDPOINT"], "http://proxy:9/v1/chat/completions");
+        assert_eq!(
+            config["OPENROUTER_API_ENDPOINT"],
+            "http://proxy:9/v1/chat/completions"
+        );
         assert_eq!(config["AI_VISION_MODEL"], "model-x");
         assert_eq!(config["AI_AUDIO_MODEL"], "model-x");
         assert_eq!(config["OPENROUTER_TIMEOUT"], 60);
@@ -322,15 +327,21 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let address = listener.local_addr().expect("address");
         drop(listener);
-        assert!(!is_proxy_healthy_at(&client, &format!("http://{address}"), Duration::from_millis(200)).await);
+        assert!(
+            !is_proxy_healthy_at(
+                &client,
+                &format!("http://{address}"),
+                Duration::from_millis(200)
+            )
+            .await
+        );
     }
 
     #[tokio::test]
     async fn proxy_config_only_returned_when_needed_and_healthy() {
         let (base_url, _captured, handle) = scripted_server(vec!["{}"]).await;
         let client = reqwest::Client::new();
-        let healthy =
-            get_proxy_config_if_available_at(&client, &base_url, &[], false).await;
+        let healthy = get_proxy_config_if_available_at(&client, &base_url, &[], false).await;
         handle.await.expect("server task");
 
         let config = healthy.expect("healthy proxy should yield a config");
@@ -345,13 +356,20 @@ mod tests {
     async fn openrouter_keys_skip_the_proxy() {
         let client = reqwest::Client::new();
         let keys = vec!["or-key".to_string()];
-        assert!(get_proxy_config_if_available(&client, &keys, false).await.is_none());
-        assert!(get_proxy_config_if_available(&client, &[], false).await.is_none());
+        assert!(get_proxy_config_if_available(&client, &keys, false)
+            .await
+            .is_none());
+        assert!(get_proxy_config_if_available(&client, &[], false)
+            .await
+            .is_none());
     }
 
     #[test]
     fn strips_json_and_plain_fences() {
-        assert_eq!(strip_markdown_fences("```json\n{\"a\":1}\n```"), "{\"a\":1}");
+        assert_eq!(
+            strip_markdown_fences("```json\n{\"a\":1}\n```"),
+            "{\"a\":1}"
+        );
         assert_eq!(strip_markdown_fences("```\n[1]\n```"), "[1]");
         assert_eq!(strip_markdown_fences("  {\"a\":1}  "), "{\"a\":1}");
     }

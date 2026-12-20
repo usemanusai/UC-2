@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rand::rngs::StdRng;
-use statrs::distribution::ContinuousCDF;
 use rand::{Rng, SeedableRng};
+use statrs::distribution::ContinuousCDF;
 use tokio::sync::Notify;
 use tracing::{debug, error, info, warn};
 
@@ -141,8 +141,7 @@ impl EdfScheduler {
             name: name.into(),
             operation: Box::new(operation),
         };
-        self
-            .heap
+        self.heap
             .lock()
             .expect("scheduler heap poisoned")
             .push(task);
@@ -185,10 +184,7 @@ impl EdfScheduler {
                     Some(deadline) => {
                         let now = Instant::now();
                         if now >= deadline {
-                            let task = heap
-                                .lock()
-                                .expect("scheduler heap poisoned")
-                                .pop();
+                            let task = heap.lock().expect("scheduler heap poisoned").pop();
                             if let Some(task) = task {
                                 debug!(
                                     "[EDFScheduler] executing '{}' (deadline delta {:.2}s)",
@@ -392,10 +388,7 @@ impl StochasticUtilityScheduler {
     /// Fetch or create the breaker for `domain`.
     pub fn circuit_breaker(&self, domain: &str) -> DomainCircuitBreaker {
         let mut breakers = self.breakers.lock().expect("breaker map poisoned");
-        breakers
-            .entry(domain.to_string())
-            .or_insert_with(DomainCircuitBreaker::default)
-            .clone()
+        breakers.entry(domain.to_string()).or_default().clone()
     }
 
     /// Force a breaker to a fresh state (administrative reset).
@@ -433,8 +426,7 @@ impl StochasticUtilityScheduler {
         };
         let label = task.name.clone();
         let domain_label = task.domain.clone();
-        self
-            .tasks
+        self.tasks
             .lock()
             .expect("scheduler tasks poisoned")
             .push((task, Box::new(operation)));
@@ -485,12 +477,11 @@ impl StochasticUtilityScheduler {
                     let mut breakers = scheduler.breakers.lock().expect("breaker map poisoned");
                     let domain_mu = scheduler.domain_mu.lock().expect("domain mu poisoned");
                     for (index, (task, _)) in tasks.iter().enumerate() {
-                        let breaker = breakers
-                            .entry(task.domain.clone())
-                            .or_insert_with(DomainCircuitBreaker::default);
+                        let breaker = breakers.entry(task.domain.clone()).or_default();
                         if breaker.can_execute() {
                             let mu = domain_mu.get(&task.domain).copied().unwrap_or(0.5);
-                            let utility = task.calculate_expected_utility(now, mu, 0.25, &mut rng, 50);
+                            let utility =
+                                task.calculate_expected_utility(now, mu, 0.25, &mut rng, 50);
                             if utility > best_utility {
                                 best_utility = utility;
                                 best_index = Some(index);
@@ -506,14 +497,11 @@ impl StochasticUtilityScheduler {
                     Some((task, operation)) => {
                         let started = Instant::now();
                         let breaker_key = task.domain.clone();
-                        let outcome = std::panic::catch_unwind(
-                            std::panic::AssertUnwindSafe(operation),
-                        );
+                        let outcome =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation));
                         let duration = started.elapsed().as_secs_f64();
                         let mut breakers = scheduler.breakers.lock().expect("breaker map poisoned");
-                        let breaker = breakers
-                            .entry(breaker_key.clone())
-                            .or_insert_with(DomainCircuitBreaker::default);
+                        let breaker = breakers.entry(breaker_key.clone()).or_default();
                         if outcome.is_err() {
                             tracing::error!(
                                 "[StochasticScheduler] task '{breaker_key}' panicked; recording failure"
@@ -556,7 +544,7 @@ impl StochasticUtilityScheduler {
         let mut breakers = self.breakers.lock().expect("breaker map poisoned");
         breakers
             .entry(domain.to_string())
-            .or_insert_with(DomainCircuitBreaker::default)
+            .or_default()
             .record_failure();
         error!("[StochasticScheduler] recorded failure for domain {domain}");
     }

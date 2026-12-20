@@ -1,17 +1,20 @@
 //! Test-only helpers shared by the browser smoke tests.
 
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::OnceLock;
+
+use tokio::sync::{Mutex, MutexGuard};
 
 /// Serialise tests that launch a real Chrome.
 ///
 /// Each of these tests spawns a full browser; running them concurrently on a
 /// loaded host makes page-load and DevTools handshakes miss their deadlines and
 /// fail spuriously. The guard keeps one browser test at a time in this crate.
-pub fn chrome_test_lock() -> MutexGuard<'static, ()> {
+///
+/// The lock is asynchronous on purpose: a blocking guard held across an `await`
+/// would pin the current-thread test runtime and could never be released.
+pub async fn chrome_test_lock() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    LOCK.get_or_init(|| Mutex::const_new(())).lock().await
 }
 
 /// A page that replies from a script and records what the engine did.
@@ -90,7 +93,6 @@ impl ScriptedPage {
         self.cdp_replies.push_back(Ok(value));
     }
 
-
     /// Value returned once the queue is empty.
     pub fn fallback(&mut self, value: serde_json::Value) {
         self.fallback = value;
@@ -166,11 +168,11 @@ impl crate::page::AutomationPage for ScriptedPage {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
-        if method == "Input.dispatchKeyEvent" {
-            if params.get("type").and_then(|value| value.as_str()) == Some("keyDown") {
-                if let Some(key) = params.get("key").and_then(|value| value.as_str()) {
-                    self.keys.push(key.to_string());
-                }
+        if method == "Input.dispatchKeyEvent"
+            && params.get("type").and_then(|value| value.as_str()) == Some("keyDown")
+        {
+            if let Some(key) = params.get("key").and_then(|value| value.as_str()) {
+                self.keys.push(key.to_string());
             }
         }
         self.cdp_calls.push((method.to_string(), params));

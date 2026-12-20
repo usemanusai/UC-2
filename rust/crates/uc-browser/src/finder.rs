@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use uc_kernel::heuristics::{
-    error_selectors_for, selectors_for, ErrorKind, FieldKind, HeuristicFinder, ProbedElement,
-    Probe, SelectorCandidate,
+    error_selectors_for, selectors_for, ErrorKind, FieldKind, HeuristicFinder, Probe,
+    ProbedElement, SelectorCandidate,
 };
 use uc_kernel::KernelError;
 
@@ -198,7 +198,7 @@ mod tests {
 
     #[tokio::test]
     async fn finds_fields_and_detects_errors_on_a_real_page() {
-        let _browser_guard = crate::test_support::chrome_test_lock();
+        let _browser_guard = crate::test_support::chrome_test_lock().await;
         let Some(binary) = uc_env::find_chrome_binary() else {
             eprintln!("Chrome not installed; skipping finder smoke test.");
             return;
@@ -210,7 +210,10 @@ mod tests {
             .with_timeout(Duration::from_secs(60));
 
         let mut browser = launch(&options).await.expect("launch");
-        browser.prune_tabs(None, Some("data:text/html")).await.expect("prune");
+        browser
+            .prune_tabs(None, Some("data:text/html"))
+            .await
+            .expect("prune");
         let mut session = CdpSession::attach(&browser, Some("data:text/html"))
             .await
             .expect("attach");
@@ -275,6 +278,9 @@ mod tests {
         let found = finder
             .find_element(&mut probe, FieldKind::Email)
             .expect("finder");
-        assert_eq!(found.map(|candidate| candidate.selector).as_deref(), Some(selector));
+        assert_eq!(
+            found.map(|candidate| candidate.selector).as_deref(),
+            Some(selector)
+        );
     }
 }

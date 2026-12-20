@@ -42,8 +42,7 @@ impl ConfigFormat {
 
     /// Infer the format from a path's extension.
     pub fn from_path(path: &std::path::Path) -> Option<Self> {
-        path
-            .extension()
+        path.extension()
             .and_then(|ext| ext.to_str())
             .and_then(ConfigFormat::parse)
     }

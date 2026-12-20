@@ -134,7 +134,10 @@ pub fn capitalize(text: &str) -> String {
 ///
 /// Login-form keys are skipped, and missing elements are recorded with their
 /// selector so the report always shows what was targeted.
-pub fn capture_details(source: &dyn CaptureSource, settings: &CaptureSettings) -> Vec<(String, String)> {
+pub fn capture_details(
+    source: &dyn CaptureSource,
+    settings: &CaptureSettings,
+) -> Vec<(String, String)> {
     let mut captured = Vec::new();
     for (key, selector) in &settings.css_selectors {
         if LOGIN_SELECTOR_KEYS.contains(&key.as_str()) {
@@ -154,13 +157,17 @@ pub fn capture_details(source: &dyn CaptureSource, settings: &CaptureSettings) -
     if settings.inner_html_capture {
         captured.push((
             "inner_html".to_string(),
-            source.inner_html().unwrap_or_else(|| "Not captured".to_string()),
+            source
+                .inner_html()
+                .unwrap_or_else(|| "Not captured".to_string()),
         ));
     }
     if settings.outer_html_capture {
         captured.push((
             "outer_html".to_string(),
-            source.outer_html().unwrap_or_else(|| "Not captured".to_string()),
+            source
+                .outer_html()
+                .unwrap_or_else(|| "Not captured".to_string()),
         ));
     }
     captured
@@ -369,19 +376,14 @@ pub fn encode_photo_form(
     }
     body.extend_from_slice(format!("--{BOUNDARY}\r\n").as_bytes());
     body.extend_from_slice(
-        format!(
-            "Content-Disposition: form-data; name=\"photo\"; filename=\"{filename}\"\r\n"
-        )
-        .as_bytes(),
+        format!("Content-Disposition: form-data; name=\"photo\"; filename=\"{filename}\"\r\n")
+            .as_bytes(),
     );
     body.extend_from_slice(b"Content-Type: application/octet-stream\r\n\r\n");
     body.extend_from_slice(photo);
     body.extend_from_slice(b"\r\n");
     body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
-    (
-        format!("multipart/form-data; boundary={BOUNDARY}"),
-        body,
-    )
+    (format!("multipart/form-data; boundary={BOUNDARY}"), body)
 }
 
 #[cfg(test)]
@@ -442,15 +444,27 @@ mod tests {
             if self.fail {
                 return Err("boom".to_string());
             }
-            self.messages.lock().expect("messages").push(message.to_string());
+            self.messages
+                .lock()
+                .expect("messages")
+                .push(message.to_string());
             Ok(())
         }
 
-        fn send_photo(&self, _: &str, _: &str, photo: &Path, _: Option<&str>) -> Result<(), String> {
+        fn send_photo(
+            &self,
+            _: &str,
+            _: &str,
+            photo: &Path,
+            _: Option<&str>,
+        ) -> Result<(), String> {
             if self.fail {
                 return Err("boom".to_string());
             }
-            self.photos.lock().expect("photos").push(photo.to_path_buf());
+            self.photos
+                .lock()
+                .expect("photos")
+                .push(photo.to_path_buf());
             Ok(())
         }
     }
@@ -468,18 +482,23 @@ mod tests {
             outer_html_capture: true,
             telegram: TelegramSettings {
                 enabled: telegram,
-                bot_token: if telegram { "token".to_string() } else { String::new() },
-                chat_id: if telegram { "chat".to_string() } else { String::new() },
+                bot_token: if telegram {
+                    "token".to_string()
+                } else {
+                    String::new()
+                },
+                chat_id: if telegram {
+                    "chat".to_string()
+                } else {
+                    String::new()
+                },
             },
         }
     }
 
     fn source() -> FakeSource {
         FakeSource {
-            text: vec![
-                ("#balance", Some("  12.50 USD ")),
-                ("#empty", Some("   ")),
-            ],
+            text: vec![("#balance", Some("  12.50 USD ")), ("#empty", Some("   "))],
             screenshot_ok: true,
         }
     }
@@ -487,17 +506,29 @@ mod tests {
     #[test]
     fn captures_skip_login_keys_blanks_and_record_missing_selectors() {
         let captured = capture_details(&source(), &settings(false));
-        assert_eq!(captured[0], ("balance".to_string(), "12.50 USD".to_string()));
+        assert_eq!(
+            captured[0],
+            ("balance".to_string(), "12.50 USD".to_string())
+        );
         assert_eq!(
             captured[1],
-            ("missing".to_string(), "[not found on page] selector: #nope".to_string())
+            (
+                "missing".to_string(),
+                "[not found on page] selector: #nope".to_string()
+            )
         );
         assert_eq!(
             captured[2],
-            ("empty".to_string(), "[element found, no text] selector: #empty".to_string())
+            (
+                "empty".to_string(),
+                "[element found, no text] selector: #empty".to_string()
+            )
         );
         assert_eq!(captured[3].0, "inner_html");
-        assert_eq!(captured[4], ("outer_html".to_string(), "Not captured".to_string()));
+        assert_eq!(
+            captured[4],
+            ("outer_html".to_string(), "Not captured".to_string())
+        );
         assert!(!captured.iter().any(|(key, _)| key == "email"));
     }
 
@@ -549,10 +580,9 @@ mod tests {
 
         let valid = std::fs::read_to_string(dir.path().join("valid_accounts.txt")).expect("valid");
         assert_eq!(valid, "a@test.dev:secret\n");
-        let info = std::fs::read_to_string(
-            dir.path().join("captured_information_valid_accounts.txt"),
-        )
-        .expect("info");
+        let info =
+            std::fs::read_to_string(dir.path().join("captured_information_valid_accounts.txt"))
+                .expect("info");
         assert!(info.starts_with("Account: a@test.dev\nPassword: secret\nBalance: 12.50 USD\n"));
         assert!(info.contains("Inner_html: <body>inner</body>\n"));
         assert!(info.ends_with('\n'));
@@ -640,7 +670,11 @@ mod tests {
                         }
                         body.push_str(&String::from_utf8_lossy(&more[..read]));
                     }
-                    let _ = sender.send(format!("{}\n{}", &request[..header_end.min(request.len())], body));
+                    let _ = sender.send(format!(
+                        "{}\n{}",
+                        &request[..header_end.min(request.len())],
+                        body
+                    ));
                     let _ = stream.write_all(
                         b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}",
                     );

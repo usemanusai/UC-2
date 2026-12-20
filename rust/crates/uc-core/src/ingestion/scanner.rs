@@ -25,6 +25,10 @@ const ARCHIVE_CRED_NAMES: [&str; 4] = [
 /// Arity cap on concurrent source workers.
 const MAX_WORKERS: usize = 32;
 
+/// A hit as the workers collect it: login, password, cookie path, and whether
+/// the source was an archive.
+type PendingHit = (String, String, Option<PathBuf>, bool);
+
 /// One credential discovered by a scan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanHit {
@@ -134,8 +138,7 @@ pub fn scan_sources_parallel(sources: &[String], options: &ScanOptions<'_>) -> V
 
     let workers = options.workers.clamp(1, MAX_WORKERS).min(sources.len());
     let cursor = Arc::new(Mutex::new(0usize));
-    let collected: Arc<Mutex<Vec<(String, String, Option<PathBuf>, bool)>>> =
-        Arc::new(Mutex::new(Vec::new()));
+    let collected: Arc<Mutex<Vec<PendingHit>>> = Arc::new(Mutex::new(Vec::new()));
     let index: Arc<Mutex<HashMap<(String, String), usize>>> = Arc::new(Mutex::new(HashMap::new()));
     let cancel = options.cancel;
 
@@ -147,42 +150,40 @@ pub fn scan_sources_parallel(sources: &[String], options: &ScanOptions<'_>) -> V
             let callbacks = options.callbacks;
             let encoding = options.encoding.clone();
             let max_depth = options.max_depth;
-            scope.spawn(move || {
-                loop {
-                    if cancel.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    let position = {
-                        let mut guard = cursor.lock().expect("scan cursor");
-                        let position = *guard;
-                        *guard += 1;
-                        position
-                    };
-                    let Some(source) = sources.get(position) else {
-                        return;
-                    };
-                    let hits = process_source(source, &encoding, max_depth, cancel, callbacks);
-                    let mut collected = collected.lock().expect("scan results");
-                    let mut index = index.lock().expect("scan index");
-                    for hit in hits {
-                        let key = (hit.email.clone(), hit.password.clone());
-                        match index.get(&key) {
-                            Some(existing) => {
-                                let slot = &mut collected[*existing];
-                                if hit.cookie_path.is_some() && slot.2.is_none() {
-                                    slot.2 = hit.cookie_path;
-                                }
-                                slot.3 |= hit.is_archive;
+            scope.spawn(move || loop {
+                if cancel.load(Ordering::SeqCst) {
+                    return;
+                }
+                let position = {
+                    let mut guard = cursor.lock().expect("scan cursor");
+                    let position = *guard;
+                    *guard += 1;
+                    position
+                };
+                let Some(source) = sources.get(position) else {
+                    return;
+                };
+                let hits = process_source(source, &encoding, max_depth, cancel, callbacks);
+                let mut collected = collected.lock().expect("scan results");
+                let mut index = index.lock().expect("scan index");
+                for hit in hits {
+                    let key = (hit.email.clone(), hit.password.clone());
+                    match index.get(&key) {
+                        Some(existing) => {
+                            let slot = &mut collected[*existing];
+                            if hit.cookie_path.is_some() && slot.2.is_none() {
+                                slot.2 = hit.cookie_path;
                             }
-                            None => {
-                                index.insert(key, collected.len());
-                                collected.push((
-                                    hit.email,
-                                    hit.password,
-                                    hit.cookie_path,
-                                    hit.is_archive,
-                                ));
-                            }
+                            slot.3 |= hit.is_archive;
+                        }
+                        None => {
+                            index.insert(key, collected.len());
+                            collected.push((
+                                hit.email,
+                                hit.password,
+                                hit.cookie_path,
+                                hit.is_archive,
+                            ));
                         }
                     }
                 }
@@ -270,7 +271,10 @@ pub fn scan_flat_cred_file(
     let pairs = match CredentialFileDetector::try_parse(path, encoding) {
         Ok(pairs) => pairs,
         Err(error) => {
-            (callbacks.log)(&format!("[ERROR] Failed to parse {}: {error}", path.display()));
+            (callbacks.log)(&format!(
+                "[ERROR] Failed to parse {}: {error}",
+                path.display()
+            ));
             (callbacks.stat)(ScanDelta::errors(1));
             return Vec::new();
         }
@@ -326,7 +330,7 @@ pub fn scan_folder_root(
             }
         }
         directory_count += 1;
-        if directory_count % 50 == 0 {
+        if directory_count.is_multiple_of(50) {
             (callbacks.stat)(ScanDelta::at(directory.clone()));
         }
 
@@ -556,7 +560,11 @@ pub fn scan_archive_source(
 }
 
 fn decode_replace(bytes: &[u8], encoding: &str) -> String {
-    let chosen = if encoding == "auto" { "utf-8" } else { encoding };
+    let chosen = if encoding == "auto" {
+        "utf-8"
+    } else {
+        encoding
+    };
     match chosen.to_lowercase().as_str() {
         "utf-8" | "utf8" => String::from_utf8_lossy(bytes).into_owned(),
         "utf-16" | "utf16" => match CredentialFileDetector::read_text_from_bytes(bytes, "utf-16") {
@@ -575,10 +583,12 @@ mod tests {
     use std::io::Write;
     use std::sync::atomic::AtomicUsize;
 
+    type LogCallback = Box<dyn Fn(&str) + Sync + Send>;
+    type StatCallback = Box<dyn Fn(ScanDelta) + Sync + Send>;
+
     fn silent_callbacks() -> ScanCallbacks<'static> {
-        static LOG: std::sync::OnceLock<Box<dyn Fn(&str) + Sync + Send>> = std::sync::OnceLock::new();
-        static STAT: std::sync::OnceLock<Box<dyn Fn(ScanDelta) + Sync + Send>> =
-            std::sync::OnceLock::new();
+        static LOG: std::sync::OnceLock<LogCallback> = std::sync::OnceLock::new();
+        static STAT: std::sync::OnceLock<StatCallback> = std::sync::OnceLock::new();
         let log = LOG.get_or_init(|| Box::new(|_: &str| {}));
         let stat = STAT.get_or_init(|| Box::new(|_: ScanDelta| {}));
         ScanCallbacks {
@@ -614,10 +624,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let callbacks = silent_callbacks();
         let options = ScanOptions::new(&cancel, &callbacks);
-        let hits = scan_sources_parallel(
-            &[dir.path().to_string_lossy().into_owned()],
-            &options,
-        );
+        let hits = scan_sources_parallel(&[dir.path().to_string_lossy().into_owned()], &options);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].email, "a@test.dev");
         assert!(hits[0]
@@ -668,8 +675,14 @@ mod tests {
     fn archive_hits_keep_the_archive_flag_through_the_merge() {
         let dir = tempfile::tempdir().expect("tempdir");
         let archive = dir.path().join("logs.zip");
-        zip_archive(&archive, &[("Passwords.txt", "zip@test.dev:secret
-")]);
+        zip_archive(
+            &archive,
+            &[(
+                "Passwords.txt",
+                "zip@test.dev:secret
+",
+            )],
+        );
         let cancel = AtomicBool::new(false);
         let callbacks = silent_callbacks();
         let options = ScanOptions::new(&cancel, &callbacks);

@@ -117,21 +117,97 @@ pub struct StealthPersonaGenerator;
 impl StealthPersonaGenerator {
     /// First names used for identity selection.
     pub const FIRST_NAMES: [&'static str; 47] = [
-        "James", "Mary", "John", "Patricia", "Robert", "Jennifer", "Michael", "Elizabeth",
-        "William", "Linda", "David", "Richard", "Barbara", "Joseph", "Susan", "Thomas", "Jessica",
-        "Charles", "Sarah", "Christopher", "Karen", "Daniel", "Nancy", "Matthew", "Lisa",
-        "Anthony", "Betty", "Mark", "Margaret", "Donald", "Sandra", "Steven", "Ashley", "Paul",
-        "Kimberly", "Andrew", "Emily", "Joshua", "Donna", "Kenneth", "Michelle", "Kevin", "Carol",
-        "Brian", "Amanda", "George", "Dorothy",
+        "James",
+        "Mary",
+        "John",
+        "Patricia",
+        "Robert",
+        "Jennifer",
+        "Michael",
+        "Elizabeth",
+        "William",
+        "Linda",
+        "David",
+        "Richard",
+        "Barbara",
+        "Joseph",
+        "Susan",
+        "Thomas",
+        "Jessica",
+        "Charles",
+        "Sarah",
+        "Christopher",
+        "Karen",
+        "Daniel",
+        "Nancy",
+        "Matthew",
+        "Lisa",
+        "Anthony",
+        "Betty",
+        "Mark",
+        "Margaret",
+        "Donald",
+        "Sandra",
+        "Steven",
+        "Ashley",
+        "Paul",
+        "Kimberly",
+        "Andrew",
+        "Emily",
+        "Joshua",
+        "Donna",
+        "Kenneth",
+        "Michelle",
+        "Kevin",
+        "Carol",
+        "Brian",
+        "Amanda",
+        "George",
+        "Dorothy",
     ];
 
     /// Last names used for identity selection.
     pub const LAST_NAMES: [&'static str; 40] = [
-        "Smith", "Johnson", "Williams", "Brown", "Jones", "Garcia", "Miller", "Davis",
-        "Rodriguez", "Martinez", "Hernandez", "Lopez", "Gonzalez", "Wilson", "Anderson",
-        "Thomas", "Taylor", "Moore", "Jackson", "Martin", "Lee", "Perez", "Thompson", "White",
-        "Harris", "Sanchez", "Clark", "Ramirez", "Lewis", "Robinson", "Walker", "Young",
-        "Allen", "King", "Wright", "Scott", "Torres", "Nguyen", "Hill", "Flores",
+        "Smith",
+        "Johnson",
+        "Williams",
+        "Brown",
+        "Jones",
+        "Garcia",
+        "Miller",
+        "Davis",
+        "Rodriguez",
+        "Martinez",
+        "Hernandez",
+        "Lopez",
+        "Gonzalez",
+        "Wilson",
+        "Anderson",
+        "Thomas",
+        "Taylor",
+        "Moore",
+        "Jackson",
+        "Martin",
+        "Lee",
+        "Perez",
+        "Thompson",
+        "White",
+        "Harris",
+        "Sanchez",
+        "Clark",
+        "Ramirez",
+        "Lewis",
+        "Robinson",
+        "Walker",
+        "Young",
+        "Allen",
+        "King",
+        "Wright",
+        "Scott",
+        "Torres",
+        "Nguyen",
+        "Hill",
+        "Flores",
     ];
 
     /// Professions used for identity selection.
@@ -296,9 +372,7 @@ impl StealthPersonaGenerator {
 
         let base_hesitation = lognormal(-2.7, 0.55, rng);
         let hesitation = round_to(
-            (base_hesitation
-                * temperament.hesitation_scale
-                * (1.5 - 0.5 * circadian_alertness))
+            (base_hesitation * temperament.hesitation_scale * (1.5 - 0.5 * circadian_alertness))
                 .clamp(0.01, 0.35),
             4,
         );
@@ -309,8 +383,8 @@ impl StealthPersonaGenerator {
         } else {
             1.0
         };
-        let curve_offset = ((offset_base * device.offset_scale * curve_multiplier) as i64)
-            .clamp(20, 300);
+        let curve_offset =
+            ((offset_base * device.offset_scale * curve_multiplier) as i64).clamp(20, 300);
 
         let scroll_beta = beta_variate(2.0, 2.0, rng);
         let mut scroll_aggressiveness = 0.1 + 0.85 * scroll_beta;
@@ -321,13 +395,13 @@ impl StealthPersonaGenerator {
         }
         let scroll_aggressiveness = round_to(scroll_aggressiveness.clamp(0.05, 0.98), 3);
 
-        let overshoot_prob = device.overshoot_base
-            * temperament.overshoot_scale
-            * uniform(0.8, 1.2, rng);
+        let overshoot_prob =
+            device.overshoot_base * temperament.overshoot_scale * uniform(0.8, 1.2, rng);
         let overshoot_probability = round_to(overshoot_prob.clamp(0.01, 0.50), 3);
 
         let mistake_log = lognormal(-3.2, 0.6, rng);
-        let mistake_rate = mistake_log * temperament.error_scale * (1.4 - 0.4 * circadian_alertness);
+        let mistake_rate =
+            mistake_log * temperament.error_scale * (1.4 - 0.4 * circadian_alertness);
         let mistake_rate = round_to(mistake_rate.clamp(0.005, 0.18), 4);
 
         let focus_slip_prob = uniform(0.01, 0.06, rng) * temperament.focus_slip_scale;
@@ -344,8 +418,7 @@ impl StealthPersonaGenerator {
         let dwell_max = (dwell_base * 1.4) as i64;
 
         let target_char_interval = 60000.0 / (wpm as f64 * 5.0);
-        let flight_base =
-            (target_char_interval - ((dwell_min + dwell_max) as f64 / 2.0)).max(40.0);
+        let flight_base = (target_char_interval - ((dwell_min + dwell_max) as f64 / 2.0)).max(40.0);
         let flight_min = (flight_base * uniform(0.6, 0.8, rng)) as i64;
         let flight_max = (flight_base * uniform(1.2, 1.6, rng)) as i64;
 
@@ -356,20 +429,21 @@ impl StealthPersonaGenerator {
         let micro_tremor_amplitude =
             round_to(uniform(device.jitter_min, device.jitter_max, rng), 2);
 
-        let submovement_count =
-            if curve_offset > 120 || temperament.label == "precise_meticulous" {
-                rng.random_range(2..=3)
-            } else {
-                1
-            };
+        let submovement_count = if curve_offset > 120 || temperament.label == "precise_meticulous" {
+            rng.random_range(2..=3)
+        } else {
+            1
+        };
 
         let focus_to_type_delay = round_to(
-            uniform(0.18, 0.75, rng) * temperament.hesitation_scale
+            uniform(0.18, 0.75, rng)
+                * temperament.hesitation_scale
                 * (1.3 - 0.3 * circadian_alertness),
             3,
         );
         let post_completion_pause = round_to(
-            uniform(0.40, 1.60, rng) * temperament.hesitation_scale
+            uniform(0.40, 1.60, rng)
+                * temperament.hesitation_scale
                 * (1.4 - 0.4 * circadian_alertness),
             3,
         );
@@ -414,7 +488,7 @@ pub fn synthesize_backstory(
     device: &str,
     hour: u32,
 ) -> String {
-    let time_desc = if hour >= 22 || hour < 5 {
+    let time_desc = if !(5..22).contains(&hour) {
         "late at night"
     } else if (5..9).contains(&hour) {
         "during early morning hours"
@@ -544,8 +618,16 @@ mod tests {
         for seed in 0..500 {
             let persona = StealthPersonaGenerator::generate_seeded(seed, (seed % 24) as u32);
             assert!((25..=120).contains(&persona.wpm), "wpm {}", persona.wpm);
-            assert!((0.01..=0.35).contains(&persona.hesitation), "hesitation {}", persona.hesitation);
-            assert!((20..=300).contains(&persona.curve_offset), "offset {}", persona.curve_offset);
+            assert!(
+                (0.01..=0.35).contains(&persona.hesitation),
+                "hesitation {}",
+                persona.hesitation
+            );
+            assert!(
+                (20..=300).contains(&persona.curve_offset),
+                "offset {}",
+                persona.curve_offset
+            );
             assert!(
                 (0.05..=0.98).contains(&persona.scroll_aggressiveness),
                 "scroll {}",

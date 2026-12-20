@@ -30,7 +30,10 @@ cap_1_is_capture=True\n\
 cap_1_recursive=False\n";
 
     let config = parse_native(source);
-    assert_eq!(config.get_str("website_target_link"), "https://target.example/login");
+    assert_eq!(
+        config.get_str("website_target_link"),
+        "https://target.example/login"
+    );
     assert_eq!(config.ban_patterns(), vec!["blocked", "rate limit"]);
     assert_eq!(
         config.custom_headers().get("X-Test").map(String::as_str),
@@ -100,7 +103,10 @@ PARSE "<SOURCE>" REGEX "id=(\d+)" Recursive=TRUE Prefix="$" -> VAR "AccountId"
 "##;
 
     let config = parse_loli_or_svb(script);
-    assert_eq!(config.get_str("website_target_link"), "https://target.example/signin");
+    assert_eq!(
+        config.get_str("website_target_link"),
+        "https://target.example/signin"
+    );
     // The EXECUTEJS block is analysed after the element actions and, as in the
     // Python parser, its selectors override the earlier ELEMENTACTION values.
     assert_eq!(config.get_str("css_selector_email"), "#mail");
@@ -203,11 +209,11 @@ fn loli_serialization_emits_every_block() {
     assert!(script.contains("SOLVECAPTCHA HCaptcha \"site-key\""));
     assert!(script.contains("KEY SUCCESS URL Contains \"/dashboard\""));
     assert!(script.contains("KEY FAIL CSS \"#err\" Contains \"Wrong password\""));
-    assert!(
-        script.contains("KEY RETRY CSS \".captcha\" Contains \"solve the challenge\"")
-    );
+    assert!(script.contains("KEY RETRY CSS \".captcha\" Contains \"solve the challenge\""));
     assert!(script.contains("KEY BAN Contains \"rate limit\""));
-    assert!(script.contains("PARSE \"<SOURCE>\" CSS \"#balance\" \"textContent\" -> CAP \"Balance\""));
+    assert!(
+        script.contains("PARSE \"<SOURCE>\" CSS \"#balance\" \"textContent\" -> CAP \"Balance\"")
+    );
 
     // Round-trip: parsing the generated script restores the key selectors.
     let reparsed = parse_loli_or_svb(&script);
@@ -229,7 +235,10 @@ fn opk_archive_wraps_config_and_script() {
     assert!(parsed.success, "{:?}", parsed.error);
     let text = parsed.data.unwrap().as_text();
     let reparsed = parse_native(&text);
-    assert_eq!(reparsed.get_str("website_target_link"), "https://target.example/login");
+    assert_eq!(
+        reparsed.get_str("website_target_link"),
+        "https://target.example/login"
+    );
     assert_eq!(reparsed.get_str("css_selector_email"), "input#email");
 }
 
@@ -239,7 +248,10 @@ fn opk_plain_loliscrip_fallback_is_supported() {
     let parsed = from_opk_bytes(script.as_bytes());
     assert!(parsed.success);
     let config = parse_native(&parsed.data.unwrap().as_text());
-    assert_eq!(config.get_str("website_target_link"), "https://plain.example");
+    assert_eq!(
+        config.get_str("website_target_link"),
+        "https://plain.example"
+    );
     assert_eq!(config.get_str("redirect_url"), "/home");
 }
 
@@ -257,11 +269,20 @@ fn opk_direct_text_parsing_reports_the_documented_error() {
 fn selectors_derive_from_json_and_query_bodies() {
     let (email, password) = derive_selectors_from_body(r#"{"user":"<USER>","pass":"<PASS>"}"#);
     assert_eq!(email.as_deref(), Some("input[name='user'], [name='user']"));
-    assert_eq!(password.as_deref(), Some("input[name='pass'], [name='pass']"));
+    assert_eq!(
+        password.as_deref(),
+        Some("input[name='pass'], [name='pass']")
+    );
 
     let (email, password) = derive_selectors_from_body("email=<USER>&secret=<PASS>&other=1");
-    assert_eq!(email.as_deref(), Some("input[name='email'], [name='email']"));
-    assert_eq!(password.as_deref(), Some("input[name='secret'], [name='secret']"));
+    assert_eq!(
+        email.as_deref(),
+        Some("input[name='email'], [name='email']")
+    );
+    assert_eq!(
+        password.as_deref(),
+        Some("input[name='secret'], [name='secret']")
+    );
 }
 
 #[test]
@@ -286,17 +307,20 @@ fn bare_captcha_keywords_enable_rektcaptcha() {
     let config = parse_loli_or_svb(script);
     assert_eq!(config.get_str("rektcaptcha_enabled"), "True");
     assert_eq!(config.get_str("captcha_type"), "hcaptcha");
-    assert_eq!(config.get_str("captcha_response_field"), "h-captcha-response");
+    assert_eq!(
+        config.get_str("captcha_response_field"),
+        "h-captcha-response"
+    );
 }
 
 #[test]
 fn format_inference_from_paths() {
     assert_eq!(
-        ConfigFormat::from_path(&std::path::Path::new("x.loli")),
+        ConfigFormat::from_path(std::path::Path::new("x.loli")),
         Some(ConfigFormat::Loli)
     );
     assert_eq!(
-        ConfigFormat::from_path(&std::path::Path::new("nested/config.OPK")),
+        ConfigFormat::from_path(std::path::Path::new("nested/config.OPK")),
         Some(ConfigFormat::Opk)
     );
     assert_eq!(ConfigFormat::parse("silverbullet"), Some(ConfigFormat::Svb));

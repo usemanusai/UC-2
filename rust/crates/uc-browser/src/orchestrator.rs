@@ -117,7 +117,10 @@ pub struct ScheduledAccount {
 ///
 /// Premium/VIP logins get priority 0 and a one-second deadline; every other
 /// account gets priority 10 and `base + index * step` seconds.
-pub fn plan_schedule(accounts: &[Account], settings: &OrchestrationSettings) -> Vec<ScheduledAccount> {
+pub fn plan_schedule(
+    accounts: &[Account],
+    settings: &OrchestrationSettings,
+) -> Vec<ScheduledAccount> {
     let mut plan: Vec<ScheduledAccount> = accounts
         .iter()
         .enumerate()
@@ -156,7 +159,12 @@ pub fn plan_schedule(accounts: &[Account], settings: &OrchestrationSettings) -> 
 /// Runs one account and reports its verdict.
 pub trait AccountRunner {
     /// Check `account`, the `index`-th of `total`.
-    fn run(&mut self, account: &Account, index: usize, total: usize) -> impl Future<Output = CheckReport>;
+    fn run(
+        &mut self,
+        account: &Account,
+        index: usize,
+        total: usize,
+    ) -> impl Future<Output = CheckReport>;
 }
 
 /// Receives run progress.
@@ -379,7 +387,10 @@ mod tests {
 
     #[tokio::test]
     async fn skipped_accounts_are_not_run() {
-        let accounts = vec![Account::new("done@test.dev", "x"), Account::new("new@test.dev", "x")];
+        let accounts = vec![
+            Account::new("done@test.dev", "x"),
+            Account::new("new@test.dev", "x"),
+        ];
         let order = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut runner = StubRunner {
             order: Arc::clone(&order),

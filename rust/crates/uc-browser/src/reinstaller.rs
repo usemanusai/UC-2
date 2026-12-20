@@ -333,7 +333,8 @@ pub fn kill_automation_processes() -> usize {
              Write-Output $total",
             filters.join(" -or ")
         );
-        let Some(output) = command_output("powershell", &["-NoProfile", "-Command", &script]) else {
+        let Some(output) = command_output("powershell", &["-NoProfile", "-Command", &script])
+        else {
             return 0;
         };
         output.trim().parse::<usize>().unwrap_or(0)
@@ -345,12 +346,18 @@ pub fn kill_automation_processes() -> usize {
         for marker in AUTOMATION_MARKERS {
             let pattern = format!("chrome.*{marker}");
             if let Some(output) = command_output("pgrep", &["-f", &pattern]) {
-                killed += output.lines().filter(|line| !line.trim().is_empty()).count();
+                killed += output
+                    .lines()
+                    .filter(|line| !line.trim().is_empty())
+                    .count();
                 let _ = command_output("pkill", &["-9", "-f", &pattern]);
             }
         }
         if let Some(output) = command_output("pgrep", &["-x", "chromedriver"]) {
-            killed += output.lines().filter(|line| !line.trim().is_empty()).count();
+            killed += output
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .count();
             let _ = command_output("pkill", &["-9", "-x", "chromedriver"]);
         }
         killed
@@ -377,7 +384,10 @@ pub fn purge(options: &PurgeOptions) -> PurgeReport {
             report.user_data_removed = std::fs::remove_dir_all(user_data).is_ok();
             report.user_data = Some(user_data.clone());
             if report.user_data_removed {
-                tracing::info!("[Reinstaller] Purged Chrome User Data: {}", user_data.display());
+                tracing::info!(
+                    "[Reinstaller] Purged Chrome User Data: {}",
+                    user_data.display()
+                );
             } else {
                 tracing::error!(
                     "[Reinstaller] Failed to purge Chrome data: {}",
@@ -397,7 +407,10 @@ pub fn purge_driver_cache_dirs(caches: &[PathBuf]) -> Vec<PathBuf> {
             continue;
         }
         if std::fs::remove_dir_all(cache).is_err() {
-            tracing::error!("[Reinstaller] Failed to purge driver cache {}", cache.display());
+            tracing::error!(
+                "[Reinstaller] Failed to purge driver cache {}",
+                cache.display()
+            );
             continue;
         }
         if let Err(error) = std::fs::create_dir_all(cache) {
@@ -406,7 +419,10 @@ pub fn purge_driver_cache_dirs(caches: &[PathBuf]) -> Vec<PathBuf> {
                 cache.display()
             );
         }
-        tracing::info!("[Reinstaller] Full purge of cache directory: {}", cache.display());
+        tracing::info!(
+            "[Reinstaller] Full purge of cache directory: {}",
+            cache.display()
+        );
         purged.push(cache.clone());
     }
     purged
@@ -420,7 +436,10 @@ pub fn wipe_fingerprint_state(target_dir: impl AsRef<Path>) -> PortableReport {
         match std::fs::create_dir_all(target_dir) {
             Ok(()) => {
                 report.created = true;
-                tracing::info!("[Reinstaller] Created fresh sandbox dir: {}", target_dir.display());
+                tracing::info!(
+                    "[Reinstaller] Created fresh sandbox dir: {}",
+                    target_dir.display()
+                );
             }
             Err(error) => {
                 tracing::error!(
@@ -455,7 +474,10 @@ pub fn wipe_fingerprint_state(target_dir: impl AsRef<Path>) -> PortableReport {
             } else if FINGERPRINT_STATE_FILES.contains(&name.as_str()) {
                 match std::fs::remove_file(&path) {
                     Ok(()) => {
-                        tracing::info!("[Reinstaller] Removed fingerprint file: {}", path.display());
+                        tracing::info!(
+                            "[Reinstaller] Removed fingerprint file: {}",
+                            path.display()
+                        );
                         report.removed_files.push(path);
                     }
                     Err(_) => report.failures.push(path),
@@ -621,7 +643,9 @@ pub fn rotate_hwid_with(options: &HwidOptions<'_>, registry: &dyn RegistryWriter
 fn registry_failure(error: RegistryError, field: &str) -> HwidOutcome {
     match error {
         RegistryError::PermissionDenied => {
-            tracing::warn!("[Reinstaller] Permission denied rotating HWID. Run as Admin if required.");
+            tracing::warn!(
+                "[Reinstaller] Permission denied rotating HWID. Run as Admin if required."
+            );
             HwidOutcome::PermissionDenied
         }
         RegistryError::Unsupported => HwidOutcome::UnsupportedPlatform,
@@ -726,7 +750,9 @@ fn ensure_state_registry(connection: &rusqlite::Connection) -> Result<(), uc_mat
         .unwrap_or_default();
     if !existing.is_empty() {
         let matches = existing.len() == EXPECTED.len()
-            && EXPECTED.iter().all(|column| existing.iter().any(|name| name == column));
+            && EXPECTED
+                .iter()
+                .all(|column| existing.iter().any(|name| name == column));
         if matches {
             return Ok(());
         }
@@ -753,9 +779,10 @@ fn ensure_state_registry(connection: &rusqlite::Connection) -> Result<(), uc_mat
     Ok(())
 }
 
-fn read_hwid_row(
-    connection: &rusqlite::Connection,
-) -> Result<Option<(Option<String>, Option<String>)>, uc_math::MathError> {
+/// `(data_dir, clock_json)` as the registry stores them.
+type HwidRow = (Option<String>, Option<String>);
+
+fn read_hwid_row(connection: &rusqlite::Connection) -> Result<Option<HwidRow>, uc_math::MathError> {
     use rusqlite::OptionalExtension;
     connection
         .query_row(
@@ -915,8 +942,13 @@ mod tests {
         let guid = uuid_v4();
         assert_eq!(guid.len(), 36);
         let groups: Vec<&str> = guid.split('-').collect();
-        assert_eq!(groups.iter().map(|part| part.len()).collect::<Vec<_>>(), vec![8, 4, 4, 4, 12]);
-        assert!(guid.chars().all(|character| character == '-' || character.is_ascii_hexdigit()));
+        assert_eq!(
+            groups.iter().map(|part| part.len()).collect::<Vec<_>>(),
+            vec![8, 4, 4, 4, 12]
+        );
+        assert!(guid
+            .chars()
+            .all(|character| character == '-' || character.is_ascii_hexdigit()));
         assert_eq!(guid.chars().filter(|c| *c == '-').count(), 4);
         assert_eq!(&guid[14..15], "4");
         assert!(matches!(&guid[19..20], "8" | "9" | "a" | "b"));
@@ -933,7 +965,11 @@ mod tests {
             base_dir: dir.path().to_path_buf(),
         };
         let outcome = rotate_hwid_with(&options, &registry);
-        let HwidOutcome::Rotated { guid, entropy_validated } = outcome else {
+        let HwidOutcome::Rotated {
+            guid,
+            entropy_validated,
+        } = outcome
+        else {
             panic!("expected rotation, got {outcome:?}");
         };
         assert!(!entropy_validated);
@@ -954,9 +990,12 @@ mod tests {
             assert_eq!(binaries[0].2, DIGITAL_PRODUCT_ID_LEN);
         }
 
-        let mut db =
-            LockFreeStateDb::new(dir.path().join("temp_sessions").join("sessions_registry.db"))
-                .expect("db");
+        let mut db = LockFreeStateDb::new(
+            dir.path()
+                .join("temp_sessions")
+                .join("sessions_registry.db"),
+        )
+        .expect("db");
         let row: (String, String, String) = db
             .run_concurrent_write(
                 |connection| {
@@ -1034,7 +1073,14 @@ mod tests {
             .expect("columns");
         assert_eq!(
             columns,
-            vec!["key", "port", "data_dir", "clock_json", "last_node", "updated_at"]
+            vec![
+                "key",
+                "port",
+                "data_dir",
+                "clock_json",
+                "last_node",
+                "updated_at"
+            ]
         );
     }
 }

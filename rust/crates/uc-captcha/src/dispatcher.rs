@@ -55,22 +55,32 @@ impl CaptchaDispatcher {
             "capsolver" => (
                 CaptchaService::Capsolver,
                 "capsolver",
-                Some(CapsolverApi::with_client(client, api_key).task_api().clone()),
+                Some(
+                    CapsolverApi::with_client(client, api_key)
+                        .task_api()
+                        .clone(),
+                ),
             ),
             "2captcha" => (
                 CaptchaService::Twocaptcha,
                 "2captcha",
-                Some(TwoCaptchaApi::with_client(client, api_key).task_api().clone()),
+                Some(
+                    TwoCaptchaApi::with_client(client, api_key)
+                        .task_api()
+                        .clone(),
+                ),
             ),
             "anticaptcha" => (
                 CaptchaService::Anticaptcha,
                 "anticaptcha",
-                Some(AntiCaptchaApi::with_client(client, api_key).task_api().clone()),
+                Some(
+                    AntiCaptchaApi::with_client(client, api_key)
+                        .task_api()
+                        .clone(),
+                ),
             ),
             other => {
-                tracing::warn!(
-                    "[CaptchaDispatcher] Unknown service {other:?} — no API client."
-                );
+                tracing::warn!("[CaptchaDispatcher] Unknown service {other:?} — no API client.");
                 (CaptchaService::parse(other), "local", None)
             }
         };
