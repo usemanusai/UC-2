@@ -1,0 +1,16 @@
+[package]
+name = "uc-fuzz"
+description = "Seeded corpora and mutation harness for the parsers, shared by the libFuzzer targets and a stable-Rust smoke test."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde_json = { workspace = true }
+uc-browser = { path = "../uc-browser" }
+uc-converters = { path = "../uc-converters" }
+uc-core = { path = "../uc-core" }
+uc-kernel = { path = "../uc-kernel" }
+uc-math = { path = "../uc-math" }

@@ -1,0 +1,45 @@
+[package]
+name = "uc-fuzz-targets"
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# Standalone: libFuzzer's build flags (`-C sanitizer=address`, `-Z`) cannot be
+# applied from inside the workspace, so this crate declares its own.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+uc-fuzz = { path = "../crates/uc-fuzz" }
+
+[[bin]]
+name = "css_selector"
+path = "fuzz_targets/css_selector.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_converter"
+path = "fuzz_targets/config_converter.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "discovery_schema"
+path = "fuzz_targets/discovery_schema.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "html_extraction"
+path = "fuzz_targets/html_extraction.rs"
+test = false
+doc = false
+bench = false

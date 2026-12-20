@@ -615,6 +615,15 @@ pub async fn ensure_session(
 }
 
 /// Build a `DomNode` tree from an HTML fragment.
+/// Deepest element nesting `html_to_dom_node` will build.
+///
+/// Blink stops descending past 512 open elements, so a page that nests deeper
+/// behaves the same as it does in Chrome: the extra start tags are ignored.
+/// The cap also bounds the recursion in the tree walks (`prune_dom_tree`,
+/// `calculate_subtree_simhash`, the tree-edit distance) and in `Drop`, which
+/// would otherwise overflow the stack on a hostile document.
+pub const MAX_DOM_DEPTH: usize = 512;
+
 pub fn html_to_dom_node(html: &str) -> DomNode {
     struct Arena {
         tag: String,
@@ -632,6 +641,11 @@ pub fn html_to_dom_node(html: &str) -> DomNode {
     for token in tokenize(html) {
         match token {
             Token::Start(name) => {
+                // `stack` holds the sentinel root on top of the open elements, so
+                // this leaves exactly `MAX_DOM_DEPTH` nested elements.
+                if stack.len() > MAX_DOM_DEPTH {
+                    continue;
+                }
                 arena.push(Arena {
                     tag: name.to_uppercase(),
                     text: String::new(),
@@ -732,6 +746,31 @@ mod tests {
         assert_eq!(node.children[0].text, "hello");
         assert_eq!(node.children[1].tag, "BUTTON");
         assert_eq!(html_to_dom_node("").tag, "DIV");
+    }
+
+    #[test]
+    fn nesting_stops_at_the_browser_cap() {
+        let depth = MAX_DOM_DEPTH * 4;
+        let mut html = String::with_capacity(depth * 11);
+        for _ in 0..depth {
+            html.push_str("<div>");
+        }
+        for _ in 0..depth {
+            html.push_str("</div>");
+        }
+        let node = html_to_dom_node(&html);
+        let mut measured = 1;
+        let mut cursor = &node;
+        while let Some(child) = cursor.children.first() {
+            measured += 1;
+            cursor = child;
+        }
+        assert_eq!(
+            measured, MAX_DOM_DEPTH,
+            "a document nested deeper than {MAX_DOM_DEPTH} is truncated where Blink truncates it"
+        );
+        let _ = calculate_subtree_simhash(&node);
+        drop(node);
     }
 
     #[test]
