@@ -2551,6 +2551,7 @@ name = "uc-browser"
 version = "2.0.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "futures-util",
  "md-5",
  "rand 0.9.5",
