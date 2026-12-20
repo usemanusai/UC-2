@@ -4,7 +4,7 @@ Status of the Python → Rust port, measured file by file against the repository
 at `d94efa4`. “Parity” means the Rust module implements the same inputs,
 outputs, defaults, limits, and error strings, with tests asserting the contract.
 
-Ported surface: **16,725 of 35,455 Python lines (47.2%)**, or **80.1%** of the
+Ported surface: **16,778 of 35,455 Python lines (47.3%)**, or **80.4%** of the
 20,875 lines outside the 14,580-line Tkinter monolith, which is out of scope per
 the no-dashboard directive.
 
@@ -70,8 +70,9 @@ the no-dashboard directive.
 | `create_chrome` retry ladder, `prewarm_chromedriver`, 8.3 matching (`engine/kernel/browser_factory.py`) | `uc-browser::process::launch_with_retries`, `uc-env::driver_updater` | Five attempts with a 3 s backoff, a zombie kill plus profile unlock between them, optional pre-run automation kill, post-success tab prune, and the terminal CRITICAL log; `prewarm_chromedriver` caches one resolution behind a 30 s deadline with the cache/PATH fallback; `kill_chrome_processes_for_profile` now also matches the short 8.3 form of a long profile path |
 | `engine/kernel/cloudflare_solver.py` | `uc-browser::cloudflare` | Detection order preserved (title, source, shadow-DOM-piercing iframe search, source markers), `Page.getFrameTree` walk for the challenge frame, `Page.createIsolatedWorld` plus `Runtime.evaluate` with the frame's context id for the pointer/mouse click sequence, the `x + 35` coordinate fallback through `Input.dispatchMouseEvent`, interstitials that click the embedded widget first, and the 5-attempt/4-second loop with the 5-second settle. The Playwright and Selenium branches are the same three actions against a different driver, so they collapse into the CDP path the reference calls "most reliable"; `check_account` runs the solver after navigation and treats failure as non-fatal |
 | `engine/kernel/hid_spoof.py` | `uc-browser::hid` | `SendInput` mouse move/click and Unicode key events over raw `MOUSEINPUT`/`KEYBDINPUT` structs with the pixel→65535 conversion and virtual-screen `GetSystemMetrics(78/79)` fallback, the `USE_HID_SPOOF=1` opt-in, and the idempotent `isTrusted` payload applied through `Runtime.evaluate` with the reference's flags plus its verification probe. The Cloudflare solver patches `isTrusted` before clicking, as the reference does; `uc browser hid` drives the injector |
+| `stealth_adapter.py` (selenium-stealth layer) | `uc-browser::stealth` | The patch set the third-party helper applied, written natively: `navigator.webdriver`, `languages`/`language`, `plugins`, `vendor`, `platform`, WebGL vendor/renderer on both the masked and unmasked parameter names, per-session deterministic canvas and audio noise, and the hairline rect fix, all with the reference's values (`Google Inc.`, `Win32`, `Intel Inc.`, `Intel Iris OpenGL Engine`, `en-US,en`). Applied to the open document like the reference, or registered with `Page.addScriptToEvaluateOnNewDocument` so it survives navigation; `uc browser stealth` reports what the page then sees |
 
-Tests: 369 total (114 browser, 53 core, 8 kernel, 24 math, 13 converters,
+Tests: 376 total (121 browser, 53 core, 8 kernel, 24 math, 13 converters,
 21 reporting, 7 personas, 56 env, 18 captcha, 3 CLI, 52 integrations).
 `cargo test` is green.
 
@@ -83,7 +84,7 @@ the remaining work is explicit.
 | Python module | Blocking dependency for a faithful Rust port |
 |---|---|
 | `engine/kernel/browser_factory.py` (remainder) | Selenium/undetected-chromedriver fallbacks and driver attach, the `version_main` self-healing arguments, and the camoufox/patchright/stealth engine branches |
-| `engine/kernel/stealth_adapter.py` | Selenium-driverless, Camoufox, and Patchright driver wrappers |
+| `engine/kernel/stealth_adapter.py` (driver wrappers) | `DriverlessChromeWrapper`, the Playwright/Camoufox/Patchright launchers, and the Selenium-shaped shims; a CDP session is the kernel, so these wrappers have no caller |
 | `check_accounts_logic` (`validator_pro_v2.py`) | `uc-browser::orchestrator` | Earliest-deadline-first schedule with premium/VIP logins at priority 0 and a one-second deadline, standard accounts at `5 + 5·index`, the pause loop that polls every second and stops on a stop request, the already-checked filter, the two-second idle delay between accounts, and ordered result collection; `uc check` drives it with one browser per account |
 | `mark_account_checked` (`validator_pro_v2.py`) | `uc-core::ingestion::pipeline` | `INSERT OR IGNORE` then a token-keyed `checked = 1` update that also writes the cookie path when one is supplied, honouring the database-enabled flag |
 | `check_account` (`validator_pro_v2.py`) | `uc-browser::account` | The field sequence in reference order — session bring-up, email and password through explicit → heuristic → AI-discovery → Tab/Enter tiers, optional next steps with the single-page skip, optional CAPTCHA solve loop with previous-attempt feedback, submit with the unbounded reCAPTCHA/hCaptcha token wait — and the verdict rules: CAPTCHA markers, custom link, 2FA link, valid link, invalid, plus static-link validation with capture selectors, logged-in indicators, and diagnostic dumps; `uc check` runs it over a credential file |

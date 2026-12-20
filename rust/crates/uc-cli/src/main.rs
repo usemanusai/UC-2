@@ -730,6 +730,21 @@ enum BrowserAction {
         #[arg(long)]
         json: bool,
     },
+    /// Apply the fingerprint-hardening patches and report what the page sees.
+    Stealth {
+        /// Page to open; defaults to about:blank.
+        #[arg(long)]
+        url: Option<String>,
+        /// Languages to spoof, most preferred first.
+        #[arg(long, value_delimiter = ',')]
+        languages: Option<Vec<String>>,
+        /// Keep the browser window visible.
+        #[arg(long)]
+        headed: bool,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Inject hardware-level input through Win32 SendInput (Windows only).
     Hid {
         /// Absolute screen X for the cursor move.
@@ -2041,6 +2056,60 @@ fn browser(action: BrowserAction) -> Result<()> {
                         .filter(|target| target.target_type == "page")
                         .count()
                 );
+            }
+            browser.kill();
+            Ok(())
+        }
+        BrowserAction::Stealth {
+            url,
+            languages,
+            headed,
+            json,
+        } => {
+            let binary = uc_env::find_chrome_binary()
+                .context("Chrome is not installed; install Chrome or set UC_CHROME_BINARY")?;
+            let profile_dir = uc_env::install_root()
+                .join("temp_sessions")
+                .join(format!("_uc_stealth_{}", std::process::id()));
+            let start_url = url.unwrap_or_else(|| "about:blank".to_string());
+            let options = LaunchOptions::new(binary, profile_dir)
+                .with_headless(!headed)
+                .with_start_url(start_url.clone());
+            let runtime = runtime()?;
+            let mut browser = runtime.block_on(launch(&options))?;
+            let mut session = runtime.block_on(CdpSession::attach(&browser, Some(&start_url)))?;
+            let mut config = uc_browser::StealthConfig::default();
+            if let Some(languages) = languages {
+                if !languages.is_empty() {
+                    config.languages = languages;
+                }
+            }
+            let applied =
+                runtime.block_on(uc_browser::apply_stealth(&mut session, &config));
+            let report = runtime.block_on(uc_browser::probe_stealth(&mut session));
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "url": start_url,
+                        "applied": applied,
+                        "report": report,
+                    }))?
+                );
+            } else {
+                println!("url       : {start_url}");
+                println!("applied   : {applied}");
+                match &report {
+                    Some(report) => {
+                        println!("webdriver : {}", report["webdriver"]);
+                        println!("platform  : {}", report["platform"]);
+                        println!("vendor    : {}", report["vendor"]);
+                        println!("languages : {}", report["languages"]);
+                        println!("plugins   : {}", report["plugins"]);
+                        println!("webgl     : {} / {}", report["webglVendor"], report["webglRenderer"]);
+                    }
+                    None => println!("report    : <unavailable>"),
+                }
             }
             browser.kill();
             Ok(())
