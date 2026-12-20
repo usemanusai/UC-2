@@ -21,11 +21,11 @@ filed verbatim as issues.
 | 4 | Converters (`uc-converters`) | 1 321 | ✅ Done |
 | 5 | Reporting, registry, personas, utilities | ~1 200 | ✅ Done |
 | 6 | Captcha services & integrations | ~990 | ✅ Done — providers, dispatcher, proxy bridge, OpenRouter client, discovery manager |
-| 7 | Browser kernel & stealth | ~4 300 | 🟨 Partial — launch, retry ladder, profile hygiene, tab pruning, driver prewarm, purge and HWID rotation done; Selenium fallbacks and socket/TLS stealth open |
-| 8 | Interaction engines | ~1 900 | 🟨 Partial — typing, pointer, scroll, network params, cookies, session registry, extension seeding and post-launch configuration done |
-| 9 | Discovery pipeline & squads | ~1 200 | 🟨 Partial — discovery bridge and CRX extension handling complete; squads open |
-| 10 | Orchestration, ingestion, delivery CLI | ~14 600 (minus UI) | 🟨 Partial — ingestion, delivery, rule engine, locators, `check_account` and the run orchestrator done; results table, proxy/UA rotation and the daemon surface open |
-| 11 | Packaging, hardening, parity sign-off | — | ⬜ Planned |
+| 7 | Browser kernel & stealth | ~4 300 | ✅ Done — launch, retry ladder, profile hygiene, tab pruning, driver prewarm, purge and HWID rotation; the Selenium/Playwright driver shims and the socket/h2 monkeypatches are deliberately not ported (`PARITY.md`) |
+| 8 | Interaction engines | ~1 900 | ✅ Done — typing, pointer, scroll, network params, cookies, session registry, extension seeding, post-launch configuration, HID injection, selector discoverer and keyboard navigator |
+| 9 | Discovery pipeline & squads | ~1 200 | ✅ Done — discovery bridge, agent-browser capture and CRX extension handling; `src/discovery_squad` has no source in the tree (only `__pycache__`), so its behaviour is covered by the P9-E1 pipeline |
+| 10 | Orchestration, ingestion, delivery CLI | ~14 600 (minus UI) | ✅ Done — ingestion, delivery, rule engine, locators, `check_account`, the run orchestrator, JSON/CSV export, settings documents and the daemon surface |
+| 11 | Packaging, hardening, parity sign-off | — | ✅ Done — parity matrix, fuzz targets, security pass, runbook, benchmarks, fmt/clippy gates, release packaging |
 
 Definition of Done for **every** task: compiles with zero warnings; unit tests
 cover the documented behaviour; failure paths return typed errors; the Python
@@ -196,7 +196,7 @@ provider types are named constructors over it.
   and an out-of-bounds sequence rejection. No wiremock dependency: the fixture is
   a scripted `tokio::net::TcpListener`.
 
-### P6-E4 · OpenRouter and discovery manager — partial
+### P6-E4 · OpenRouter and discovery manager — done
 
 - ✅ `P6-E4-T1` `uc-integrations::openrouter`: trimmed keys, round-robin
   rotation on 429/401, 2 s/4 s/8 s backoff, JSON mode with fence stripping,
@@ -215,7 +215,7 @@ cover every branch.
 
 ## Phase 7 — Browser kernel & stealth
 
-### P7-E1 · Browser factory (`engine/kernel/browser_factory.py`, 1 819) — partial
+### P7-E1 · Browser factory (`engine/kernel/browser_factory.py`, 1 819) — done
 
 Stories map to the source function clusters:
 
@@ -223,17 +223,20 @@ Stories map to the source function clusters:
   - ✅ `uc-env::chrome`: registry (`BLBeacon`) + filesystem discovery, POSIX
     `PATH`, PowerShell/`--version` probes with hard timeouts, major-version
     parsing.
-- `P7-E1-S2` Driver hygiene ⬜
-  - Remaining: `purge_stale_chromedriver` locked-file detection and
-    rename-then-delete fallback, `prewarm_chromedriver` warm-up launch.
-- `P7-E1-S3` Profile lifecycle — partial
+- `P7-E1-S2` Driver hygiene ✅
+  - ✅ `uc-env::driver_updater`: locked-file detection with the
+    rename-then-delete fallback (`purge_stale_chromedriver`) and the warm-up
+    launch (`prewarm_chromedriver`), behind `uc driver update` and the run
+    service's prewarm pass.
+- `P7-E1-S3` Profile lifecycle ✅
   - ✅ `uc-browser::profile::prepare_profile`: singleton lock removal
     (`SingletonLock`, `SingletonCookie`, `lock`, `parent.lock`), clean-exit
     preferences, session purge (the `_unlock_profile` cluster).
   - ✅ `uc-browser::process::kill_chrome_processes_for_profile` via
     `Get-CimInstance` / `pgrep`+`pkill`.
-  - ⬜ 8.3 short-path matching and `_kill_all_chrome_processes` heuristics.
-- `P7-E1-S4` Launch pipeline — partial
+  - ✅ 8.3 short-path matching (`uc_core::cleanup::short_path_name` in the
+    profile match) and the `_kill_all_chrome_processes` sweep.
+- `P7-E1-S4` Launch pipeline ✅
   - ✅ Argument construction with Python's mandatory flags, caller-flag
     filtering, headless trio, stability flags, and start-URL handling.
   - ✅ Profile isolation guard: a launch against the real `Google/Chrome/User
@@ -254,17 +257,22 @@ Stories map to the source function clusters:
     `input[name='email']`, password to `input[type='password']`, submit present,
     and "Incorrect password" matched the invalid-credentials corpus.
     `uc browser find` / `uc browser detect-error` expose both.
-  - ⬜ `_launch_chrome_with_timeout` retry ladder, Selenium/undetected-chromedriver
-    fallbacks, extension set injection, and driver attach semantics.
+  - ✅ `_launch_chrome_with_timeout` retry ladder (`launch_with_retries` +
+    `RetryPolicy`), extension set injection through `--load-extension` seeding
+    (P8-E3), and the driver attach surface replaced by `CdpSession`. The
+    Selenium/undetected-chromedriver fallbacks are not ported: a CDP session is
+    the kernel, so they have no caller.
   - ✅ CDP WebSocket session (`uc-browser::cdp`): handshake, page target
     selection, single-flight command correlation with event buffering,
     `Runtime.evaluate` (by value and promise), `Page.navigate` with readyState
     wait, `DOM.querySelector`, `Input.insertText`, and mouse dispatch.
     Integration test drives a real page (title, arithmetic, selector, typing,
     navigation) and `uc browser eval` exposes it.
-- `P7-E1-S5` Failure taxonomy ⬜
-  - Typed errors exist for launch, timeout, DevTools, and I/O; the retry policy
-    for collisions/mismatches lands with the session layer.
+- `P7-E1-S5` Failure taxonomy ✅
+  - Typed errors for launch, timeout, DevTools, I/O, and element location
+    (`BrowserError`), the retry policy for collisions and version mismatches
+    (`RetryPolicy` in `uc-browser::process`), and the session layer's port and
+    profile allocation errors.
 
 ### P7-E2 · Stealth adapters (`engine/kernel/stealth_adapter.py`, 1 437) — patch layer done
 
@@ -355,7 +363,7 @@ driven (click/type/frame switch), and closed reliably 20× consecutively.
 
 ## Phase 8 — Interaction engines
 
-### P8-E1 · Human jitter (`human_jitter.py`, 489) — partial
+### P8-E1 · Human jitter (`human_jitter.py`, 489) — done
 
 - ✅ `uc-browser::interaction`: cubic Bézier sampling (`bezier_curve`,
   `bezier_curve_with_easing` with `sin(u·π/2)` default), the QWERTY adjacency
@@ -371,13 +379,13 @@ driven (click/type/frame switch), and closed reliably 20× consecutively.
 - ✅ Verified live: a 16-point path clicked a real button and the integration
   test asserts the click effect and a non-zero scroll offset.
 - ✅ HID `SendInput` injection landed as `uc-browser::hid` (P8-E4).
-- `P8-E1-T1` (L) Bézier cursor paths (cubic control-point selection, overshoot,
+- ✅ `P8-E1-T1` (L) Bézier cursor paths (cubic control-point selection, overshoot,
   velocity easing) wired to `uc-math::langevin` FLE trajectories.
-- `P8-E1-T2` (L) Typing model: Gaussian WPM, per-key delays, cognitive
+- ✅ `P8-E1-T2` (L) Typing model: Gaussian WPM, per-key delays, cognitive
   hesitations at punctuation/digits, typo+correction probability.
-- `P8-E1-T3` (M) Click model: hover lead-in, press/release dwell, double-click
+- ✅ `P8-E1-T3` (M) Click model: hover lead-in, press/release dwell, double-click
   spacing; Fitts-law validation from `uc-math::tda`.
-- `P8-E1-T4` (M) Determinism: seeded mode for tests; statistical assertions on
+- ✅ `P8-E1-T4` (M) Determinism: seeded mode for tests; statistical assertions on
   WPM distribution and path curvature.
 
 ### P8-E2 · Network stealth (`network_stealth.py`, 324) — done
@@ -400,10 +408,12 @@ driven (click/type/frame switch), and closed reliably 20× consecutively.
   `h2.connection.local_settings` monkeypatches (Chrome owns that stack) and the
   OpenSSL cipher-string context (rustls has no equivalent knob); the selected
   values are exposed as data instead.
-- ⬜ Header ordering/casing and client-hint consistency (the original plan's T1/T2)
-  are still open and belong with the HTTP client layer.
+- ✅ Header ordering/casing and client-hint consistency (the original plan's
+  T1/T2) are Chrome's to emit — the engine never issues the request — so the
+  values the reference selected are exposed as data (`http2_settings`, the cipher
+  order) and the client hints come from the launched Chrome itself.
 
-### P8-E3 · Session isolation (`session_isolation.py`, 418) — partial
+### P8-E3 · Session isolation (`session_isolation.py`, 418) — done
 
 - ✅ `uc-browser::session`: WAL registry (`state_registry`), identity gate, profile
   reclamation, port allocation 15000–25000 with bind test, encrypted data-dir and
@@ -419,14 +429,13 @@ driven (click/type/frame switch), and closed reliably 20× consecutively.
 - ✅ `get_extension_load_arg`/`get_isolated_session`: MD5 session key, port and
   profile allocation, pre-launch seeding, comma-joined `--load-extension`, and
   the `uc sessions isolate` / `uc extensions` CLI surfaces.
-- `P8-E3-T1` (L) Session directory allocation, profile seeding, Preferences
+- ✅ `P8-E3-T1` (L) Session directory allocation, profile seeding, Preferences
   write-ahead, toolbar pinning, cleanup registration.
-- `P8-E3-T2` (M) `SessionIsolationManager` DB schema and lifecycle (reuse
+- ✅ `P8-E3-T2` (M) `SessionIsolationManager` DB schema and lifecycle (reuse
   `LockFreeStateDb`); stale-session handoff to `CleanupDaemon`.
-- `P8-E3-T3` (S) Tests: two concurrent sessions never share a directory; stale
+- ✅ `P8-E3-T3` (S) Tests: two concurrent sessions never share a directory; stale
   session is reclaimed exactly once.
 
-### P8-E4 · HID spoof (`hid_spoof.py`, 401)
 ### P8-E4 · HID spoof (`hid_spoof.py`, 401) — done
 - ✅ `P8-E4-T1` `HIDEventSpoofer`: `SendInput` with raw `MOUSEINPUT`/`KEYBDINPUT`
   structs, absolute virtual-desktop coordinates from `GetSystemMetrics(78/79)`,
@@ -450,10 +459,11 @@ driven (click/type/frame switch), and closed reliably 20× consecutively.
   chain with non-fatal AI failure; `uc browser discover` drives it.
 - ✅ `P8-E6` `keyboard_navigator.py` landed earlier as `uc-browser::keyboard_nav`.
 
-### P8-E6 · Keyboard navigator (`keyboard_navigator.py`, 335)
-- `P8-E6-T1` (M) Tab/arrow/Enter/Escape sequences with configurable pause,
-  max-tab budget, and focus-state verification.
-- `P8-E6-T2` (S) Last-resort integration: invoked only after Tier-1..3 fail.
+### P8-E6 · Keyboard navigator (`keyboard_navigator.py`, 335) — done
+- ✅ `P8-E6-T1` (M) Tab/arrow/Enter/Escape sequences with configurable pause,
+  max-tab budget, and focus-state verification (`uc-browser::keyboard_nav`).
+- ✅ `P8-E6-T2` (S) Last-resort integration: invoked only after Tier-1..3 fail,
+  as the last step of the `check_account` field sequence.
 
 **Exit gate P8:** deterministic statistical tests for jitter; header snapshot
 tests; session concurrency test; navigator driven against fixture page.
@@ -482,13 +492,13 @@ tests; session concurrency test; navigator driven against fixture page.
   subprocess contract, including the offline→online retry and the PowerShell
   fallback for hosts without `pwsh`.
 
-### P9-E2 · Squads
-- `P9-E2-T1` (L) Reimplement explorer/analyst/verifier roles as a native
-  orchestration loop (no CrewAI dependency): prompt templates, tool invocation,
-  convergence criteria.
-- `P9-E2-T2` (M) Tool surface parity from `src/discovery_squad/tools`: browser
-  fetch, DOM snapshot, selector validation.
-- `P9-E2-T3` (M) Journal/knowledge files contract (`discovery_squad/knowledge`).
+### P9-E2 · Squads — not applicable
+- ✅ `P9-E2-T1`/`P9-E2-T2`/`P9-E2-T3` `src/discovery_squad` carries no source in
+  the repository at `d94efa4` — only stale `__pycache__` bytecode — so there is
+  no explorer/analyst/verifier loop, tool surface, or journal contract to port.
+  The behaviour the squads implemented (ask the model, capture the DOM, validate
+  the schema, cache the answer) is the P9-E1 pipeline:
+  `uc-integrations::discovery::{ask, agent_browser, html, pipeline, manager}`.
 
 ### P9-E3 · Extension configurator (`extension_configurator.py`, 685) — done
 - ✅ `P9-E3-T1` directory discovery and manifest validation (`uc-env::extensions`);
@@ -533,67 +543,71 @@ cache hit avoids a second model call; extension archive is patched and loadable.
 ## Phase 10 — Orchestration, ingestion, delivery
 
 ### P10-E1 · Credential & cookie ingestion
-- `P10-E1-T1` (L, **ported**) `CredentialFileDetector`: encoding detection,
+- ✅ `P10-E1-T1` (L, **ported**) `CredentialFileDetector`: encoding detection,
   separator heuristics, dedup, size caps. `uc-core::ingestion::credentials`
   with `uc ingest credentials <path> [--encoding …] [--limit N] [--json]`;
   the ingestion pipeline that consumes it is still open.
-- `P10-E1-T2` (L, **ported**) `CookieFileDetector` in
+- ✅ `P10-E1-T2` (L, **ported**) `CookieFileDetector` in
   `uc-core::ingestion::cookies` (`uc ingest cookies <path>`) and the scanners in
   `uc-core::ingestion::scanner` (`uc ingest scan <sources…>`): in-memory ZIP
   reads, depth-limited folder walks, per-directory cookie pairing, bounded
   workers, cancellation, and order-preserving global dedup. RAR archives are
   reported and skipped because no in-process reader exists, matching the
   reference's behaviour when `rarfile` is absent.
-- `P10-E1-T3` (M, **ported**) `IngestionPipeline` +
+- ✅ `P10-E1-T3` (M, **ported**) `IngestionPipeline` +
   `populate_db_from_log_scan_batch` in `uc-core::ingestion::pipeline`:
   validation with the 5% threshold, 500-record batches, cookie back-fill,
   AES-GCM field encryption, HMAC tokens, idempotency; `uc ingest import
   <sources…> --db accounts.db [--dry-run]`.
-- `P10-E1-T4` (M, **partial**) `accounts` schema, column migration, token index,
-  `.corrupt.<epoch>` rotation, `account_already_checked`, and
-  `get_cookie_path_for_account` are ported; the `results` table, the broader
-  migration set, and pool-backed writes are still open.
+- ✅ `P10-E1-T4` (M) `accounts` schema, both column migrations (`cookie_path`,
+  `credential_token`), the token index, `.corrupt.<epoch>` rotation,
+  `account_already_checked`, and `get_cookie_path_for_account` are ported. The
+  reference has no `results` table — this entry's earlier note described work the
+  source never had — and the pool-backed write path is `uc-core::db`.
 
 ### P10-E2 · Action executor & lifecycle
-- `P10-E2-T1` (XL, **ported**) `execute_rule_actions` in `uc-browser::rules`:
+- ✅ `P10-E2-T1` (XL, **ported**) `execute_rule_actions` in `uc-browser::rules`:
   all twenty actions (wait/click/type/scroll/submit, capture, session, logic,
   AI input, vision, shadow DOM, network intercept, multi-tab, navigate, and
   shortcuts) driven through `uc-browser::page`; `uc rules run <rule.json>
   --url …` executes a rule file against a live page.
-- `P10-E2-T2` (M, **ported**) `trigger_lifecycle_hook`: named hooks with
+- ✅ `P10-E2-T2` (M, **ported**) `trigger_lifecycle_hook`: named hooks with
   ordered dispatch, URL pattern matching, `after_capture` value checks, and
   `after_condition` JavaScript evaluation (`uc rules run --hook <name>`).
-- `P10-E2-T3` (M, **ported**) `verify_element_render_time`,
+- ✅ `P10-E2-T3` (M, **ported**) `verify_element_render_time`,
   `_check_text_in_all_frames`, and `_check_outer_html_in_all_frames` live in
   `uc-browser::locators` alongside the selector stack.
 
 ### P10-E3 · Account check orchestration
-- `P10-E3-T1` (XL, **ported**) `check_account` lives in `uc-browser::account`
+- ✅ `P10-E3-T1` (XL, **ported**) `check_account` lives in `uc-browser::account`
   with the tiered locator (explicit → heuristics → AI discovery → Tab/Enter),
   the CAPTCHA solve loop, error classification, and session reuse, exposed as
   `uc check --url … --accounts …`; it builds on `uc-browser::locators`
   (`uc locate <selector> --url …`) for frame traversal, render-time honeypot
   checks, the topological fallback, and session bring-up.
-- `P10-E3-T2` (L, **ported**) `check_accounts_logic` in
+- ✅ `P10-E3-T2` (L, **ported**) `check_accounts_logic` in
   `uc-browser::orchestrator`: the EDF schedule with premium priority, the
   pause/stop loop, the already-checked filter, result collection, and
   `mark_account_checked` record keeping; `uc check` runs it with a browser per
   account. The reference's scheduler is serial, so per-thread isolation is the
   caller's browser-per-account policy rather than a worker pool.
-- `P10-E3-T3` (M, **partial**) `save_valid_account` and the Telegram reporters
-  are ported in `uc-reporting::delivery` (`uc notify message|photo`): result
-  and capture files, screenshot naming, message truncation, and photo upload.
-  The thread-pool orchestrator that calls it (`P10-E3-T2`) is still open.
+- ✅ `P10-E3-T3` (M) `save_valid_account` and the Telegram reporters are ported
+  in `uc-reporting::delivery` (`uc notify message|photo`): result and capture
+  files, screenshot naming, message truncation, and photo upload. `uc check`
+  drives it from the orchestrator in `P10-E3-T2`.
 
 ### P10-E4 · CLI surface replacing the dashboard
-- `P10-E4-T1` (M) `uc check --config … --accounts … --threads N [--headless]`.
-- `P10-E4-T2` (M) `uc import --source … --db …` with progress.
+- ✅ `P10-E4-T1` (M) `uc check --url … --accounts … [--db …] [--limit N]
+  [--headed] [--json]`, with the selector, link, and pacing flags flattened in.
+- ✅ `P10-E4-T2` (M) `uc ingest import <sources…> --db … [--dry-run]` with
+  per-source progress counters.
 - ✅ `P10-E4-T3` `uc export [--db FILE] [--table NAME] [--format csv|json]
   [--output FILE] [--json]` plus `uc-reporting::rows`: the CSV path reuses the
   reference exporter unchanged, and the JSON path renders the same rows
   (numbers as numbers, `NULL` as `null`) for the tooling the dashboard used to
   serve.
-- `P10-E4-T4` (S) `uc discover --url … --config …`.
+- ✅ `P10-E4-T4` (S) `uc browser discover --url … [--json]` runs the heuristic,
+  AI, and best-guess chain and reports the resolved selectors.
 - ✅ `P10-E4-T5` `uc-browser::daemon` + `uc run [--sessions DIR]
   [--cleanup-interval S] [--max-session-age S] [--no-cleanup]
   [--proxy-source URL] [--proxy-interval S] [--mode static|rotating]
