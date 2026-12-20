@@ -49,6 +49,7 @@ pub struct OpenRouterClient {
     retry_base_delay: Duration,
     http: reqwest::Client,
     byok: Vec<ByokConfig>,
+    catalog: Option<uc_core::ai_catalog::ModelCatalog>,
 }
 
 impl OpenRouterClient {
@@ -75,6 +76,7 @@ impl OpenRouterClient {
             retry_base_delay: RETRY_BASE_DELAY,
             http: reqwest::Client::new(),
             byok: Vec::new(),
+            catalog: None,
         }
     }
 
@@ -137,6 +139,47 @@ impl OpenRouterClient {
     /// Configured BYOK chain.
     pub fn byok(&self) -> &[ByokConfig] {
         &self.byok
+    }
+
+    /// Attach the discovered model catalogue.
+    ///
+    /// With a catalogue, a BYOK provider left on `auto` resolves from the cached
+    /// document instead of calling the provider's `/models` endpoint on every
+    /// request; without one, `auto` falls back to a live listing.
+    pub fn with_model_catalog(mut self, catalog: uc_core::ai_catalog::ModelCatalog) -> Self {
+        self.catalog = Some(catalog);
+        self
+    }
+
+    /// The attached model catalogue, when there is one.
+    pub fn model_catalog(&self) -> Option<&uc_core::ai_catalog::ModelCatalog> {
+        self.catalog.as_ref()
+    }
+
+    /// Resolve a BYOK provider's `auto` model from the catalogue.
+    fn materialise(&self, mut config: ByokConfig, vision: bool) -> ByokConfig {
+        let Some(catalog) = self.catalog.as_ref() else {
+            return config;
+        };
+        if !config.model.eq_ignore_ascii_case("auto") {
+            return config;
+        }
+        let resolution = catalog.resolve(
+            &config,
+            None,
+            vision,
+            uc_core::ai_catalog::unix_now(),
+            uc_core::ai_catalog::DEFAULT_TTL,
+        );
+        if resolution.source == uc_core::ai_catalog::ModelSource::Discovered {
+            tracing::info!(
+                "[BYOK] {} model resolved from the catalogue: {}",
+                config.provider_id(),
+                resolution.model
+            );
+            config.model = resolution.model;
+        }
+        config
     }
 
     /// True when the client can reach a model: OpenRouter keys or BYOK chain.
@@ -458,7 +501,7 @@ impl OpenRouterClient {
         }
         let mut last_error = "no BYOK provider configured".to_string();
         for config in &self.byok {
-            let config = with_model(config, model);
+            let config = self.materialise(with_model(config, model), true);
             let provider = config.provider_id();
             match config
                 .vision_completion(&self.http, prompt, image_png_base64, max_tokens)
@@ -482,7 +525,7 @@ impl OpenRouterClient {
     ) -> IntegrationResult<String> {
         let mut last_error = "no BYOK provider configured".to_string();
         for config in &self.byok {
-            let config = with_model(config, model);
+            let config = self.materialise(with_model(config, model), false);
             let provider = config.provider_id();
             match config.chat(&self.http, messages, json_mode).await {
                 Ok(text) => return Ok(text),

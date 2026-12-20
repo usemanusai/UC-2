@@ -141,7 +141,8 @@ html_extraction`.
 | `uc sessions isolate <account> [--extensions] [--profile-directory …]` | Account-scoped session with seeded `Preferences` and a `--load-extension` argument |
 | `uc extensions [--root …] [--prepare] [--no-rektcaptcha] [--json]` | Unpacked extension directories, Chrome IDs, and the load argument; `--prepare` unpacks CRXs, cleans manifests, and forces rektCaptcha on |
 | `uc ai json <prompt>` / `text` / `persona` | Chat call with key rotation and JSON enforcement; OpenRouter keys come from `--keys`, `OPENROUTER_API_KEYS`, `OPENROUTER_API_KEY`, or `--config`, and any BYOK provider from `--provider`/`UC_AI_*` |
-| `uc ai providers [--json]` | The 23-provider BYOK registry: protocols, default models and endpoints, key variables, and the resolved fallback chain |
+| `uc ai providers [--refresh] [--json]` | The 23-provider BYOK registry: protocols, endpoints, key variables, the resolved fallback chain, and the model each provider would actually send |
+| `uc ai models [--provider ID] [--refresh] [--json]` | Live model discovery: what each configured provider serves, what `auto` resolves to, and where that answer came from |
 | `uc discover <url> [--html-only] [--no-cache] [--headed] [--json]` | AI selector discovery through the accessibility path and HTML fallback, cached and persisted |
 | `uc extension-config --port N [--root …] [--timeout N] [--json]` | Post-launch pass: open each extension's `popup.html` and write its `chrome.storage.local` defaults |
 | `uc network params [--seed N] [--json]` | Spoofed TLS/TCP/HTTP2 parameters and the JA4 cipher order |
@@ -190,6 +191,20 @@ configuration when a required account/project/region is missing, and keeps local
 auto-detection unless they are selected or have a base URL. `ByokConfig::chain_from_env` returns the
 whole configured chain, selected provider first, for fallback. `uc ai providers` prints it; the
 Debug impl redacts keys.
+
+**Models are discovered, not assumed.** `uc-core::ai_catalog` asks each configured provider's
+listing endpoint (`/models`, Anthropic's `/v1/models`, Gemini's `models`, Cohere's `/v1/models`),
+ranks the answer, and writes `engine/registry/ai_models.json` — shared with the Python dashboard
+through `engine/utils/ai_models.py`. The ranking is a total order, so the same catalogue always
+yields the same winner: non-chat families (embeddings, speech, image generation, moderation,
+reranking) are dropped, vision-capable entries come first when the caller needs vision, then the
+newest version tuple, then the id. Snapshot suffixes (`0827`, `20240613`) are ignored so a pinned
+build cannot outrank its family. Resolution order is explicit model → provider environment override →
+fresh catalogue entry → the static default, and the static table is now exactly that: a fallback.
+Entries are trusted for six hours; a failed refresh keeps the previous models and records the error
+(a 401, say) with the key redacted, and Bedrock — which has no listing endpoint for bearer-token keys
+— always resolves from its default. `uc ai models` shows the resolved model and the source for each
+provider; `uc ai providers` shows it as a column.
 
 `uc-integrations::openrouter` keeps OpenRouter's rotation and backoff, then falls back to the BYOK
 chain — `chat_json`, `chat_text`, `chat_messages`, and a new `vision()` that takes raw base64 PNG

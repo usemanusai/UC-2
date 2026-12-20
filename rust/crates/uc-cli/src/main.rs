@@ -761,6 +761,21 @@ enum AiAction {
         /// Emit JSON instead of a table.
         #[arg(long)]
         json: bool,
+        /// Re-query each configured provider's catalogue before printing.
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// Discover the models each provider serves and show what `auto` resolves to.
+    Models {
+        /// Limit discovery and output to one provider id.
+        #[arg(long)]
+        provider: Option<String>,
+        /// Re-query the provider catalogue even when the cached copy is fresh.
+        #[arg(long)]
+        refresh: bool,
+        /// Emit JSON instead of a table.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -2432,6 +2447,81 @@ fn resolve_ai_settings(
     Ok((resolved, preferred_model))
 }
 
+/// Solver secrets with every `auto` model already resolved from the catalogue.
+fn solver_secrets_with_catalogue() -> uc_env::solvers::SolverSecrets {
+    let catalog = ensure_model_catalog(false, None);
+    uc_env::solvers::SolverSecrets::from_env().with_resolved_models(&catalog)
+}
+
+/// Where the discovered model catalogue lives for this install.
+fn model_catalog_path() -> PathBuf {
+    if let Ok(path) = std::env::var(uc_core::ai_catalog::CATALOG_PATH_ENV) {
+        if !path.trim().is_empty() {
+            return PathBuf::from(path);
+        }
+    }
+    uc_env::install_root().join(uc_core::ai_catalog::CATALOG_FILE)
+}
+
+/// Load the catalogue and, when `force` or a configured provider's entry is
+/// stale, refresh it from the providers' own `/models` endpoints.
+///
+/// Every configured provider is asked at most once per TTL, and a failure keeps
+/// the previous models with the error recorded, so a flaky endpoint degrades to
+/// the last known catalogue rather than to nothing. Bedrock has no listing
+/// endpoint for bearer-token keys, so it always resolves from the static default.
+fn ensure_model_catalog(
+    force: bool,
+    providers: Option<&[uc_core::ai::ByokConfig]>,
+) -> uc_core::ai_catalog::ModelCatalog {
+    let path = model_catalog_path();
+    let mut catalog = uc_core::ai_catalog::ModelCatalog::load(&path);
+    let owned;
+    let chain: &[uc_core::ai::ByokConfig] = match providers {
+        Some(providers) => providers,
+        None => {
+            owned = uc_core::ai::ByokConfig::chain_from_env();
+            &owned
+        }
+    };
+    if chain.is_empty() {
+        return catalog;
+    }
+    let now = uc_core::ai_catalog::unix_now();
+    let stale = force
+        || chain.iter().any(|config| {
+            catalog
+                .fresh_entry(config.provider_id(), now, uc_core::ai_catalog::DEFAULT_TTL)
+                .is_none()
+        });
+    if !stale {
+        return catalog;
+    }
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            tracing::warn!("[AICatalog] no runtime for model discovery: {error}");
+            return catalog;
+        }
+    };
+    let http = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+    {
+        Ok(http) => http,
+        Err(error) => {
+            tracing::warn!("[AICatalog] discovery client failed: {error}");
+            return catalog;
+        }
+    };
+    runtime.block_on(catalog.refresh(&http, chain, now, uc_core::ai_catalog::DEFAULT_TTL));
+    catalog.prune(now, std::time::Duration::from_secs(60 * 60 * 24 * 30));
+    if let Err(error) = catalog.save(&path) {
+        tracing::warn!("[AICatalog] could not persist {}: {error}", path.display());
+    }
+    catalog
+}
+
 fn ai_client(
     keys: Option<String>,
     config_path: Option<PathBuf>,
@@ -2443,6 +2533,8 @@ fn ai_client(
         Some(byok) => OpenRouterClient::new(resolved_keys).with_byok(vec![byok]),
         None => OpenRouterClient::new(resolved_keys).with_byok_from_env(),
     };
+    let catalog = ensure_model_catalog(false, Some(client.byok()));
+    let client = client.with_model_catalog(catalog);
     let model = model.or({
         if preferred_model.is_empty() {
             None
@@ -2501,9 +2593,27 @@ fn byok_config_from(
     Ok(Some(config))
 }
 
-fn list_ai_providers(json: bool) -> Result<()> {
+fn list_ai_providers(json: bool, refresh: bool) -> Result<()> {
     let chain = uc_core::ai::ByokConfig::chain_from_env();
+    let catalog = ensure_model_catalog(refresh, Some(&chain));
+    let now = uc_core::ai_catalog::unix_now();
     let configured: Vec<&str> = chain.iter().map(|config| config.provider_id()).collect();
+    let resolved = |provider: &uc_core::ai::AiProvider| -> Option<String> {
+        let config = chain
+            .iter()
+            .find(|config| config.provider_id() == provider.id)?;
+        Some(
+            catalog
+                .resolve(
+                    config,
+                    None,
+                    provider.supports_vision,
+                    now,
+                    uc_core::ai_catalog::DEFAULT_TTL,
+                )
+                .model,
+        )
+    };
     if json {
         let providers: Vec<serde_json::Value> = uc_core::ai::PROVIDERS
             .iter()
@@ -2519,6 +2629,18 @@ fn list_ai_providers(json: bool) -> Result<()> {
                     "env_model": provider.env_model,
                     "env_base_url": provider.env_base_url,
                     "configured": configured.contains(&provider.id),
+                    "resolved_model": resolved(provider),
+                    "discovered": catalog
+                        .fresh_entry(
+                            provider.id,
+                            now,
+                            uc_core::ai_catalog::DEFAULT_TTL,
+                        )
+                        .map(|entry| entry.models.iter().map(|model| model.id.clone()).collect::<Vec<_>>())
+                        .unwrap_or_default(),
+                    "discovery_error": catalog
+                        .entry(provider.id)
+                        .and_then(|entry| entry.error.clone()),
                     "docs": provider.docs_url,
                 })
             })
@@ -2533,15 +2655,15 @@ fn list_ai_providers(json: bool) -> Result<()> {
         return Ok(());
     }
     println!(
-        "{:<14} {:<20} {:<24} {:<7} {:<6} key variable",
-        "provider", "name", "protocol", "vision", "ready"
+        "{:<14} {:<22} {:<26} {:<7} {:<6} {:<28} key variable",
+        "provider", "name", "protocol", "vision", "ready", "model"
     );
     for provider in uc_core::ai::PROVIDERS.iter() {
         println!(
-            "{:<14} {:<20} {:<24} {:<7} {:<6} {}",
-            provider.id,
-            provider.name,
-            provider.protocol.as_str(),
+            "{} {} {} {:<7} {:<6} {} {}",
+            column(provider.id, 14),
+            column(provider.name, 22),
+            column(provider.protocol.as_str(), 26),
             if provider.supports_vision {
                 "yes"
             } else {
@@ -2552,6 +2674,10 @@ fn list_ai_providers(json: bool) -> Result<()> {
             } else {
                 "-"
             },
+            column(
+                &resolved(provider).unwrap_or_else(|| provider.default_model.to_string()),
+                28
+            ),
             provider.env_keys.join(", ")
         );
     }
@@ -2568,6 +2694,117 @@ fn list_ai_providers(json: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `uc ai models`: what each provider serves, what `auto` resolves to, and why.
+fn list_ai_models(provider: Option<String>, refresh: bool, json: bool) -> Result<()> {
+    let chain = uc_core::ai::ByokConfig::chain_from_env();
+    let catalog = ensure_model_catalog(refresh, Some(&chain));
+    let now = uc_core::ai_catalog::unix_now();
+    let selected: Vec<&uc_core::ai::AiProvider> = match provider.as_deref() {
+        Some(id) => vec![uc_core::ai::provider_by_id(id)
+            .with_context(|| format!("unknown provider `{id}`; `uc ai providers` lists them"))?],
+        None => uc_core::ai::PROVIDERS.iter().collect(),
+    };
+
+    let rows: Vec<serde_json::Value> = selected
+        .iter()
+        .map(|provider| {
+            let config = chain
+                .iter()
+                .find(|config| config.provider_id() == provider.id);
+            let entry = catalog.entry(provider.id);
+            let resolution = config.map(|config| {
+                catalog.resolve(
+                    config,
+                    None,
+                    provider.supports_vision,
+                    now,
+                    uc_core::ai_catalog::DEFAULT_TTL,
+                )
+            });
+            serde_json::json!({
+                "id": provider.id,
+                "name": provider.name,
+                "configured": config.is_some(),
+                "fetched_at": entry.map(|entry| entry.fetched_at),
+                "endpoint": entry.map(|entry| entry.source.clone()),
+                "models": entry
+                    .map(|entry| entry.models.iter().map(|model| model.id.clone()).collect::<Vec<_>>())
+                    .unwrap_or_default(),
+                "discovery_error": entry.and_then(|entry| entry.error.clone()),
+                "resolved_model": resolution.as_ref().map(|resolution| resolution.model.clone()),
+                "resolved_source": resolution.as_ref().map(|resolution| resolution.source.as_str()),
+                "static_default": provider.default_model,
+            })
+        })
+        .collect();
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "path": model_catalog_path().display().to_string(),
+                "ttl_seconds": uc_core::ai_catalog::DEFAULT_TTL.as_secs(),
+                "providers": rows,
+            }))?
+        );
+        return Ok(());
+    }
+
+    println!("catalogue: {}", model_catalog_path().display());
+    println!(
+        "ttl      : {}",
+        format_duration(uc_core::ai_catalog::DEFAULT_TTL)
+    );
+    for row in &rows {
+        let id = row["id"].as_str().unwrap_or_default();
+        let count = row["models"]
+            .as_array()
+            .map(|models| models.len())
+            .unwrap_or(0);
+        let resolved = row["resolved_model"].as_str().unwrap_or("—");
+        let source = row["resolved_source"].as_str().unwrap_or("—");
+        println!();
+        println!("{id}  ({count} discovered)  →  {resolved}  [{source}]");
+        if let Some(error) = row["discovery_error"].as_str() {
+            println!("    discovery error: {error}");
+        }
+        for model in row["models"]
+            .as_array()
+            .map(|models| models.iter().filter_map(|model| model.as_str()).take(6))
+            .into_iter()
+            .flatten()
+        {
+            println!("    {model}");
+        }
+    }
+    if chain.is_empty() {
+        println!();
+        println!("No provider configured, so nothing was queried. Set UC_AI_PROVIDER and a key.");
+    }
+    Ok(())
+}
+
+/// Pad a table cell to `width`, truncating with an ellipsis when it overflows.
+fn column(text: &str, width: usize) -> String {
+    let length = text.chars().count();
+    if length <= width {
+        return format!("{text:<width$}");
+    }
+    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
+    format!("{kept}…")
+}
+
+fn format_duration(duration: std::time::Duration) -> String {
+    let seconds = duration.as_secs();
+    if seconds.is_multiple_of(3600) {
+        format!("{}h", seconds / 3600)
+    } else if seconds.is_multiple_of(60) {
+        format!("{}m", seconds / 60)
+    } else {
+        format!("{seconds}s")
+    }
 }
 
 fn ai(action: AiAction) -> Result<()> {
@@ -2644,7 +2881,12 @@ fn ai(action: AiAction) -> Result<()> {
             }
             Ok(())
         }
-        AiAction::Providers { json } => list_ai_providers(json),
+        AiAction::Providers { json, refresh } => list_ai_providers(json, refresh),
+        AiAction::Models {
+            provider,
+            refresh,
+            json,
+        } => list_ai_models(provider, refresh, json),
     }
 }
 
@@ -4114,7 +4356,7 @@ impl AccountRunner for ChromeRunner {
                 .collect::<String>()
         ));
         let now = now_ms();
-        let secrets = solver_catalogue::SolverSecrets::from_env();
+        let secrets = solver_secrets_with_catalogue();
         let host = host_from_url(&self.url);
         let mut active_solver = None;
         let mut arguments = Vec::new();
@@ -5187,7 +5429,7 @@ fn solvers_plan(kind: &str, host: Option<String>, root: Option<PathBuf>, json: b
         .with_context(|| format!("unknown captcha kind '{kind}'"))?;
     let root = root.unwrap_or_else(uc_env::install_root);
     let rotation = SolverRotation::open(&root);
-    let secrets = solver_catalogue::SolverSecrets::from_env();
+    let secrets = solver_secrets_with_catalogue();
     let plan = rotation.plan(kind, host.as_deref(), &secrets, now_ms());
     if json {
         let skipped: Vec<serde_json::Value> = plan
@@ -5354,7 +5596,7 @@ fn solvers_activate(
         captcha_selector,
         input_selector,
     };
-    let secrets = solver_catalogue::SolverSecrets::from_env();
+    let secrets = solver_secrets_with_catalogue();
     let runtime = runtime()?;
     let mut switchboard = runtime.block_on(SolverSwitchboard::connect(port))?;
     let report = if let Some(directory) = directory {

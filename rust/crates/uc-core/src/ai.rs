@@ -683,24 +683,36 @@ impl ByokConfig {
     }
 
     /// Resolve `auto` to a concrete model by asking the live catalogue.
+    ///
+    /// Selection is [`crate::ai_catalog::rank_models`]: vision-capable chat models
+    /// first, then the newest version tuple, then the id. Callers that keep a
+    /// [`crate::ai_catalog::ModelCatalog`] resolve from the cached document
+    /// instead, so a run pays for discovery once rather than once per call.
     pub async fn effective_model(&self, http: &reqwest::Client) -> Result<String, AiError> {
         if !self.model.eq_ignore_ascii_case("auto") {
             return Ok(self.model.clone());
         }
-        let models = self.list_models(http).await?;
-        if models.is_empty() {
+        let ids = self.list_models(http).await?;
+        if ids.is_empty() {
             return Err(AiError::Unsupported(format!(
                 "{} returned no models for auto-selection",
                 self.provider.id
             )));
         }
-        let preferred = models
-            .iter()
-            .find(|model| looks_like_vision_model(model))
-            .or_else(|| models.first())
-            .cloned()
-            .ok_or_else(|| AiError::Unsupported("no model available".to_string()))?;
-        Ok(preferred)
+        let models: Vec<crate::ai_catalog::ModelEntry> = ids
+            .into_iter()
+            .map(|id| crate::ai_catalog::ModelEntry::new(id, None))
+            .collect();
+        let picked = crate::ai_catalog::rank_models(&models, true)
+            .into_iter()
+            .next()
+            .or_else(|| {
+                crate::ai_catalog::rank_models(&models, false)
+                    .into_iter()
+                    .next()
+            })
+            .map(|entry| entry.id.clone());
+        picked.ok_or_else(|| AiError::Unsupported("no chat model available".to_string()))
     }
 
     /// Run a vision prompt against the provider.
@@ -1138,7 +1150,7 @@ pub fn extract_text(protocol: WireProtocol, value: &Value) -> Option<String> {
     Some(text.trim().to_string()).filter(|text| !text.is_empty())
 }
 
-fn looks_like_vision_model(model: &str) -> bool {
+pub(crate) fn looks_like_vision_model(model: &str) -> bool {
     let model = model.to_ascii_lowercase();
     [
         "vision",

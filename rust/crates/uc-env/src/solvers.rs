@@ -336,6 +336,34 @@ impl SolverSecrets {
         }
     }
 
+    /// Replace every `auto` model with the one the catalogue resolves.
+    ///
+    /// The extension cannot call a provider's `/models` endpoint from the page, so
+    /// whatever is written into its storage document has to be a concrete model.
+    /// Providers whose catalogue entry is stale or missing keep their configured
+    /// value, and the extension then falls back to the static default.
+    pub fn with_resolved_models(mut self, catalog: &uc_core::ai_catalog::ModelCatalog) -> Self {
+        let now = uc_core::ai_catalog::unix_now();
+        let resolve = |config: &ByokConfig| -> ByokConfig {
+            let resolution = catalog.resolve(
+                config,
+                None,
+                config.provider.supports_vision,
+                now,
+                uc_core::ai_catalog::DEFAULT_TTL,
+            );
+            if resolution.source != uc_core::ai_catalog::ModelSource::Discovered {
+                return config.clone();
+            }
+            let mut resolved = config.clone();
+            resolved.model = resolution.model;
+            resolved
+        };
+        self.byok = self.byok.as_ref().map(resolve);
+        self.byok_chain = self.byok_chain.iter().map(resolve).collect();
+        self
+    }
+
     /// Value for one catalogue field.
     pub fn get(&self, field: SolverSecretField) -> Option<&str> {
         let value = match field {

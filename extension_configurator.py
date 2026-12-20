@@ -27,6 +27,14 @@ import os
 import time
 from typing import Optional
 
+try:  # The catalogue is optional: a bare checkout still resolves from defaults.
+    from engine.utils import ai_models as _ai_models
+except Exception:  # pragma: no cover - import path differs when run as a script
+    try:
+        from utils import ai_models as _ai_models  # type: ignore
+    except Exception:
+        _ai_models = None
+
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
 
@@ -371,6 +379,38 @@ def _byok_selected_provider() -> str:
     return BYOK_PROVIDER_ALIASES.get(raw, raw)
 
 
+_AI_MODEL_CATALOG = None
+
+
+def _ai_model_catalog():
+    """The discovered model catalogue, read once per process."""
+    global _AI_MODEL_CATALOG
+    if _AI_MODEL_CATALOG is None:
+        _AI_MODEL_CATALOG = _ai_models.load_catalog() if _ai_models else {"providers": []}
+    return _AI_MODEL_CATALOG
+
+
+def _resolve_catalogue_model(provider_id: str, model: str, static_default: str) -> str:
+    """Replace an ``auto`` or untouched default with the discovered model.
+
+    Mirrors ``uc_core::ai_catalog::ModelCatalog::resolve`` so a dashboard-written
+    storage document pins the same model the CLI would send.
+    """
+    if not _ai_models:
+        return model
+    resolved, source = _ai_models.resolve_model(
+        provider_id,
+        configured_model=model,
+        static_default=static_default,
+        catalog=_ai_model_catalog(),
+    )
+    if source == _ai_models.SOURCE_DISCOVERED:
+        logger.info(
+            "[ExtConfig] %s model resolved from the catalogue: %s", provider_id, resolved
+        )
+    return resolved
+
+
 def _byok_config(provider_id: str):
     """Resolve one provider from the environment, or ``None`` when unconfigured."""
     provider = BYOK_PROVIDERS.get(provider_id)
@@ -387,6 +427,7 @@ def _byok_config(provider_id: str):
     if not model and provider["model_env"]:
         model = _byok_first([provider["model_env"]])
     model = model or provider["model"]
+    model = _resolve_catalogue_model(provider_id, model, provider["model"])
 
     base = _byok_first([provider["base_env"]]) if provider["base_env"] else ""
     if not base and selected:
