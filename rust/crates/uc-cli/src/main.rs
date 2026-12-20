@@ -2337,9 +2337,7 @@ fn extensions(
                 let solver = dirs
                     .iter()
                     .filter(|dir| {
-                        uc_env::collect_extension_ids(std::slice::from_ref(dir))
-                            .get(id)
-                            .is_some()
+                        uc_env::collect_extension_ids(std::slice::from_ref(dir)).contains_key(id)
                     })
                     .find_map(|dir| solver_catalogue::solver_for_dir(dir))
                     .map(|solver| solver.slug);
@@ -2535,8 +2533,8 @@ fn list_ai_providers(json: bool) -> Result<()> {
         return Ok(());
     }
     println!(
-        "{:<14} {:<20} {:<24} {:<7} {:<6} {}",
-        "provider", "name", "protocol", "vision", "ready", "key variable"
+        "{:<14} {:<20} {:<24} {:<7} {:<6} key variable",
+        "provider", "name", "protocol", "vision", "ready"
     );
     for provider in uc_core::ai::PROVIDERS.iter() {
         println!(
@@ -5069,8 +5067,8 @@ fn solvers_list(json: bool) -> Result<()> {
         return Ok(());
     }
     println!(
-        "{:<3} {:<24} {:<10} {:<32} {}",
-        "#", "slug", "version", "capabilities", "name"
+        "{:<3} {:<24} {:<10} {:<32} name",
+        "#", "slug", "version", "capabilities"
     );
     for (index, solver) in solver_catalogue::solvers().iter().enumerate() {
         let capabilities = solver

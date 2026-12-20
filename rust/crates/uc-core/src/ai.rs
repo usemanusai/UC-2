@@ -533,9 +533,7 @@ impl ByokConfig {
                 );
             }
         }
-        PROVIDERS
-            .iter()
-            .find_map(|provider| Self::auto_config(provider))
+        PROVIDERS.iter().find_map(Self::auto_config)
     }
 
     /// Configuration for auto-detection: local runtimes must be opted in.
@@ -1563,7 +1561,7 @@ mod tests {
         let rendered = format!("{config:?}");
         assert!(!rendered.contains("super-secret"));
         assert!(rendered.contains("<set>"));
-        assert_eq!(describe(&config).contains("super-secret"), false);
+        assert!(!describe(&config).contains("super-secret"));
     }
 
     #[test]

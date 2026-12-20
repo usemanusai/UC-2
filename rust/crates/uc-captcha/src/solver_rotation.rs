@@ -1094,9 +1094,10 @@ mod tests {
             plan.skip_for("universal-captcha-detector"),
             Some(SkipReason::DetectionOnly)
         ));
-        let mut policy = RotationPolicy::default();
-        policy.include_detection_only = true;
-        rotation.set_policy(policy);
+        rotation.set_policy(RotationPolicy {
+            include_detection_only: true,
+            ..RotationPolicy::default()
+        });
         let plan = rotation.plan(CaptchaKind::ImageText, None, &SolverSecrets::default(), 1);
         // The detector implements no fillable capability, so once the policy
         // admits it the reason becomes "unsupported" rather than "detection".
