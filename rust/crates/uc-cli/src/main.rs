@@ -1257,14 +1257,33 @@ fn entropy_scan(path: PathBuf, json: bool) -> Result<()> {
     println!("mean AICC          : {:.6}", scan.mean_aicc);
     println!("mean CDE           : {:.6}", scan.mean_cde);
     println!("refactoring alerts : {}", scan.refactoring_alerts.len());
-    for alert in &scan.refactoring_alerts {
+
+    println!();
+    println!("highest coupling between objects (CBO)");
+    let mut coupling: Vec<(&String, &f64)> = scan.cbo_scores.iter().collect();
+    coupling.sort_by(|left, right| right.1.total_cmp(left.1));
+    for (path, score) in coupling.iter().take(10) {
+        println!("CBO: {score:6.2} | {path}");
+    }
+    if coupling.is_empty() {
+        println!("  <no coupling scores>");
+    }
+
+    println!();
+    if scan.refactoring_alerts.is_empty() {
+        println!("SUCCESS: CODEBASE HEALTH OK: No refactoring alerts triggered.");
+    } else {
         println!(
-            "  - {} (CBO {:.2}, RFC {}): {}",
-            alert.file,
-            alert.cbo,
-            alert.rfc,
-            alert.reason
+            "WARNING: REFACTORING ALERTS TRIGGERED ({} items)",
+            scan.refactoring_alerts.len()
         );
+        for alert in &scan.refactoring_alerts {
+            println!();
+            println!("[ALERT] File: {}", alert.file);
+            println!("  * Coupling Between Objects (CBO) : {:.2} (Threshold > 10.0)", alert.cbo);
+            println!("  * Response For Class (RFC)       : {} (Threshold > 20)", alert.rfc);
+            println!("  * Action Recommendation          : {}", alert.reason);
+        }
     }
     Ok(())
 }

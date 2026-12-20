@@ -4,8 +4,8 @@ Status of the Python → Rust port, measured file by file against the repository
 at `d94efa4`. “Parity” means the Rust module implements the same inputs,
 outputs, defaults, limits, and error strings, with tests asserting the contract.
 
-Ported surface: **17,195 of 35,455 Python lines (48.5%)**, or **82.0%** of the
-20,982 lines outside the 14,580-line Tkinter monolith, which is out of scope per
+Ported surface: **17,305 of 35,455 Python lines (48.8%)**, or **82.0%** of the
+21,092 lines outside the 14,580-line Tkinter monolith, which is out of scope per
 the no-dashboard directive.
 
 ## Verified ports
@@ -36,6 +36,8 @@ the no-dashboard directive.
 | `engine/core/discovery_bridge.py` | `uc-integrations::discovery` | Two-mode `run_and_validate` (accessibility first, HTML fallback on any capture or model failure, fatal HTML-mode model errors, schema errors surfaced) and `run_and_validate_cached` (cache read before any work, write-back with swallowed failures) `_run_agent_browser` argument normalisation, global-flag hoisting, `&&` command chaining, offline→online retry, stealth env, process timeout; `_capture_accessibility_tree` cleanup/pre-warm/open/snapshot sequence, developer-mode toggle script, workflow-rule commands, extension loading; `_patch_rektcaptcha_defaults`; snapshot JSON parsing; plus the AI query, HTML fallback, prompts, and cache above. The runner prefers `pwsh` and falls back to Windows PowerShell 5.1, chaining with `; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }` there because 5.1 rejects `&&`; the reference hard-codes an optional binary. Extension directories are rektCaptcha-patched before loading |
  `_ask_ai` with the Claude proxy first and a single pass over the OpenRouter keys, one joined failure error, its own model/headers/defaults; `_fetch_page_html` with the Chrome user agent, 30 s timeout, and empty-string fallback; regex `_extract_dom_elements`/`_extract_attr` for inputs, buttons, button-like links, forms, selects and error containers with the 150-element cap; both prompt templates; and the 7-day `discovery_cache` with prune-on-read |
 | `save_valid_account`, `send_telegram_message`, `send_telegram_photo` (`validator_pro_v2.py`) | `uc-reporting::delivery` | `valid_accounts.txt` and `captured_information_valid_accounts.txt` appends with Python `capitalize` keys, login-selector skip list, `[not found on page]` / `[element found, no text]` placeholders, `inner_html`/`outer_html` captures, screenshot naming, the 4000-character cut with `[Message truncated]`, and Telegram `sendMessage` / `sendPhoto` including a hand-encoded multipart body |
+| `benchmark_message_concat.py` | `uc-reporting` example `message_bench` | The reference's 1000-key capture map and 10 000 iterations, timed against the real composer with `std::time::Instant` and asserting a stable output length; the two local composition copies it compared no longer exist because the Rust composer keeps the joined form |
+| `run_entropy_check.py` | `uc entropy` | The dashboard's report in text: file count, mean AICC and CDE, adjacency and Laplacian energy, the ten highest coupling scores, and the health verdict or the per-alert CBO/RFC/threshold block |
 | `engine/reporting/csv_exporter.py` | `uc-reporting::csv_export`, `uc-reporting::rows` | `^[A-Za-z_][A-Za-z0-9_]*$` guard raising `InvalidTableName`, `False` on empty table or failure, column order from the statement, `None` → empty field, Python float/bytes repr, minimal quoting, CRLF terminators, no file written when empty. `uc-reporting::rows` reads the same rows as JSON with the same value rendering (the reference exports only CSV; `uc export --format json` is the CLI addition the dashboard replacement needs) |
 | `IngestionPipeline`, `populate_db_from_log_scan_batch`, `populate_db_from_log_scan` (`validator_pro_v2.py`) | `uc-core::ingestion::pipeline` | Email/password/honeypot validation with the 5% batch rejection and its exact message, 500-record `INSERT OR IGNORE` batches with `cookie_path` back-fill through `credential_token`, AES-256-GCM field encryption for archive records under a per-process key, HMAC-SHA256 tokens, WAL/NORMAL pragmas with a 30 s busy timeout, and corruption rotation |
 | `_encrypt_field`, `_decrypt_field`, `_credential_token` (`validator_pro_v2.py`) | `uc-core::ingestion::pipeline` | `nonce(12) ‖ ciphertext ‖ tag(16)` blobs with a fresh nonce per call, legacy short blobs returned as UTF-8 or empty on decode failure, and the 64-character lowercase HMAC token over `email:password` |
@@ -163,6 +165,11 @@ the remaining work is explicit.
   a letter/digit-mixed segment of 5+ characters after a separator, so genuine
   hashes (`a3f9c1d2e4`, `css-1a2b3c`, `field_abc12`) are still dropped while
   readable names are kept. The original regex is retained as `DYNAMIC_PATTERN`.
+- **`export_architecture.py` is not ported.** It is a 366-line static Mermaid
+  document describing the Python tree, the Tkinter entry point, and the pre-port
+  module layout; generating it from the Rust workspace would be a new document
+  rather than a port, and `rust/README.md` with `rust/PARITY.md` are its
+  maintained successors. Its line count stays out of the coverage total.
 - **`uc ingest import` bootstraps the schema.** The reference expects the GUI
   to have called `setup_database` during startup; the CLI calls it before the
   first batch so a fresh database path works standalone.
