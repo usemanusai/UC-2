@@ -46,6 +46,11 @@ The workspace also sets `[profile.dev] debug = 0` for the same reason: the
 full-debuginfo test artifacts passed 4 GB and filled the build volume during the
 port. Release builds keep their defaults.
 
+Operational guides: [RUNBOOK.md](RUNBOOK.md) walks a first run through to
+diagnosis, [MIGRATION.md](MIGRATION.md) maps every dashboard control onto a
+command, [PARITY.md](PARITY.md) is the port ledger, and
+[PORT_PLAN.md](PORT_PLAN.md) the task hierarchy.
+
 ## Commands
 
 | Command | Purpose |
@@ -53,7 +58,7 @@ port. Release builds keep their defaults.
 | `uc config [--path settings.json] [--json]` | Effective configuration (JSON or key=value settings, defaults otherwise) |
 | `uc heuristics [--field email]` | Corpus census and candidate resolution order |
 | `uc detect-error --kind captcha --text "…"` | Multilingual error-pattern detection, returns the settings patch |
-| `uc entropy <project-root> [--json]` | AICC, CDE, graph energy, Laplacian energy, 3-D CBO, refactoring alerts |
+| `uc entropy <project-root> [--json]` | AICC, CDE, graph energy, Laplacian energy, the ten highest coupling scores, and the refactoring verdict |
 | `uc verify actions.json` | Formal verification of a UI action sequence |
 | `uc tda points.json` | Vietoris–Rips persistence summary for a point cloud |
 | `uc fingerprint [--seed N]` | Gaussian-copula behavioural fingerprint |
@@ -92,7 +97,6 @@ port. Release builds keep their defaults.
 | `uc browser discover --url … [--model …] [--json]` | Discover login selectors from the live DOM: heuristics, then the AI tier when it is configured |
 | `uc settings show [--path FILE] [--plain] [--json]` | Show the GUI settings document, its origin (main, backup or defaults) and unmodelled keys |
 | `uc settings update --key var_headless --value true [--path FILE] [--json]` | Change one setting, keeping every key this build does not model |
-| `uc entropy PATH [--json]` | Structural entropy, spectral energy, top coupling scores and the refactoring verdict |
 | `uc export [--db FILE] [--table NAME] [--format csv\|json] [--output FILE] [--json]` | Export a SQLite table as CSV or JSON |
 | `uc tab-monitor [--path FILE] [--port N] [--polls N] [--interval-ms N] [--json]` | Find Chrome's DevTools port and log its open tabs every half second |
 | `uc browser purge --yes [--user-data PATH] [--json]` | Kill automation Chrome and ChromeDriver, drop driver caches, delete Chrome user data (refuses without `--yes`) |
