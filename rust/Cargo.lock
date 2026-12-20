@@ -2684,6 +2684,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "uc-fuzz"
+version = "2.0.0"
+dependencies = [
+ "serde_json",
+ "uc-browser",
+ "uc-converters",
+ "uc-core",
+ "uc-kernel",
+ "uc-math",
+]
+
+[[package]]
 name = "uc-integrations"
 version = "2.0.0"
 dependencies = [

@@ -650,8 +650,18 @@ exports CSV, and exits 0.
   new `## Where each Python surface landed` table keeps the per-surface
   correspondence for the subsystems that moved whole rather than function by
   function.
-- `P11-T2` (M) Fuzz targets: selector parser, config converter, discovery
-  schema, HTML extraction.
+- ✅ `P11-T2` Fuzz targets for the four parsers that take untrusted text.
+  `crates/uc-fuzz` holds the seeds and a char-safe mutation harness, and its
+  `tests/corpus.rs` runs every parser over a deterministically mutated corpus
+  inside `cargo test --workspace`, so the always-on half needs no nightly.
+  `rust/fuzz` is a standalone cargo-fuzz crate (excluded from the workspace)
+  with `css_selector`, `config_converter`, `discovery_schema` and
+  `html_extraction` targets for `cargo +nightly fuzz run`. The harness found one
+  real defect: `html_to_dom_node` accepted unbounded nesting, and the recursive
+  tree walks and `Drop` overflowed the stack on a deeply nested document. It now
+  stops at `MAX_DOM_DEPTH` (512), the same cap Blink applies, with
+  `nesting_stops_at_the_browser_cap` and
+  `deeply_nested_html_does_not_overflow_the_stack` covering it.
 - ✅ `P11-T3` Four dependency-free examples: `entropy_bench` (structural scan
   over a Python tree, asserting a rescan sees the same files and scores),
   `persistence_bench` (Vietoris–Rips over a deterministic 200-point cloud),

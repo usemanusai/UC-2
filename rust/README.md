@@ -68,6 +68,24 @@ benchmark framework, and `cargo test` compiles all of them:
 | `cargo run --release --example csv_bench -p uc-reporting -- 10000` | CSV and JSON export of a 10 000-row accounts table |
 | `cargo run --release --example message_bench -p uc-reporting` | Telegram message composition over the reference's 1000-key map |
 
+## Fuzzing
+
+Four parsers consume text the operator or a page controls, and each has a
+libFuzzer target sharing one harness with the test suite
+([fuzz/README.md](fuzz/README.md)):
+
+| Target | Parser |
+|---|---|
+| `css_selector` | the discovery and finder selector validators |
+| `config_converter` | native, LoliScript, SilverBullet, and OPK conversion |
+| `discovery_schema` | the discovery result parser and its round trip |
+| `html_extraction` | the HTML→DOM builder and the tree walks over it |
+
+`cargo test --workspace` already runs those entry points against a
+deterministically mutated corpus on every push, so a panic there fails CI.
+Deeper exploration needs nightly: `cd rust && cargo +nightly fuzz run
+html_extraction`.
+
 ## Commands
 
 | Command | Purpose |
