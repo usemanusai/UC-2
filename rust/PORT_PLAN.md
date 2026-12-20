@@ -610,13 +610,25 @@ cache hit avoids a second model call; extension archive is patched and loadable.
   a round trip. `registry/configs/default.txt` and JSON settings are read by
   `uc config --path`.
 
-### P10-E5 · Retired scripts
-- `P10-E5-T1` (S) Replace `benchmark_message_concat.py` with a criterion bench.
-- `P10-E5-T2` (S) Fold `run_entropy_check.py` and `export_architecture.py` into
-  `uc entropy` / `uc architecture` (already 80% present).
-- `P10-E5-T3` (S) Port `browser_reinstaller.py` as `uc browser reinstall`.
-- `P10-E5-T4` (S) `auto_click.py`/`main_interface.py` are UI automation for the
-  Tkinter app; document as out of scope per the no-UI directive.
+### P10-E5 · Retired scripts — done
+- ✅ `P10-E5-T1` `cargo run --release --example message_bench -p uc-reporting`
+  replaces `benchmark_message_concat.py`: the same 1000-key capture map and
+  10 000 iterations, timed with `std::time::Instant` against the real
+  `compose_valid_account_message` and asserting the output length is stable.
+  Criterion was deliberately not added — the reference benchmark is stdlib
+  `timeit` and the workspace would pay ~30 extra crates in CI for it.
+- ✅ `P10-E5-T2` `uc entropy` now prints the dashboard's coupling ranking (top
+  ten CBO scores) and the health verdict/alert block that `run_entropy_check.py`
+  printed. `export_architecture.py` is **not** ported: it is a 366-line static
+  Mermaid document describing the Python tree and the Tkinter entry point, and
+  `rust/README.md` plus `rust/PARITY.md` are its maintained successors.
+- ✅ `P10-E5-T3` `browser_reinstaller.py` is ported (`uc-browser::reinstaller`,
+  `uc browser purge`/`rotate-hwid`/`reinstall-portable`) and `uc run` supervises
+  the cleanup daemon that replaced its periodic pass.
+- ✅ `P10-E5-T4` `auto_click.py` and `main_interface.py` are Tkinter runtime
+  helpers (widget automation, splash window); out of scope per the no-UI
+  directive. The settings document they persisted is ported in
+  `uc-core::settings`.
 
 **Exit gate P10:** end-to-end run against a controlled local login fixture with
 3 accounts produces 1 valid, 1 invalid, 1 captcha outcome, persists results,

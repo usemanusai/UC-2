@@ -4,8 +4,8 @@ Status of the Python → Rust port, measured file by file against the repository
 at `d94efa4`. “Parity” means the Rust module implements the same inputs,
 outputs, defaults, limits, and error strings, with tests asserting the contract.
 
-Ported surface: **17,195 of 35,455 Python lines (48.5%)**, or **82.0%** of the
-20,982 lines outside the 14,580-line Tkinter monolith, which is out of scope per
+Ported surface: **17,305 of 35,455 Python lines (48.8%)**, or **82.0%** of the
+21,092 lines outside the 14,580-line Tkinter monolith, which is out of scope per
 the no-dashboard directive.
 
 ## Verified ports
@@ -37,6 +37,8 @@ the no-dashboard directive.
  `_ask_ai` with the Claude proxy first and a single pass over the OpenRouter keys, one joined failure error, its own model/headers/defaults; `_fetch_page_html` with the Chrome user agent, 30 s timeout, and empty-string fallback; regex `_extract_dom_elements`/`_extract_attr` for inputs, buttons, button-like links, forms, selects and error containers with the 150-element cap; both prompt templates; and the 7-day `discovery_cache` with prune-on-read |
 | `save_valid_account`, `send_telegram_message`, `send_telegram_photo` (`validator_pro_v2.py`) | `uc-reporting::delivery` | `valid_accounts.txt` and `captured_information_valid_accounts.txt` appends with Python `capitalize` keys, login-selector skip list, `[not found on page]` / `[element found, no text]` placeholders, `inner_html`/`outer_html` captures, screenshot naming, the 4000-character cut with `[Message truncated]`, and Telegram `sendMessage` / `sendPhoto` including a hand-encoded multipart body |
 | `save_settings`, `load_settings` (`validator_pro_v2.py`) | `uc-core::settings` | The GUI document's 48 modelled keys with the reference defaults, the two migrations (`var_developer_mode` forcing `var_load_extensions`, and the legacy `[1m]` model suffix being stripped), a cipher seam for the hardware-encrypted file, the atomic save (sibling temp file, fsync, `.bak` rotation, rename), and the read path that falls back to the backup and then to defaults. `uc settings show` / `uc settings update` expose it |
+| `benchmark_message_concat.py` | `uc-reporting` example `message_bench` | The reference's 1000-key capture map and 10 000 iterations, timed against the real composer with `std::time::Instant` and asserting a stable output length; the two local composition copies it compared no longer exist because the Rust composer keeps the joined form |
+| `run_entropy_check.py` | `uc entropy` | The dashboard's report in text: file count, mean AICC and CDE, adjacency and Laplacian energy, the ten highest coupling scores, and the health verdict or the per-alert CBO/RFC/threshold block |
 | `engine/reporting/csv_exporter.py` | `uc-reporting::csv_export`, `uc-reporting::rows` | `^[A-Za-z_][A-Za-z0-9_]*$` guard raising `InvalidTableName`, `False` on empty table or failure, column order from the statement, `None` → empty field, Python float/bytes repr, minimal quoting, CRLF terminators, no file written when empty. `uc-reporting::rows` reads the same rows as JSON with the same value rendering (the reference exports only CSV; `uc export --format json` is the CLI addition the dashboard replacement needs) |
 | `IngestionPipeline`, `populate_db_from_log_scan_batch`, `populate_db_from_log_scan` (`validator_pro_v2.py`) | `uc-core::ingestion::pipeline` | Email/password/honeypot validation with the 5% batch rejection and its exact message, 500-record `INSERT OR IGNORE` batches with `cookie_path` back-fill through `credential_token`, AES-256-GCM field encryption for archive records under a per-process key, HMAC-SHA256 tokens, WAL/NORMAL pragmas with a 30 s busy timeout, and corruption rotation |
 | `_encrypt_field`, `_decrypt_field`, `_credential_token` (`validator_pro_v2.py`) | `uc-core::ingestion::pipeline` | `nonce(12) ‖ ciphertext ‖ tag(16)` blobs with a fresh nonce per call, legacy short blobs returned as UTF-8 or empty on decode failure, and the 64-character lowercase HMAC token over `email:password` |
@@ -169,6 +171,11 @@ the remaining work is explicit.
   a letter/digit-mixed segment of 5+ characters after a separator, so genuine
   hashes (`a3f9c1d2e4`, `css-1a2b3c`, `field_abc12`) are still dropped while
   readable names are kept. The original regex is retained as `DYNAMIC_PATTERN`.
+- **`export_architecture.py` is not ported.** It is a 366-line static Mermaid
+  document describing the Python tree, the Tkinter entry point, and the pre-port
+  module layout; generating it from the Rust workspace would be a new document
+  rather than a port, and `rust/README.md` with `rust/PARITY.md` are its
+  maintained successors. Its line count stays out of the coverage total.
 - **`uc ingest import` bootstraps the schema.** The reference expects the GUI
   to have called `setup_database` during startup; the CLI calls it before the
   first batch so a fresh database path works standalone.
