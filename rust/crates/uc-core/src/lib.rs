@@ -14,6 +14,7 @@
 //! | `engine/kernel/secure_string` | [`secure_string`] |
 
 pub mod ai;
+pub mod ai_catalog;
 pub mod cleanup;
 pub mod config;
 pub mod db;

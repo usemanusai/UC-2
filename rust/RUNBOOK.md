@@ -117,6 +117,8 @@ this build does not model are preserved on write.
 | Challenge page blocks the login | `uc browser cloudflare --url … --json` |
 | Page reports the wrong verdict | `uc detect-error --kind invalid --text "…"` |
 | Nothing appears in the tab log | `uc tab-monitor --polls 2 --json`; if the port is unknown, let it discover |
+| A model was retired or the solver picks the wrong one | `uc ai models --refresh` re-queries every configured provider and rewrites `engine/registry/ai_models.json`; `uc ai models --provider openai --json` shows what one provider serves and where the resolved model came from |
+| BYOK discovery shows an error | The entry in `uc ai models` carries the provider's own message with the key redacted; a 401 means the key variable is wrong, a 404 means the base URL points somewhere without a listing endpoint |
 | Stale Chrome keeps the profile locked | `uc sessions purge --stale 900`, or `uc run --for-secs 60` for one sweep |
 | Settings look wrong | `uc settings show --json` reports whether it loaded main, backup, or defaults |
 

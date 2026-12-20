@@ -1,0 +1,428 @@
+"""Live AI model catalogue (Python parity layer).
+
+The canonical discovery, ranking, and cache live in Rust (``uc-core::ai_catalog``).
+The dashboard path still builds an extension storage document from the
+environment, so it must resolve the same model the CLI resolves — otherwise the
+Python dashboard would pin a stale default that the engine has already replaced.
+
+This module reads and writes the *same* document
+(``engine/registry/ai_models.json``) with the same field names and applies the
+same rules:
+
+* ranking — non-chat families removed, vision-capable entries first when the
+  caller needs vision, then the newest version tuple, then the id;
+* precedence — explicit model, then the provider's environment override, then a
+  fresh catalogue entry, then the provider's static default;
+* freshness — entries older than ``DEFAULT_TTL`` are ignored until refreshed;
+* failure handling — a failed refresh keeps the previous models and records the
+  error, so an outage degrades to the last known catalogue.
+
+Run it directly to refresh or inspect from the Python side::
+
+    python -m engine.utils.ai_models --refresh --json
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+from typing import Any, Iterable, Optional
+
+CATALOG_VERSION = 1
+CATALOG_FILE = os.path.join("engine", "registry", "ai_models.json")
+CATALOG_PATH_ENV = "UC_AI_MODELS_PATH"
+DEFAULT_TTL_SECONDS = 6 * 60 * 60
+
+#: Model families that are never chat or vision models.
+NON_CHAT_MARKERS = (
+    "embed",
+    "embedding",
+    "tts",
+    "whisper",
+    "transcribe",
+    "speech",
+    "audio",
+    "realtime",
+    "dall-e",
+    "dalle",
+    "image",
+    "stable-diffusion",
+    "moderation",
+    "rerank",
+    "guard",
+    "classify",
+    "similarity",
+    "clip",
+    "bge-",
+    "e5-",
+    "voyage",
+    "text-search",
+    "codex-mini",
+)
+
+#: Ids that suggest the model accepts image input, mirroring
+#: ``uc_core::ai::looks_like_vision_model``.
+VISION_MARKERS = (
+    "vision",
+    "vl",
+    "multimodal",
+    "omni",
+    "gemini",
+    "claude",
+    "gpt-",
+    "grok",
+    "qwen",
+    "llama-4",
+    "pixtral",
+    "command-a-vision",
+    "llava",
+    "mistral-large",
+)
+
+SOURCE_EXPLICIT = "explicit"
+SOURCE_ENVIRONMENT = "environment"
+SOURCE_DISCOVERED = "discovered"
+SOURCE_DEFAULT = "default"
+
+
+def catalogue_path(project_root: Optional[str] = None) -> str:
+    """Resolve the catalogue path: environment override, then the project root."""
+    override = (os.environ.get(CATALOG_PATH_ENV) or "").strip()
+    if override:
+        return override
+    root = project_root or os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    return os.path.join(root, CATALOG_FILE)
+
+
+def looks_like_vision_model(model: str) -> bool:
+    lowered = model.lower()
+    return any(marker in lowered for marker in VISION_MARKERS)
+
+
+def is_chat_model(model: str) -> bool:
+    lowered = model.lower()
+    if not lowered:
+        return False
+    return not any(marker in lowered for marker in NON_CHAT_MARKERS)
+
+
+def _is_snapshot_group(group: str) -> bool:
+    return len(group) >= 4 or (len(group) >= 3 and group.startswith("0"))
+
+
+def version_tuple(model: str) -> list:
+    """Numeric groups in an id, ignoring snapshot and date suffixes."""
+    groups: list = []
+    current = ""
+    for character in model:
+        if character.isdigit():
+            current += character
+        elif current:
+            if not _is_snapshot_group(current):
+                groups.append(int(current))
+            current = ""
+    if current and not _is_snapshot_group(current):
+        groups.append(int(current))
+    return groups[:4]
+
+
+def make_entry(model_id: str, created: Optional[int] = None) -> dict:
+    return {
+        "id": model_id,
+        "created": created,
+        "vision": looks_like_vision_model(model_id),
+    }
+
+
+def rank_models(models: Iterable[dict], vision_required: bool = False) -> list:
+    """Rank entries best-first with the same total order the Rust engine uses."""
+    candidates = [
+        entry
+        for entry in models
+        if is_chat_model(entry.get("id", ""))
+        and (not vision_required or entry.get("vision", False))
+    ]
+    candidates.sort(
+        key=lambda entry: (
+            # Higher version first, longer id first on a tie, then the id itself.
+            tuple(-part for part in version_tuple(entry.get("id", ""))),
+            -len(entry.get("id", "")),
+            entry.get("id", ""),
+        )
+    )
+    return candidates
+
+
+def best_model(models: Iterable[dict], vision_required: bool = False) -> Optional[str]:
+    ranked = rank_models(models, vision_required)
+    return ranked[0]["id"] if ranked else None
+
+
+def load_catalog(path: Optional[str] = None) -> dict:
+    """Read the catalogue, falling back to the rotated backup then to empty."""
+    path = path or catalogue_path()
+    for candidate in (path, path + ".bak"):
+        try:
+            with open(candidate, "r", encoding="utf-8") as handle:
+                document = json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(document, dict):
+            document.setdefault("version", CATALOG_VERSION)
+            document.setdefault("providers", [])
+            return document
+    return {"version": CATALOG_VERSION, "providers": []}
+
+
+def save_catalog(catalog: dict, path: Optional[str] = None) -> None:
+    """Write the catalogue atomically, rotating the previous document to `.bak`."""
+    path = path or catalogue_path()
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                previous = handle.read()
+            with open(path + ".bak", "w", encoding="utf-8") as handle:
+                handle.write(previous)
+        except OSError:
+            pass
+    temporary = path + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump(catalog, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+    os.replace(temporary, path)
+
+
+def entry_for(catalog: dict, provider_id: str) -> Optional[dict]:
+    for entry in catalog.get("providers", []):
+        if entry.get("provider") == provider_id:
+            return entry
+    return None
+
+
+def is_fresh(entry: Optional[dict], now: Optional[int] = None, ttl: int = DEFAULT_TTL_SECONDS) -> bool:
+    if not entry or not entry.get("models"):
+        return False
+    now = int(time.time()) if now is None else now
+    return now - int(entry.get("fetched_at", 0)) <= ttl
+
+
+def resolve_model(
+    provider_id: str,
+    *,
+    configured_model: str,
+    static_default: str,
+    catalog: Optional[dict] = None,
+    explicit: Optional[str] = None,
+    vision_required: bool = True,
+    now: Optional[int] = None,
+    ttl: int = DEFAULT_TTL_SECONDS,
+) -> tuple:
+    """Return ``(model, source)`` following the documented precedence."""
+    if explicit:
+        candidate = explicit.strip()
+        if candidate and candidate.lower() != "auto":
+            return candidate, SOURCE_EXPLICIT
+    configured = (configured_model or "").strip()
+    if configured and configured.lower() != "auto" and configured != static_default:
+        return configured, SOURCE_ENVIRONMENT
+    catalog = load_catalog() if catalog is None else catalog
+    entry = entry_for(catalog, provider_id)
+    if is_fresh(entry, now, ttl):
+        picked = best_model(entry.get("models", []), vision_required) or best_model(
+            entry.get("models", []), False
+        )
+        if picked:
+            return picked, SOURCE_DISCOVERED
+    return static_default, SOURCE_DEFAULT
+
+
+def models_url(protocol: str, base_url: str, api_key: str) -> str:
+    """Listing endpoint for a protocol, mirroring ``ByokConfig::models_url``."""
+    base = (base_url or "").rstrip("/")
+    if protocol == "openai_chat":
+        if base.endswith("/chat/completions"):
+            return base[: -len("/chat/completions")] + "/models"
+        return base + "/models"
+    if protocol == "anthropic_messages":
+        if base.endswith("/messages"):
+            return base[: -len("/messages")] + "/models"
+        return base + "/v1/models"
+    if protocol == "gemini_generate_content":
+        return base
+    if protocol == "cohere_chat":
+        if base.endswith("/v2/chat"):
+            base = base[: -len("/v2/chat")]
+        return base + "/v1/models"
+    return ""
+
+
+def _request_headers(protocol: str, api_key: str) -> dict:
+    headers = {"accept": "application/json"}
+    if protocol in ("openai_chat", "anthropic_messages", "cohere_chat"):
+        headers["authorization"] = "Bearer " + api_key
+    if protocol == "anthropic_messages":
+        headers["x-api-key"] = api_key
+        headers["anthropic-version"] = "2023-06-01"
+    if protocol == "gemini_generate_content":
+        headers["x-goog-api-key"] = api_key
+    return headers
+
+
+def parse_models(protocol: str, payload: Any) -> list:
+    """Extract model ids from a listing payload."""
+    models: list = []
+    if protocol in ("gemini_generate_content", "cohere_chat"):
+        items = payload.get("models") if isinstance(payload, dict) else None
+        for item in items or []:
+            name = item.get("name") if isinstance(item, dict) else None
+            if isinstance(name, str) and name:
+                models.append(name[len("models/"):] if name.startswith("models/") else name)
+        return models
+    items = payload.get("data") if isinstance(payload, dict) else None
+    for item in items or []:
+        identifier = item.get("id") if isinstance(item, dict) else None
+        if isinstance(identifier, str) and identifier:
+            models.append(identifier)
+    return models
+
+
+def _redact(text: str, api_key: str = "") -> str:
+    text = (text or "").replace("\n", " ")
+    if api_key and len(api_key) >= 8:
+        text = text.replace(api_key, "<key>")
+    return text[:200]
+
+
+def refresh_provider(
+    provider: dict,
+    *,
+    api_key: str,
+    base_url: str,
+    catalog: dict,
+    now: Optional[int] = None,
+    timeout: float = 20.0,
+) -> dict:
+    """Fetch one provider's catalogue entry, recording failures on the entry."""
+    now = int(time.time()) if now is None else now
+    provider_id = provider["id"]
+    protocol = provider.get("protocol", "")
+    url = models_url(protocol, base_url, api_key)
+    previous = entry_for(catalog, provider_id)
+    if not url:
+        entry = dict(previous or {"provider": provider_id, "fetched_at": 0, "source": "", "models": []})
+        entry["error"] = "this provider exposes no model-listing endpoint"
+        return entry
+    request = urllib.request.Request(url, headers=_request_headers(protocol, api_key))
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        entry = dict(
+            previous
+            or {"provider": provider_id, "fetched_at": 0, "source": url, "models": []}
+        )
+        entry["error"] = _redact(str(error), api_key)
+        return entry
+    models = [
+        make_entry(model_id)
+        for model_id in dict.fromkeys(parse_models(protocol, payload))
+        if is_chat_model(model_id)
+    ]
+    models = rank_models(models, False)
+    return {
+        "provider": provider_id,
+        "fetched_at": now,
+        "source": url,
+        "models": models,
+        "error": None,
+    }
+
+
+def refresh_catalog(configs: Iterable[dict], *, catalog: Optional[dict] = None) -> dict:
+    """Refresh every supplied provider configuration and persist the result."""
+    catalog = load_catalog() if catalog is None else catalog
+    now = int(time.time())
+    for config in configs:
+        provider = config.get("provider_definition")
+        if not provider:
+            continue
+        entry = refresh_provider(
+            provider,
+            api_key=config.get("apiKey", ""),
+            base_url=config.get("baseUrl", ""),
+            catalog=catalog,
+            now=now,
+        )
+        catalog["providers"] = [
+            current for current in catalog.get("providers", []) if current.get("provider") != entry["provider"]
+        ]
+        catalog["providers"].append(entry)
+    catalog["providers"].sort(key=lambda entry: entry.get("provider", ""))
+    save_catalog(catalog)
+    return catalog
+
+
+def summarise(catalog: Optional[dict] = None) -> dict:
+    """JSON-friendly summary for ``python -m engine.utils.ai_models --json``."""
+    catalog = load_catalog() if catalog is None else catalog
+    now = int(time.time())
+    providers = []
+    for entry in catalog.get("providers", []):
+        providers.append(
+            {
+                "provider": entry.get("provider"),
+                "fetched_at": entry.get("fetched_at"),
+                "fresh": is_fresh(entry, now),
+                "models": [model.get("id") for model in entry.get("models", [])],
+                "error": entry.get("error"),
+                "best_vision": best_model(entry.get("models", []), True),
+            }
+        )
+    return {"path": catalogue_path(), "ttl_seconds": DEFAULT_TTL_SECONDS, "providers": providers}
+
+
+def main(argv: Optional[list] = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="AI model catalogue (Python parity layer)")
+    parser.add_argument("--refresh", action="store_true", help="re-query every configured provider")
+    parser.add_argument("--json", action="store_true", help="emit JSON")
+    arguments = parser.parse_args(argv)
+
+    catalog = load_catalog()
+    if arguments.refresh:
+        from extension_configurator import BYOK_PROVIDERS, byok_chain
+
+        configs = []
+        for config in byok_chain():
+            provider = dict(BYOK_PROVIDERS.get(config["provider"], {}))
+            if not provider:
+                continue
+            provider["id"] = config["provider"]
+            provider["protocol"] = config.get("protocol", provider.get("protocol", ""))
+            configs.append({**config, "provider_definition": provider})
+        catalog = refresh_catalog(configs, catalog=catalog)
+
+    summary = summarise(catalog)
+    if arguments.json:
+        print(json.dumps(summary, indent=2))
+        return 0
+    print("catalogue: " + summary["path"])
+    for entry in summary["providers"]:
+        state = "fresh" if entry["fresh"] else "stale"
+        print(f"{entry['provider']:<14} {len(entry['models']):>3} model(s)  {state}")
+        if entry["best_vision"]:
+            print(f"    best vision: {entry['best_vision']}")
+        if entry["error"]:
+            print(f"    error: {entry['error']}")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover - manual entry point
+    raise SystemExit(main())

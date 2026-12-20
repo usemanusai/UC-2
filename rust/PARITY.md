@@ -4,8 +4,8 @@ Status of the Python → Rust port, measured file by file against the repository
 at `d94efa4`. “Parity” means the Rust module implements the same inputs,
 outputs, defaults, limits, and error strings, with tests asserting the contract.
 
-Ported surface: **18,445 of 36,595 Python lines (50.4%)**, or **83.8%** of the
-22,015 lines outside the 14,580-line Tkinter monolith, which is out of scope per
+Ported surface: **18,914 of 37,281 Python lines (50.7%)**, or **83.3%** of the
+22,701 lines outside the 14,580-line Tkinter monolith, which is out of scope per
 the no-dashboard directive.
 
 The parity matrix below accounts for the rest file by file. As of this review
@@ -84,9 +84,10 @@ the Tkinter surface, or scripts that were never part of the engine.
 | `background services` (`check_accounts_logic` daemons, GUI threads) | `uc-browser::daemon` | `uc run` supervises the three services the GUI used to own: the cleanup daemon (sweep interval and stale age, with the session and zombie-Chrome passes), the proxy source worker (URL refresh interval and rotation mode), and the CDP tab monitor, all stoppable from a stop flag or a bounded duration and summarised as sweeps, sessions removed, processes terminated, proxies loaded and monitor polls |
 | `tab_monitor.py` | `uc-browser::tab_monitor` | The reference's candidate list (`15117`, then `9222`–`9230`) probed with a 100 ms connect timeout and confirmed through `/json/version` reporting a `Chrom*` browser string, then the chunked brute-force scan of 10 000–20 000 in blocks of 500 with a 20 ms probe timeout and a discovered port cached at the front of the candidate list; `/json` page targets filtered by `type == "page"`; the 0.5 s loop that rediscovers every 20 iterations or after a lost port, logs `[HH:MM:SS.mmm] PORT=n TABS=n` with each tab as an 8-character id and 120-character URL, and drops the port when `/json` fails so the next iteration rescans. `uc tab-monitor` runs it, with `--polls` for a bounded run and `--port` to pin a port |
 
-Tests: 493 total on Windows — Ubuntu reports 492 because one browser test is
-Windows-only — (163 browser, 73 core, 8 kernel, 24 math, 13 converters,
-25 reporting, 7 personas, 80 env, 32 captcha, 5 CLI, 58 integrations, 5 fuzz).
+Tests: 505 total on Windows — Ubuntu reports 504 because one browser test is
+Windows-only — (163 browser, 85 core, 8 kernel, 24 math, 13 converters,
+25 reporting, 7 personas, 80 env, 32 captcha, 5 CLI, 58 integrations, 5 fuzz);
+the Python parity layer adds 15 of its own under `tests/test_ai_models.py`.
 `cargo test` is green, as are `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings`.
 
@@ -111,12 +112,13 @@ listed one by one. Status letters:
 | `engine/core/discovery_bridge.py` | 1,018 | P | `uc-integrations::discovery` | |
 | `engine/kernel/cloudflare_solver.py` | 734 | P | `uc-browser::cloudflare` | |
 | `engine/kernel/heuristics.py` | 725 | P | `uc-kernel::heuristics` | |
-| `extension_configurator.py` | 1,232 | P | `uc-browser::extension_config`, `uc-env::solvers` | Rules for rektCaptcha and the five self-contained Web Store solvers, per-rule storage area (local/sync), store-ID matching, and expected-rule counting for one-solver launches |
+| `extension_configurator.py` | 1,273 | P | `uc-browser::extension_config`, `uc-env::solvers` | Rules for rektCaptcha and the five self-contained Web Store solvers, per-rule storage area (local/sync), store-ID matching, and expected-rule counting for one-solver launches |
 | `engine/kernel/math_engine/entropy.py` | 648 | P | `uc-math::entropy` | |
 | `engine/kernel/math_engine/tda.py` | 628 | P | `uc-math::tda` | |
 | `human_jitter.py` | 489 | P | `uc-browser::interaction` | |
 | `session_isolation.py` | 438 | P | `uc-browser::session`, `uc-env::extensions`, `uc-env::solvers` | Extension discovery plus the one-solver `--load-extension` plan |
 | `engine/kernel/solver_rotation.py` | 573 | P | `uc-captcha::solver_rotation`, `uc-env::solvers` | Catalogue, selection policy, cooldowns, atomic state file shared with the Rust engine; `uc-browser::solver_switchboard` applies it over CDP |
+| `engine/utils/ai_models.py` | 428 | P | `uc-core::ai_catalog` | Live model discovery, the same ranking and precedence, the same catalogue document (`engine/registry/ai_models.json`) with `.bak` rotation, and per-protocol listing URLs; the dashboard resolves the model the CLI would send |
 | `engine/kernel/hid_spoof.py` | 401 | P | `uc-browser::hid` | |
 | `export_architecture.py` | 366 | O | — | Static Mermaid document about the Python tree; `rust/README.md` and this ledger are its successors |
 | `engine/kernel/math_engine/verification.py` | 356 | D | `uc-math::verification` | Ground-constraint checker replaces Z3 |

@@ -754,6 +754,19 @@ work does mirror (`engine/kernel/solver_rotation.py` and the extended
   Ubuntu), `cargo fmt --all --check` and
   `cargo clippy --workspace --all-targets -- -D warnings` clean, release
   packaging and the eight-job CI matrix unchanged.
+- ✅ `P12-T4` Live model discovery, so no static model string decides what is
+  sent. `uc-core::ai_catalog` queries each configured provider's listing
+  endpoint, ranks the result with a total order (non-chat families removed,
+  vision first when required, newest version tuple, then the id, with snapshot
+  dates ignored), persists it to `engine/registry/ai_models.json` with a `.bak`
+  rotation, and resolves explicit → environment → discovered → default. Failures
+  keep the previous models and record a redacted error; Bedrock, which has no
+  listing endpoint for bearer-token keys, resolves from its default and says so.
+  `uc ai models` shows the catalogue, the winner, and the source; `uc ai
+  providers` shows the resolved model per provider; `uc check`, discovery, and
+  the solver storage document all use the resolved model, and
+  `engine/utils/ai_models.py` mirrors the ranking and precedence so the dashboard
+  pins the same model.
 
 ---
 
