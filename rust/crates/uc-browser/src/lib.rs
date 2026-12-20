@@ -17,6 +17,7 @@
 
 pub mod account;
 pub mod cdp;
+pub mod daemon;
 pub mod cloudflare;
 pub mod discoverer;
 pub mod error;
@@ -111,6 +112,11 @@ pub use reinstaller::{
     MACHINE_GUID_VALUE, REGISTRY_CRYPTOGRAPHY, REGISTRY_CURRENT_VERSION,
 };
 pub use profile::{prepare_profile, ProfileOutcome};
+pub use daemon::{
+    CleanupService, Daemon, DaemonConfig, DaemonReport, MonitorService, ProxyService,
+    DEFAULT_CLEANUP_INTERVAL_SECS, DEFAULT_MAX_SESSION_AGE_SECS, DEFAULT_MONITOR_INTERVAL_MS,
+    DEFAULT_PROXY_INTERVAL_SECS,
+};
 pub use tab_monitor::{
     fetch_tabs, is_chrome_devtools, parse_tabs, port_open, render_tab_line, timestamp, TabInfo,
     TabMonitor, CANDIDATE_PORTS, HTTP_TIMEOUT, LOG_FILE, POLL_INTERVAL, REDISCOVER_EVERY,

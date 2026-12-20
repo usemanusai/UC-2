@@ -590,8 +590,15 @@ cache hit avoids a second model call; extension archive is patched and loadable.
 - `P10-E4-T2` (M) `uc import --source … --db …` with progress.
 - `P10-E4-T3` (S) `uc export --format csv|json --db …`.
 - `P10-E4-T4` (S) `uc discover --url … --config …`.
-- `P10-E4-T5` (M) `uc run` daemon mode: cleanup daemon, proxy worker, tab
-  monitor, signal handling.
+- ✅ `P10-E4-T5` `uc-browser::daemon` + `uc run [--sessions DIR]
+  [--cleanup-interval S] [--max-session-age S] [--no-cleanup]
+  [--proxy-source URL] [--proxy-interval S] [--mode static|rotating]
+  [--monitor] [--monitor-log FILE] [--monitor-interval-ms N] [--for-secs S]
+  [--json]`: the cleanup daemon sweeps on its interval, the proxy worker
+  refreshes from its URL, and the tab monitor polls in its own thread, all
+  stopped by a stop flag or a bounded duration and summarised as a report.
+  Signal handling is the stop flag plus `--for-secs`, so the supervisor is
+  testable without installing handlers.
 - `P10-E4-T6` (S) Config compatibility: read GUI `settings.json` and
   `registry/configs/default.txt`; write back without losing unknown keys.
 
