@@ -5,7 +5,7 @@ Chrome user-data-dir ``Preferences`` file pre-seeder.
 
 Before launching Chrome on a fresh temp profile, UC must write the
 ``Preferences`` JSON file so Chrome boots with:
-- Extensions pre-enabled (rektCaptcha, Moodle solver, Shaparak solver)
+- Extensions pre-enabled (rektCaptcha plus exactly one rotation-selected Web Store solver)
 - Toolbar pins configured
 - Notification pop-ups and sign-in prompts suppressed
 - Custom UA override disabled (we handle UA via undetected_chromedriver flags)

@@ -14,9 +14,9 @@ use crate::error::{IntegrationError, IntegrationResult};
 use crate::openrouter::parse_json_content;
 
 /// Legacy OpenRouter default model used by the bridge.
-pub const BRIDGE_DEFAULT_MODEL: &str = "google/gemini-2.0-flash-lite-preview-02-05:free";
+pub const BRIDGE_DEFAULT_MODEL: &str = "google/gemini-3.5-flash-lite";
 /// Default model forwarded to the Claude proxy.
-pub const BRIDGE_PROXY_DEFAULT_MODEL: &str = "gemini-3-flash";
+pub const BRIDGE_PROXY_DEFAULT_MODEL: &str = "gemini-3.5-flash-lite";
 /// `HTTP-Referer` value used by the bridge.
 pub const BRIDGE_SITE_URL: &str = "https://github.com/usemanusai/UC";
 /// `X-Title` value used by the bridge.
@@ -173,6 +173,23 @@ pub async fn ask_ai(request: &AiRequest) -> IntegrationResult<Value> {
                 Err(error) => errors.push(error.to_string()),
             },
             None => errors.push("missing choices[0].message.content".to_string()),
+        }
+    }
+
+    if let Some(config) = uc_core::ai::ByokConfig::from_env() {
+        match config
+            .chat(
+                &client,
+                &[uc_core::ai::ChatMessage::user(request.prompt.as_str())],
+                true,
+            )
+            .await
+        {
+            Ok(text) => match parse_json_content(&text) {
+                Ok(value) => return Ok(value),
+                Err(error) => errors.push(format!("{}: {error}", config.provider_id())),
+            },
+            Err(error) => errors.push(format!("{}: {error}", config.provider_id())),
         }
     }
 

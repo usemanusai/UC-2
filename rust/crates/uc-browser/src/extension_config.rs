@@ -22,6 +22,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::time::{sleep, Instant};
 
+use uc_env::solvers::{self, ActivationContext, SolverSecrets, StorageArea};
+
 use crate::cdp::CdpSession;
 use crate::error::{BrowserError, BrowserResult};
 
@@ -38,24 +40,60 @@ pub const KNOWN_DEFAULT_IDS: [&str; 6] = [
     "neomcjblgonhookdggmefgniidhaiapc",
 ];
 
-/// A `chrome.storage.local` payload keyed by a manifest-name fragment.
+/// A `chrome.storage` document keyed by a solver identity.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExtensionRule {
+    /// Stable solver slug, or `rektcaptcha` for the legacy auto-solver.
+    pub slug: &'static str,
     /// Case-insensitive fragment matched against manifest name and description.
     pub fragment: &'static str,
+    /// Chrome Web Store ID, when the extension is published there.
+    pub ext_id: Option<&'static str>,
+    /// Area the document is written to.
+    pub area: StorageArea,
     /// Storage document written into the extension context.
     pub storage: Value,
 }
 
-/// The rule registry, mirroring the Python `EXT_CONFIGS` table.
+/// The rule registry: rektCaptcha plus every replacement solver with a
+/// self-contained local-storage document.
+///
+/// Solvers that need operator secrets (the LLM solver and AIMS autofill) are
+/// configured by the runtime switchboard with the real values; a rule without
+/// credentials would write an empty configuration, so they are omitted here.
 pub fn extension_rules() -> Vec<ExtensionRule> {
-    vec![ExtensionRule {
+    extension_rules_with(&SolverSecrets::default())
+}
+
+/// Rule registry with secrets supplied, so a keyed solver can be configured
+/// post-launch when the operator provided a key.
+pub fn extension_rules_with(secrets: &SolverSecrets) -> Vec<ExtensionRule> {
+    let mut rules = vec![ExtensionRule {
+        slug: "rektcaptcha",
         fragment: "rektcaptcha",
+        ext_id: None,
+        area: StorageArea::Local,
         storage: json!({
             "recaptcha_auto_open": true,
             "recaptcha_auto_solve": true,
         }),
-    }]
+    }];
+    let context = ActivationContext::default();
+    for solver in solvers::solvers() {
+        for document in solver.storage_documents(secrets, &context) {
+            if document.area != StorageArea::Local {
+                continue;
+            }
+            rules.push(ExtensionRule {
+                slug: solver.slug,
+                fragment: solver.slug,
+                ext_id: Some(solver.id),
+                area: document.area,
+                storage: document.values,
+            });
+        }
+    }
+    rules
 }
 
 /// Outcome of one post-launch configuration pass.
@@ -116,15 +154,43 @@ pub fn rule_index_for_name(name: &str) -> Option<usize> {
     rule_index_for_manifest(name, "")
 }
 
+/// Index of the rule for a solver slug.
+pub fn rule_index_for_slug(slug: &str) -> Option<usize> {
+    extension_rules().iter().position(|rule| rule.slug == slug)
+}
+
+/// Index of the rule whose Chrome Web Store ID matches `id`.
+pub fn rule_index_for_extension_id(id: &str) -> Option<usize> {
+    let id = id.trim().to_ascii_lowercase();
+    extension_rules()
+        .iter()
+        .position(|rule| rule.ext_id.is_some_and(|candidate| candidate == id))
+}
+
 /// Index of the first rule whose fragment appears in the manifest name or
-/// description, matching the Python fallback that reads both fields.
+/// description.
+///
+/// Rules built from the catalogue are matched through the catalogue's own
+/// manifest classifier, so localized manifests (`__MSG_extName__` in the raw
+/// file, resolved by Chrome at run time) match on either spelling.
 pub fn rule_index_for_manifest(name: &str, description: &str) -> Option<usize> {
-    let name = name.to_lowercase();
-    let description = description.to_lowercase();
-    extension_rules().iter().position(|rule| {
+    let lowered_name = name.to_lowercase();
+    let lowered_description = description.to_lowercase();
+    let rules = extension_rules();
+    if let Some(index) = rules.iter().position(|rule| {
         let fragment = rule.fragment.to_lowercase();
-        name.contains(&fragment) || description.contains(&fragment)
-    })
+        lowered_name.contains(&fragment) || lowered_description.contains(&fragment)
+    }) {
+        return Some(index);
+    }
+    let solver = solvers::solver_for_manifest(name, description)?;
+    rules.iter().position(|rule| rule.slug == solver.slug)
+}
+
+/// Index for a target known by ID and manifest text, preferring the ID.
+pub fn rule_index_for_reference(id: Option<&str>, name: &str, description: &str) -> Option<usize> {
+    id.and_then(rule_index_for_extension_id)
+        .or_else(|| rule_index_for_manifest(name, description))
 }
 
 /// Connection budget for one CDP handshake or command, bounded by `cap` and the
@@ -135,11 +201,28 @@ fn budget(deadline: Instant, cap: Duration) -> Duration {
     deadline.saturating_duration_since(Instant::now()).min(cap)
 }
 
+/// What happened to one inspected extension target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetOutcome {
+    /// The rule for this extension was written.
+    Configured,
+    /// The extension matches no rule; it is tolerated and never blocks a pass.
+    Unmatched,
+    /// The rule matched but the write failed.
+    Failed,
+}
+
 /// `chrome.storage.local.set` promise script for `storage`.
 pub fn storage_script(storage: &Value) -> String {
+    storage_script_for(StorageArea::Local, storage)
+}
+
+/// `chrome.storage.<area>.set` promise script for `storage`.
+pub fn storage_script_for(area: StorageArea, storage: &Value) -> String {
     let storage_json = serde_json::to_string(storage).unwrap_or_else(|_| "{}".to_string());
+    let area = area.chrome_area();
     format!(
-        "new Promise((resolve) => {{ chrome.storage.local.set({storage_json}, () => {{ resolve('OK'); }}); }})"
+        "new Promise((resolve) => {{ chrome.storage.{area}.set({storage_json}, () => {{ resolve('OK'); }}); }})"
     )
 }
 
@@ -208,7 +291,21 @@ impl ExtensionConfigurator {
     ) -> BrowserResult<ConfigurationReport> {
         let rules = extension_rules();
         let pre_mapped = self.pre_mapped_rules(ext_dirs);
+        let expected = self.expected_rules(ext_dirs, &pre_mapped);
         let mut configured: BTreeSet<String> = BTreeSet::new();
+        let mut inspected: BTreeSet<String> = BTreeSet::new();
+        if expected == 0 {
+            tracing::info!(
+                "[ExtConfig] No configurable extension is loaded for this pass (debug port={}).",
+                self.port
+            );
+            return Ok(ConfigurationReport {
+                debug_port: self.port,
+                configured: Vec::new(),
+                expected: 0,
+                error: None,
+            });
+        }
         let deadline = Instant::now() + timeout;
         let mut browser = CdpSession::connect_bounded(
             &self.browser_ws_url,
@@ -217,7 +314,7 @@ impl ExtensionConfigurator {
         )
         .await?;
 
-        while Instant::now() < deadline && configured.len() < rules.len() {
+        while Instant::now() < deadline && configured.len() < expected {
             browser.set_command_timeout(budget(deadline, Duration::from_secs(5)));
             let targets = match browser.call("Target.getTargets", json!({})).await {
                 Ok(result) => result
@@ -245,9 +342,10 @@ impl ExtensionConfigurator {
                 if Instant::now() >= deadline {
                     break;
                 }
-                if configured.contains(&ext_id) {
+                if configured.contains(&ext_id) || inspected.contains(&ext_id) {
                     continue;
                 }
+                inspected.insert(ext_id.clone());
                 let popup_url = format!("chrome-extension://{ext_id}/popup.html");
                 tracing::info!(
                     "[ExtConfig] Discovered custom extension: {ext_id}. Opening background context..."
@@ -274,16 +372,19 @@ impl ExtensionConfigurator {
 
                 sleep(Duration::from_millis(1_500)).await;
                 let target_ws_url = self.target_websocket_url(&target_id).await;
-                let success = match self
+                let outcome = match self
                     .inject_into_target(&target_ws_url, &ext_id, &pre_mapped, &rules, deadline)
                     .await
                 {
-                    Ok(configured_rule) => configured_rule,
+                    Ok(outcome) => outcome,
                     Err(error) => {
+                        // A transport failure leaves the target uninspected so a
+                        // later pass retries it.
+                        inspected.remove(&ext_id);
                         tracing::warn!(
                             "[ExtConfig] Failed to inject settings for target {target_id}: {error}"
                         );
-                        false
+                        TargetOutcome::Failed
                     }
                 };
 
@@ -295,12 +396,14 @@ impl ExtensionConfigurator {
                     tracing::debug!("[ExtConfig] Failed to close target {target_id}: {error}");
                 }
 
-                if success {
+                if outcome == TargetOutcome::Configured {
                     configured.insert(ext_id);
                 }
             }
 
-            if Instant::now() < deadline && configured.len() < rules.len() {
+            if Instant::now() < deadline && configured.len() < expected {
+                // Retry for targets that may still be waking up, but do not
+                // re-inspect the same extension forever.
                 sleep(Duration::from_secs(2)).await;
             }
         }
@@ -308,7 +411,7 @@ impl ExtensionConfigurator {
         if configured.is_empty() {
             tracing::warn!(
                 "[ExtConfig] No extensions configured within {}s (debug port={}). \
-                 rektCaptcha will use its DEFAULT settings (Auto-Open=OFF, Auto-Solve=OFF).",
+                 The loaded solver will use its bundled defaults; rektCaptcha stays at Auto-Open=OFF, Auto-Solve=OFF.",
                 timeout.as_secs(),
                 self.port
             );
@@ -323,7 +426,7 @@ impl ExtensionConfigurator {
         Ok(ConfigurationReport {
             debug_port: self.port,
             configured: configured.into_iter().collect(),
-            expected: rules.len(),
+            expected,
             error: None,
         })
     }
@@ -352,8 +455,19 @@ impl ExtensionConfigurator {
             return BTreeMap::new();
         }
         let mut mapped = BTreeMap::new();
-        for (id, name) in uc_env::collect_extension_ids(ext_dirs) {
-            if let Some(index) = rule_index_for_name(&name) {
+        for dir in ext_dirs {
+            let directory_name = dir
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let index = match solvers::solver_for_dir(dir) {
+                Some(solver) => rule_index_for_slug(solver.slug),
+                None => rule_index_for_name(&directory_name),
+            };
+            let Some(index) = index else {
+                continue;
+            };
+            for (id, _) in uc_env::collect_extension_ids(std::slice::from_ref(dir)) {
                 mapped.insert(id, index);
             }
         }
@@ -364,6 +478,39 @@ impl ExtensionConfigurator {
             );
         }
         mapped
+    }
+
+    /// Number of rules this pass must satisfy.
+    ///
+    /// Only extensions actually present for this launch count: with the
+    /// one-solver-at-a-time rotation exactly one solver (plus rektCaptcha) is
+    /// loaded, so requiring every catalogue rule would make every pass fail.
+    fn expected_rules(&self, ext_dirs: &[PathBuf], pre_mapped: &BTreeMap<String, usize>) -> usize {
+        if ext_dirs.is_empty() {
+            return 0;
+        }
+        let mut slugs: BTreeSet<&'static str> = BTreeSet::new();
+        for dir in ext_dirs {
+            if let Some(solver) = solvers::solver_for_dir(dir) {
+                slugs.insert(solver.slug);
+            } else if dir
+                .file_name()
+                .map(|name| {
+                    name.to_string_lossy()
+                        .to_ascii_lowercase()
+                        .contains("rektcaptcha")
+                })
+                .unwrap_or(false)
+            {
+                slugs.insert("rektcaptcha");
+            }
+        }
+        if !slugs.is_empty() {
+            return slugs.len();
+        }
+        let mut rules: BTreeSet<usize> = BTreeSet::new();
+        rules.extend(pre_mapped.values().copied());
+        rules.len()
     }
 
     async fn target_websocket_url(&self, target_id: &str) -> String {
@@ -389,7 +536,7 @@ impl ExtensionConfigurator {
         pre_mapped: &BTreeMap<String, usize>,
         rules: &[ExtensionRule],
         deadline: Instant,
-    ) -> BrowserResult<bool> {
+    ) -> BrowserResult<TargetOutcome> {
         let origin = format!("http://127.0.0.1:{}", self.port);
         let mut session = CdpSession::connect_bounded(
             target_ws_url,
@@ -420,7 +567,7 @@ impl ExtensionConfigurator {
                     .await
                     .unwrap_or_default()
                     .to_lowercase();
-                rule_index_for_manifest(&name, &description)
+                rule_index_for_reference(Some(ext_id), &name, &description)
             }
         };
 
@@ -431,26 +578,29 @@ impl ExtensionConfigurator {
             tracing::debug!(
                 "[ExtConfig] Extension target '{ext_id}' did not match any config rule"
             );
-            return Ok(true);
+            return Ok(TargetOutcome::Unmatched);
         };
 
         let rule = &rules[index];
         tracing::info!("[ExtConfig] Injecting settings for '{}'...", rule.fragment);
         session.set_command_timeout(budget(deadline, Duration::from_secs(8)));
-        match session.evaluate(&storage_script(&rule.storage), true).await {
+        match session
+            .evaluate(&storage_script_for(rule.area, &rule.storage), true)
+            .await
+        {
             Ok(_) => {
                 tracing::info!(
                     "[ExtConfig] [OK] {} configured successfully!",
                     rule.fragment
                 );
-                Ok(true)
+                Ok(TargetOutcome::Configured)
             }
             Err(error) => {
                 tracing::warn!(
                     "[ExtConfig] Inject exception for {}: {error}",
                     rule.fragment
                 );
-                Ok(false)
+                Ok(TargetOutcome::Failed)
             }
         }
     }
@@ -481,8 +631,8 @@ mod tests {
     #[test]
     fn rules_match_rektcaptcha_and_enable_both_flags() {
         let rules = extension_rules();
-        assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].fragment, "rektcaptcha");
+        assert_eq!(rules[0].slug, "rektcaptcha");
         assert_eq!(rules[0].storage["recaptcha_auto_open"], true);
         assert_eq!(rules[0].storage["recaptcha_auto_solve"], true);
 
@@ -494,6 +644,93 @@ mod tests {
             Some(0)
         );
         assert_eq!(rule_index_for_manifest("", ""), None);
+    }
+
+    #[test]
+    fn every_replacement_solver_with_local_defaults_has_a_rule() {
+        let rules = extension_rules();
+        let slugs: Vec<&str> = rules.iter().map(|rule| rule.slug).collect();
+        assert!(slugs.contains(&"raptor-recaptcha"));
+        assert!(slugs.contains(&"raptor-turnstile"));
+        assert!(slugs.contains(&"captcha-helper"));
+        assert!(slugs.contains(&"captchax"));
+        assert!(slugs.contains(&"blazcaptcha"));
+        // Secret-dependent and detection-only solvers are configured by the
+        // switchboard, not by a credential-free rule.
+        assert!(!slugs.contains(&"auto-captcha-llm"));
+        assert!(!slugs.contains(&"autofill-aims"));
+        assert!(!slugs.contains(&"universal-captcha-detector"));
+        let mut unique = slugs.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), slugs.len());
+
+        let helper = rules
+            .iter()
+            .find(|rule| rule.slug == "captcha-helper")
+            .expect("helper rule");
+        assert_eq!(helper.ext_id, Some("jdpjgicecfidnfbpfdnihpjhpjcahada"));
+        assert_eq!(helper.area, StorageArea::Local);
+        assert_eq!(helper.storage["captcha-settings"]["autoFill"], true);
+        assert_eq!(
+            rules
+                .iter()
+                .find(|rule| rule.slug == "raptor-turnstile")
+                .expect("turnstile")
+                .storage["settings"]["turnstile_auto_solve"],
+            true
+        );
+
+        let raptor = rules
+            .iter()
+            .find(|rule| rule.slug == "raptor-recaptcha")
+            .expect("raptor");
+        assert_eq!(
+            rule_index_for_extension_id("iomcoelgdkghlligeempdbfcaobodacg"),
+            rules
+                .iter()
+                .position(|rule| rule.slug == "raptor-recaptcha")
+        );
+        assert_eq!(rule_index_for_extension_id("unknown"), None);
+        assert_eq!(
+            rule_index_for_reference(
+                Some("jdpjgicecfidnfbpfdnihpjhpjcahada"),
+                "__MSG_extensionName__",
+                ""
+            ),
+            Some(rule_index_for_slug("captcha-helper").expect("helper index"))
+        );
+        assert_eq!(
+            rule_index_for_manifest("CaptchaX - Auto CAPTCHA Recognition", "")
+                .map(|index| rules[index].slug),
+            Some("captchax")
+        );
+        assert!(raptor.ext_id.is_some());
+    }
+
+    #[test]
+    fn rules_with_a_gemini_key_include_the_llm_solver_locally() {
+        let secrets = SolverSecrets {
+            gemini_api_key: Some("key".to_string()),
+            ..SolverSecrets::default()
+        };
+        let rules = extension_rules_with(&secrets);
+        let llm = rules
+            .iter()
+            .find(|rule| rule.slug == "auto-captcha-llm")
+            .expect("llm rule");
+        assert_eq!(llm.storage["geminiApiKey"], "key");
+        assert!(!extension_rules()
+            .iter()
+            .any(|rule| rule.slug == "auto-captcha-llm"));
+    }
+
+    #[test]
+    fn sync_documents_use_the_sync_area() {
+        let script = storage_script_for(StorageArea::Sync, &json!({"captchaId": "x"}));
+        assert!(script.starts_with("new Promise((resolve) => { chrome.storage.sync.set("));
+        let local = storage_script_for(StorageArea::Local, &json!({"a": 1}));
+        assert!(local.starts_with("new Promise((resolve) => { chrome.storage.local.set("));
     }
 
     #[test]
@@ -553,12 +790,14 @@ mod tests {
             configure_extensions_post_launch(browser.port(), &[], Some(Duration::from_secs(2)))
                 .await;
         assert_eq!(report.debug_port, browser.port());
-        assert_eq!(report.expected, 1);
+        // No solver directory was supplied, so there is nothing this pass must
+        // configure: a launch without extensions is a success, not a failure.
+        assert_eq!(report.expected, 0);
         assert!(report.error.is_none(), "{:?}", report.error);
+        assert!(report.success());
         // Chrome ships component extensions whose targets pass the custom-ID
-        // filter, and unmatched extensions count as configured (Python parity),
-        // so the report's contents depend on the browser build.
-        assert_eq!(report.success(), !report.configured.is_empty());
+        // filter; unmatched extensions never create a configurable rule.
+        assert!(report.configured.iter().all(|id| !id.is_empty()));
 
         browser.kill();
     }

@@ -349,6 +349,26 @@ class SessionIsolationManager:
                     if entry.path not in ext_dirs:
                         ext_dirs.append(entry.path)
 
+        # One solver extension per browser instance. The rotation catalogue and
+        # state live in Rust (uc-captcha); this Python layer applies the same
+        # decision so the dashboard never loads two solvers that would race for
+        # the same CAPTCHA widget.
+        if ext_dirs:
+            try:
+                from engine.kernel.solver_rotation import plan_launch_dirs
+
+                kept, excluded, active = plan_launch_dirs(project_root, ext_dirs)
+                if excluded:
+                    logger.info(
+                        f"[Isolation] Solver rotation: loading {active!r}; "
+                        f"holding back {len(excluded)} solver extension(s) for later attempts."
+                    )
+                ext_dirs = kept
+            except Exception as rotation_error:
+                logger.warning(
+                    f"[Isolation] Solver rotation unavailable, loading every extension: {rotation_error}"
+                )
+
         return ext_dirs
 
     def get_extension_load_arg(self, project_root: Optional[str] = None) -> Optional[str]:

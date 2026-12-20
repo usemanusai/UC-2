@@ -19,6 +19,7 @@ tokio = { workspace = true }
 sha2 = { workspace = true }
 base64 = "0.22"
 tempfile = "3"
+uc-core = { path = "../uc-core" }
 
 [dev-dependencies]
 tempfile = "3"

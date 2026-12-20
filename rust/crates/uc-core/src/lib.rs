@@ -13,6 +13,7 @@
 //! | `engine/core/discovery_schema` | [`discovery`]  |
 //! | `engine/kernel/secure_string` | [`secure_string`] |
 
+pub mod ai;
 pub mod cleanup;
 pub mod config;
 pub mod db;
@@ -24,6 +25,10 @@ pub mod proxy;
 pub mod secure_string;
 pub mod settings;
 
+pub use ai::{
+    provider_by_id, AiError, AiProvider, ByokConfig, ChatMessage, PreparedRequest, WireProtocol,
+    API_KEY_ENV, BASE_URL_ENV, CAPTCHA_PROMPT, DEFAULT_TIMEOUT, MODEL_ENV, PROVIDERS, PROVIDER_ENV,
+};
 pub use error::{UcError, UcResult};
 pub use settings::{
     backup_path, load_document, save_document, GuiSettings, LoadedSettings, PlainCipher,

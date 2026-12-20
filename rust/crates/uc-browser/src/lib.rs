@@ -36,6 +36,7 @@ pub mod profile;
 pub mod reinstaller;
 pub mod rules;
 pub mod session;
+pub mod solver_switchboard;
 pub mod stealth;
 pub mod tab_monitor;
 #[cfg(test)]
@@ -64,9 +65,11 @@ pub use discoverer::{
 };
 pub use error::{BrowserError, BrowserResult};
 pub use extension_config::{
-    configure_extensions_post_launch, custom_extension_ids, extension_rules,
-    rule_index_for_manifest, rule_index_for_name, storage_script, ConfigurationReport,
-    ExtensionConfigurator, ExtensionRule, DEFAULT_CONFIGURE_TIMEOUT, KNOWN_DEFAULT_IDS,
+    configure_extensions_post_launch, custom_extension_ids, extension_rules, extension_rules_with,
+    rule_index_for_extension_id, rule_index_for_manifest, rule_index_for_name,
+    rule_index_for_reference, rule_index_for_slug, storage_script, storage_script_for,
+    ConfigurationReport, ExtensionConfigurator, ExtensionRule, DEFAULT_CONFIGURE_TIMEOUT,
+    KNOWN_DEFAULT_IDS,
 };
 pub use finder::{detect_error, find_field, page_text, snapshot, BrowserProbe, DetectedError};
 pub use hid::{
@@ -109,6 +112,10 @@ pub use rules::{
 };
 pub use session::{
     find_free_port, session_key, IsolatedSession, SessionAllocation, SessionIsolationManager,
+};
+pub use solver_switchboard::{
+    solver_directory, switchboard_arguments, ActivationReport, LoadedExtension, SolverSwitchboard,
+    EXTENSION_DEBUGGING_ARGUMENT, SWITCHBOARD_COMMAND_TIMEOUT,
 };
 pub use stealth::{
     apply_stealth, install_stealth_source, probe_stealth, StealthConfig, DEFAULT_LANGUAGES,

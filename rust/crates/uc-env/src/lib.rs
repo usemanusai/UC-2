@@ -18,6 +18,7 @@ pub mod error;
 pub mod extensions;
 pub mod paths;
 pub mod profile;
+pub mod solvers;
 pub mod updater;
 
 pub use chrome::{
@@ -25,12 +26,15 @@ pub use chrome::{
     DriverConfig,
 };
 pub use crx::{
-    clean_manifest, default_unpack_root, discover_all_extension_dirs, inject_rektcaptcha_force_on,
-    load_chrome_extensions, manifest_summary, md5_hex, merge_load_extension_arg,
-    patch_rektcaptcha_defaults, recover_from_profile, remove_metadata, unpack_crx,
-    ExtensionLoadReport, InjectOutcome, PatchOutcome, FORBIDDEN_MANIFEST_KEY,
-    FORBIDDEN_METADATA_DIR, PROFILE_RECOVERY_SUFFIX, REKTCAPTCHA_FLAGS_OFF, REKTCAPTCHA_FLAGS_ON,
-    REKTCAPTCHA_FORCE_ON_CODE, REKTCAPTCHA_FORCE_ON_END, REKTCAPTCHA_FORCE_ON_START, UNPACK_ROOT,
+    background_entry, clean_manifest, default_unpack_root, discover_all_extension_dirs,
+    inject_rektcaptcha_force_on, inject_solver_force_on, load_chrome_extensions,
+    load_chrome_extensions_for_solver, manifest_summary, md5_hex, merge_load_extension_arg,
+    patch_rektcaptcha_defaults, patch_solver_defaults, recover_from_profile, remove_metadata,
+    solver_force_on_code, unpack_crx, ExtensionLoadReport, InjectOutcome, PatchOutcome,
+    FORBIDDEN_MANIFEST_KEY, FORBIDDEN_METADATA_DIR, MAX_PATCH_BYTES, PROFILE_RECOVERY_SUFFIX,
+    REKTCAPTCHA_FLAGS_OFF, REKTCAPTCHA_FLAGS_ON, REKTCAPTCHA_FORCE_ON_CODE,
+    REKTCAPTCHA_FORCE_ON_END, REKTCAPTCHA_FORCE_ON_START, SOLVER_FORCE_ON_END,
+    SOLVER_FORCE_ON_START, UNPACK_ROOT,
 };
 pub use driver_updater::{
     cache_chromedriver, cached_chromedriver, chrome_for_testing_platform, driver_cache_candidates,
@@ -47,6 +51,17 @@ pub use extensions::{
 };
 pub use paths::{absolute_path, chrome_exe_path, chrome_user_data_dir, install_root};
 pub use profile::ProfileEditor;
+pub use solvers::{
+    chrome_store_url, crx_download_url, crx_extension_id, crx_zip_offset, download_solver_crx,
+    host_matches, is_solver_dir, plan_launch_dirs, solver_by_id, solver_by_slug, solver_for_dir,
+    solver_for_manifest, solvers, storage_set_script, ActivationContext, BundlePatch, CaptchaKind,
+    SolverCapability, SolverExtension, SolverLaunchPlan, SolverSecretField, SolverSecrets,
+    SolverStorage, StorageArea, AIMS_HOST, AIMS_PASSWORD_ENV, AIMS_USERNAME_ENV,
+    CAPTCHA_HELPER_SETTINGS_VERSION, CHROME_WEB_STORE_CRX_ENDPOINT, CHROME_WEB_STORE_DETAIL_BASE,
+    CLOUD_VISION_KEY_ENV, CRX_PRODUCT_VERSION, GEMINI_KEY_ENV, GEMINI_MODEL_ENV, MIN_CRX_BYTES,
+    RAPTOR_RECAPTCHA_SETTINGS_VERSION, RAPTOR_TURNSTILE_SETTINGS_VERSION, SOLVERS,
+    SOLVER_CRX_PREFIX,
+};
 pub use updater::{
     apply_archive, pick_asset_url, version_tuple, ApplicationUpdater, UpdateInfo, UpdateSummary,
     GITHUB_API_URL,

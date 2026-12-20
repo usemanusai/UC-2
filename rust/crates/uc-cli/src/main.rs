@@ -23,9 +23,11 @@ use uc_browser::orchestrator::{
     ScheduledAccount,
 };
 use uc_browser::rules::{execute_rule_actions, trigger_lifecycle_hook, RuleAi, RuleContext};
+use uc_browser::solver_switchboard::SolverSwitchboard;
 use uc_browser::{launch, launch_with_retries, CdpSession, LaunchOptions, RetryPolicy};
 use uc_captcha::dispatcher::CaptchaDispatcher;
 use uc_captcha::proxy_bridge::{build_proxy_config, is_proxy_healthy_at, proxy_defaults};
+use uc_captcha::solver_rotation::{now_ms, SolverRotation};
 use uc_converters::{
     from_opk_bytes, parse_loli_or_svb, parse_native, serialize_loli, serialize_native,
     serialize_opk, serialize_svb, ConfigFormat, ConversionPayload,
@@ -41,6 +43,7 @@ use uc_core::ingestion::scanner::{
 };
 use uc_core::proxy::{validate_proxy, ProxyRotator, RotationMode};
 use uc_env::driver_updater::ChromeDriverUpdater;
+use uc_env::solvers as solver_catalogue;
 use uc_env::{chrome_major_version, chrome_user_data_dir, prewarm_chromedriver, DriverConfig};
 use uc_integrations::discovery::agent_browser::{AgentBrowserRunner, CaptureOptions};
 use uc_integrations::discovery::ask::AiSettings;
@@ -324,6 +327,11 @@ enum Command {
         #[command(subcommand)]
         action: CaptchaAction,
     },
+    /// Inspect and drive the one-at-a-time solver extension rotation.
+    Solvers {
+        #[command(subcommand)]
+        action: SolversAction,
+    },
     /// Inspect Chrome, ChromeDriver, and profile discovery.
     Chrome {
         /// Resolve the configuration as if launching headless.
@@ -385,6 +393,21 @@ enum Command {
         /// Emit one JSON object per account.
         #[arg(long)]
         json: bool,
+        /// Project root holding the solver extensions.
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Do not load any Chrome extension for the check.
+        #[arg(long)]
+        no_extensions: bool,
+        /// Challenge family for the rotation plan.
+        #[arg(long, default_value = "recaptcha")]
+        captcha_kind: String,
+        /// Force one solver slug instead of the rotation plan.
+        #[arg(long)]
+        solver: Option<String>,
+        /// Provider selection for the universal BYOK vision path.
+        #[command(flatten)]
+        ai: AiProviderArgs,
     },
     /// Resolve selectors on a live page with frame traversal and render checks.
     Locate {
@@ -688,6 +711,15 @@ enum AiAction {
         /// Settings file to read keys and the preferred model from.
         #[arg(long)]
         config: Option<PathBuf>,
+        /// Provider id for the universal BYOK path; `uc ai providers` lists them.
+        #[arg(long)]
+        provider: Option<String>,
+        /// Override the provider endpoint.
+        #[arg(long)]
+        base_url: Option<String>,
+        /// API key for the selected provider.
+        #[arg(long)]
+        api_key: Option<String>,
     },
     /// Send a prompt and print the raw text reply.
     Text {
@@ -708,10 +740,25 @@ enum AiAction {
         /// Settings file to read keys and the preferred model from.
         #[arg(long)]
         config: Option<PathBuf>,
+        /// Provider id for the universal BYOK path; `uc ai providers` lists them.
+        #[arg(long)]
+        provider: Option<String>,
+        /// Override the provider endpoint.
+        #[arg(long)]
+        base_url: Option<String>,
+        /// API key for the selected provider.
+        #[arg(long)]
+        api_key: Option<String>,
     },
     /// Print a generated stealth persona (no network call).
     Persona {
         /// Emit JSON instead of a summary.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List every supported AI provider and what the environment configures.
+    Providers {
+        /// Emit JSON instead of a table.
         #[arg(long)]
         json: bool,
     },
@@ -1005,6 +1052,128 @@ enum CaptchaAction {
 }
 
 #[derive(Debug, Subcommand)]
+enum SolversAction {
+    /// List the solver extension catalogue.
+    List {
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show rotation state, attempt statistics, and cooldowns.
+    Status {
+        /// Project root holding `engine/registry`.
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Plan the next solver for a challenge family and host.
+    Plan {
+        /// Challenge family: recaptcha, turnstile, hcaptcha, image_text,
+        /// image_grid, numeric_text, slider, site_login.
+        #[arg(long, default_value = "image_text")]
+        kind: String,
+        /// Page host, for host-scoped solvers.
+        #[arg(long)]
+        host: Option<String>,
+        /// Project root holding `engine/registry`.
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Record one attempt outcome and persist the rotation.
+    Record {
+        /// Solver slug.
+        #[arg(long)]
+        solver: String,
+        /// Outcome: success, failure, or selected.
+        #[arg(long)]
+        outcome: String,
+        /// Attempt latency in milliseconds.
+        #[arg(long, default_value_t = 0)]
+        latency_ms: u64,
+        /// Failure reason or note.
+        #[arg(long)]
+        detail: Option<String>,
+        /// Project root holding `engine/registry`.
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Clear rotation statistics and history.
+    Reset {
+        /// Project root holding `engine/registry`.
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Activate exactly one solver in a running Chrome.
+    Activate {
+        /// Chrome debugging port.
+        #[arg(long)]
+        port: u16,
+        /// Solver slug.
+        #[arg(long)]
+        solver: String,
+        /// Solver directory; defaults to the discovered directory for the slug.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Page host, used for host-scoped solvers and learned records.
+        #[arg(long)]
+        host: Option<String>,
+        /// Login page path for learned records.
+        #[arg(long)]
+        pathname: Option<String>,
+        /// CSS selector of the CAPTCHA image for learned records.
+        #[arg(long)]
+        captcha_selector: Option<String>,
+        /// CSS selector of the verification-code input for learned records.
+        #[arg(long)]
+        input_selector: Option<String>,
+        /// Project root holding `engine/registry`.
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Uninstall every replacement solver from a running Chrome.
+    Deactivate {
+        /// Chrome debugging port.
+        #[arg(long)]
+        port: u16,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Download the solver CRX packages from the Chrome Web Store.
+    Fetch {
+        /// Project root whose `chrome_extensions` directory receives the CRXs.
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Destination directory; defaults to `<root>/chrome_extensions`.
+        #[arg(long)]
+        dest: Option<PathBuf>,
+        /// Download only one solver (slug or store ID).
+        #[arg(long)]
+        only: Option<String>,
+        /// Per-download timeout in seconds.
+        #[arg(long, default_value_t = 120)]
+        timeout: u64,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum CryptoAction {
     /// Encrypt UTF-8 text and print the base64 envelope.
     Encrypt {
@@ -1130,6 +1299,7 @@ fn run() -> Result<()> {
         Command::Update { action } => update(action),
         Command::Driver { action } => driver(action),
         Command::Captcha { action } => captcha(action),
+        Command::Solvers { action } => solvers_command(action),
         Command::Chrome {
             headless,
             debug_port,
@@ -1153,6 +1323,11 @@ fn run() -> Result<()> {
             limit,
             headed,
             json,
+            root,
+            no_extensions,
+            captcha_kind,
+            solver,
+            ai: ai_flags,
         } => check_accounts(CheckArgs {
             url,
             accounts,
@@ -1164,6 +1339,11 @@ fn run() -> Result<()> {
             limit,
             headed,
             json,
+            root,
+            no_extensions,
+            captcha_kind,
+            solver,
+            ai: ai_flags,
         }),
         Command::Locate {
             selector,
@@ -2106,8 +2286,15 @@ fn extensions(
     json: bool,
 ) -> Result<()> {
     let root = root.unwrap_or_else(uc_env::install_root);
+    let rotation = SolverRotation::open(&root);
+    let planned_solver = rotation.state().active.clone();
     let prepared = prepare.then(|| {
-        uc_env::load_chrome_extensions(&root, uc_env::default_unpack_root(&root), !no_rektcaptcha)
+        uc_env::load_chrome_extensions_for_solver(
+            &root,
+            uc_env::default_unpack_root(&root),
+            !no_rektcaptcha,
+            planned_solver.as_deref(),
+        )
     });
     let dirs = match &prepared {
         Some(report) => report.unique_dirs(),
@@ -2142,10 +2329,20 @@ fn extensions(
                 .collect()
         })
         .unwrap_or_default();
+    let plan = uc_env::plan_launch_dirs(&dirs, planned_solver.as_deref());
     if json {
         let rows: Vec<serde_json::Value> = ids
             .iter()
-            .map(|(id, name)| serde_json::json!({"id": id, "name": name}))
+            .map(|(id, name)| {
+                let solver = dirs
+                    .iter()
+                    .filter(|dir| {
+                        uc_env::collect_extension_ids(std::slice::from_ref(dir)).contains_key(id)
+                    })
+                    .find_map(|dir| solver_catalogue::solver_for_dir(dir))
+                    .map(|solver| solver.slug);
+                serde_json::json!({"id": id, "name": name, "solver": solver})
+            })
             .collect();
         println!(
             "{}",
@@ -2156,6 +2353,9 @@ fn extensions(
                 "load_extension_arg": load_arg,
                 "failed": failed,
                 "recovered": recovered,
+                "extension_solver": plan.active,
+                "solver_excluded": plan.excluded.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
+                "solver_available": plan.available,
                 "extensions": rows,
             }))?
         );
@@ -2163,6 +2363,12 @@ fn extensions(
     }
     println!("root    : {}", root.display());
     println!("dirs    : {}", dirs.len());
+    if let Some(solver) = plan.active.as_deref() {
+        println!("solver  : {solver} (one solver per launch)");
+    }
+    if !plan.excluded.is_empty() {
+        println!("held back: {} solver director(ies)", plan.excluded.len());
+    }
     if let Some(argument) = load_arg {
         println!("load arg: {argument}");
     }
@@ -2230,9 +2436,13 @@ fn ai_client(
     keys: Option<String>,
     config_path: Option<PathBuf>,
     model: Option<String>,
+    byok: Option<uc_core::ai::ByokConfig>,
 ) -> Result<OpenRouterClient> {
     let (resolved_keys, preferred_model) = resolve_ai_settings(keys, config_path)?;
-    let client = OpenRouterClient::new(resolved_keys);
+    let client = match byok {
+        Some(byok) => OpenRouterClient::new(resolved_keys).with_byok(vec![byok]),
+        None => OpenRouterClient::new(resolved_keys).with_byok_from_env(),
+    };
     let model = model.or({
         if preferred_model.is_empty() {
             None
@@ -2246,6 +2456,120 @@ fn ai_client(
     })
 }
 
+/// Resolve the BYOK provider from explicit flags, falling back to the
+/// environment for anything the flags leave out.
+fn byok_config_from(
+    provider: Option<&str>,
+    base_url: Option<&str>,
+    model: Option<&str>,
+    api_key: Option<&str>,
+) -> Result<Option<uc_core::ai::ByokConfig>> {
+    let mut config = match provider {
+        Some(id) => {
+            let provider = uc_core::ai::provider_by_id(id).with_context(|| {
+                format!("unknown AI provider '{id}'; run `uc ai providers` for the list")
+            })?;
+            uc_core::ai::ByokConfig::from_env_provider(provider).unwrap_or_else(|| {
+                uc_core::ai::ByokConfig {
+                    provider,
+                    api_key: String::new(),
+                    base_url: provider.default_base_url.to_string(),
+                    model: provider.default_model.to_string(),
+                    api_version: None,
+                    account_id: None,
+                    region: None,
+                }
+            })
+        }
+        None => {
+            if base_url.is_none() && model.is_none() && api_key.is_none() {
+                return Ok(None);
+            }
+            uc_core::ai::ByokConfig::from_env()
+                .context("no provider selected; pass --provider or set UC_AI_PROVIDER")?
+        }
+    };
+    if let Some(value) = base_url {
+        config.base_url = value.trim().to_string();
+    }
+    if let Some(value) = model {
+        config.model = value.trim().to_string();
+    }
+    if let Some(value) = api_key {
+        config.api_key = value.trim().to_string();
+    }
+    Ok(Some(config))
+}
+
+fn list_ai_providers(json: bool) -> Result<()> {
+    let chain = uc_core::ai::ByokConfig::chain_from_env();
+    let configured: Vec<&str> = chain.iter().map(|config| config.provider_id()).collect();
+    if json {
+        let providers: Vec<serde_json::Value> = uc_core::ai::PROVIDERS
+            .iter()
+            .map(|provider| {
+                serde_json::json!({
+                    "id": provider.id,
+                    "name": provider.name,
+                    "protocol": provider.protocol.as_str(),
+                    "vision": provider.supports_vision,
+                    "default_model": provider.default_model,
+                    "default_base_url": provider.default_base_url,
+                    "env_keys": provider.env_keys,
+                    "env_model": provider.env_model,
+                    "env_base_url": provider.env_base_url,
+                    "configured": configured.contains(&provider.id),
+                    "docs": provider.docs_url,
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "chain": chain.iter().map(uc_core::ai::describe).collect::<Vec<_>>(),
+                "providers": providers,
+            }))?
+        );
+        return Ok(());
+    }
+    println!(
+        "{:<14} {:<20} {:<24} {:<7} {:<6} key variable",
+        "provider", "name", "protocol", "vision", "ready"
+    );
+    for provider in uc_core::ai::PROVIDERS.iter() {
+        println!(
+            "{:<14} {:<20} {:<24} {:<7} {:<6} {}",
+            provider.id,
+            provider.name,
+            provider.protocol.as_str(),
+            if provider.supports_vision {
+                "yes"
+            } else {
+                "no"
+            },
+            if configured.contains(&provider.id) {
+                "yes"
+            } else {
+                "-"
+            },
+            provider.env_keys.join(", ")
+        );
+    }
+    println!();
+    if chain.is_empty() {
+        println!(
+            "No provider configured. Set UC_AI_PROVIDER plus UC_AI_API_KEY (or a provider key \
+             such as ANTHROPIC_API_KEY) to enable the universal BYOK path."
+        );
+    } else {
+        println!("Resolved chain (first win, in order):");
+        for config in &chain {
+            println!("  - {}", uc_core::ai::describe(config));
+        }
+    }
+    Ok(())
+}
+
 fn ai(action: AiAction) -> Result<()> {
     match action {
         AiAction::Json {
@@ -2255,8 +2579,17 @@ fn ai(action: AiAction) -> Result<()> {
             retries,
             keys,
             config,
+            provider,
+            base_url,
+            api_key,
         } => {
-            let client = ai_client(keys, config, model)?;
+            let byok = byok_config_from(
+                provider.as_deref(),
+                base_url.as_deref(),
+                model.as_deref(),
+                api_key.as_deref(),
+            )?;
+            let client = ai_client(keys, config, model, byok)?;
             let runtime = runtime()?;
             let value =
                 runtime.block_on(client.chat_json(&prompt, None, temperature, Some(retries)))?;
@@ -2270,8 +2603,17 @@ fn ai(action: AiAction) -> Result<()> {
             retries,
             keys,
             config,
+            provider,
+            base_url,
+            api_key,
         } => {
-            let client = ai_client(keys, config, model)?;
+            let byok = byok_config_from(
+                provider.as_deref(),
+                base_url.as_deref(),
+                model.as_deref(),
+                api_key.as_deref(),
+            )?;
+            let client = ai_client(keys, config, model, byok)?;
             let runtime = runtime()?;
             let text =
                 runtime.block_on(client.chat_text(&prompt, None, temperature, Some(retries)))?;
@@ -2302,6 +2644,7 @@ fn ai(action: AiAction) -> Result<()> {
             }
             Ok(())
         }
+        AiAction::Providers { json } => list_ai_providers(json),
     }
 }
 
@@ -2387,10 +2730,11 @@ fn discover(options: DiscoverOptions) -> Result<()> {
             proxy: None,
             user_agent: None,
             headless: !options.headed,
-            extensions: uc_env::load_chrome_extensions(
+            extensions: uc_env::load_chrome_extensions_for_solver(
                 &root,
                 uc_env::default_unpack_root(&root),
                 true,
+                SolverRotation::open(&root).state().active.as_deref(),
             )
             .unique_dirs(),
             developer_mode: true,
@@ -2608,12 +2952,17 @@ fn browser(action: BrowserAction) -> Result<()> {
                 .with_start_url(url.unwrap_or_else(|| "about:blank".to_string()));
             if extension_load.extensions {
                 let root = extension_load.root.unwrap_or_else(uc_env::install_root);
-                let report =
-                    uc_env::load_chrome_extensions(&root, uc_env::default_unpack_root(&root), true);
+                let report = uc_env::load_chrome_extensions_for_solver(
+                    &root,
+                    uc_env::default_unpack_root(&root),
+                    true,
+                    SolverRotation::open(&root).state().active.as_deref(),
+                );
+                let mut arguments = uc_browser::solver_switchboard::switchboard_arguments();
                 if let Some(argument) = report.load_extension_arg() {
-                    options =
-                        options.with_extra_arguments(vec![format!("--load-extension={argument}")]);
+                    arguments.push(format!("--load-extension={argument}"));
                 }
+                options = options.with_extra_arguments(arguments);
             }
             let runtime = runtime()?;
             let mut browser = runtime.block_on(launch(&options))?;
@@ -3476,6 +3825,23 @@ struct CheckPacingArgs {
     tab_nav: bool,
 }
 
+/// Provider flags shared by commands that call a model.
+#[derive(Debug, Clone, Args, Default)]
+struct AiProviderArgs {
+    /// Provider id for the universal BYOK path; `uc ai providers` lists them.
+    #[arg(long)]
+    provider: Option<String>,
+    /// Override the provider endpoint.
+    #[arg(long)]
+    base_url: Option<String>,
+    /// Override the model; `auto` asks the provider for its model list.
+    #[arg(long)]
+    model: Option<String>,
+    /// API key for the selected provider.
+    #[arg(long)]
+    api_key: Option<String>,
+}
+
 struct CheckArgs {
     url: String,
     accounts: PathBuf,
@@ -3487,6 +3853,20 @@ struct CheckArgs {
     limit: Option<usize>,
     headed: bool,
     json: bool,
+    root: Option<PathBuf>,
+    no_extensions: bool,
+    captcha_kind: String,
+    solver: Option<String>,
+    ai: AiProviderArgs,
+}
+
+/// Rotation settings for the check runner.
+#[derive(Debug, Clone)]
+struct SolverRuntime {
+    root: PathBuf,
+    enabled: bool,
+    kind: solver_catalogue::CaptchaKind,
+    forced: Option<String>,
 }
 
 /// AI tier for `uc browser discover`, backed by the OpenRouter client.
@@ -3498,7 +3878,7 @@ struct SelectorDiscoveryAi {
 
 impl uc_browser::SelectorAi for SelectorDiscoveryAi {
     async fn chat_json(&self, prompt: &str) -> Result<serde_json::Value, String> {
-        if !self.enabled || self.client.keys().is_empty() {
+        if !self.enabled || !self.client.has_credentials() {
             return Err("no AI client configured".to_string());
         }
         self.client
@@ -3515,7 +3895,7 @@ struct VisionCaptchaSolver {
 
 impl uc_browser::account::CaptchaSolver for VisionCaptchaSolver {
     async fn solve_image(&mut self, image_png: Vec<u8>, previous: &[String]) -> Option<String> {
-        if self.client.keys().is_empty() {
+        if !self.client.has_credentials() {
             return None;
         }
         let mut prompt = String::from(
@@ -3527,19 +3907,16 @@ impl uc_browser::account::CaptchaSolver for VisionCaptchaSolver {
                 previous.join(", ")
             ));
         }
-        let messages = serde_json::json!([{
-            "role": "user",
-            "content": [
-                {"type": "image_url", "image_url": {"url": format!(
-                    "data:image/png;base64,{}",
-                    uc_browser::page::base64_encode(&image_png)
-                )}},
-                {"type": "text", "text": prompt},
-            ]
-        }]);
+        let model = (!self.model.trim().is_empty()).then_some(self.model.as_str());
         let response = self
             .client
-            .chat_messages(messages, Some(&self.model), 0.1, Some(64), None)
+            .vision(
+                &prompt,
+                &uc_browser::page::base64_encode(&image_png),
+                model,
+                0.1,
+                64,
+            )
             .await
             .ok()?;
         let cleaned: String = response
@@ -3589,13 +3966,42 @@ fn check_accounts(args: CheckArgs) -> Result<()> {
     let db = args.db.clone();
     let control = RunControl::new();
     let runtime = runtime()?;
+    let kind = solver_catalogue::CaptchaKind::parse(&args.captcha_kind)
+        .with_context(|| format!("unknown captcha kind '{}'", args.captcha_kind))?;
+    let forced = match args.solver.as_deref() {
+        Some(slug) => Some(
+            solver_catalogue::solver_by_slug(slug)
+                .with_context(|| format!("unknown solver '{slug}'"))?
+                .slug
+                .to_string(),
+        ),
+        None => None,
+    };
+    let byok = byok_config_from(
+        args.ai.provider.as_deref(),
+        args.ai.base_url.as_deref(),
+        args.ai.model.as_deref(),
+        args.ai.api_key.as_deref(),
+    )?;
+    let model = if byok.is_some() {
+        String::new()
+    } else {
+        vision_model(&config)
+    };
     let mut runner = ChromeRunner {
         binary,
         url: args.url.clone(),
         settings: settings.clone(),
         keys: config.openrouter_keys.clone(),
-        model: vision_model(&config),
+        model,
+        byok: byok.into_iter().collect(),
         headed: args.headed,
+        solver_runtime: SolverRuntime {
+            root: args.root.clone().unwrap_or_else(uc_env::install_root),
+            enabled: !args.no_extensions,
+            kind,
+            forced,
+        },
     };
     let mut reporter = ConsoleReporter { json: args.json };
     let summary = runtime.block_on(async {
@@ -3687,7 +4093,9 @@ struct ChromeRunner {
     settings: CheckSettings,
     keys: Vec<String>,
     model: String,
+    byok: Vec<uc_core::ai::ByokConfig>,
     headed: bool,
+    solver_runtime: SolverRuntime,
 }
 
 impl AccountRunner for ChromeRunner {
@@ -3705,9 +4113,41 @@ impl AccountRunner for ChromeRunner {
                 })
                 .collect::<String>()
         ));
+        let now = now_ms();
+        let secrets = solver_catalogue::SolverSecrets::from_env();
+        let host = host_from_url(&self.url);
+        let mut active_solver = None;
+        let mut arguments = Vec::new();
+        if self.solver_runtime.enabled {
+            let forced = self
+                .solver_runtime
+                .forced
+                .as_deref()
+                .and_then(solver_catalogue::solver_by_slug);
+            let rotation = SolverRotation::open(&self.solver_runtime.root);
+            let planned = rotation.plan(self.solver_runtime.kind, host.as_deref(), &secrets, now);
+            let selected = forced.or_else(|| planned.selection.map(|selection| selection.solver));
+            if let Some(solver) = selected {
+                let mut rotation = SolverRotation::open(&self.solver_runtime.root);
+                rotation.record_selection(solver, now);
+                if let Err(error) = rotation.save() {
+                    tracing::warn!("[Solvers] Could not persist the rotation selection: {error}");
+                }
+                let discovered = uc_env::discover_extension_dirs(&self.solver_runtime.root);
+                let launch = uc_env::plan_launch_dirs(&discovered, Some(solver.slug));
+                if let Some(argument) = launch.load_extension_arg() {
+                    arguments.push(format!("--load-extension={argument}"));
+                }
+                // Branded Chrome 137+ ignores `--load-extension`; the
+                // switchboard below is the runtime path that still works.
+                arguments.extend(uc_browser::solver_switchboard::switchboard_arguments());
+                active_solver = Some(solver);
+            }
+        }
         let options = LaunchOptions::new(self.binary.clone(), profile_dir)
             .with_headless(!self.headed)
-            .with_start_url(self.url.clone());
+            .with_start_url(self.url.clone())
+            .with_extra_arguments(arguments);
         let browser = match launch_with_retries(&options, &RetryPolicy::default()).await {
             Ok(browser) => browser,
             Err(error) => {
@@ -3718,6 +4158,47 @@ impl AccountRunner for ChromeRunner {
                 }
             }
         };
+        if let Some(solver) = active_solver {
+            if let Some(directory) =
+                uc_browser::solver_directory(&self.solver_runtime.root, solver.slug)
+            {
+                let context = solver_catalogue::ActivationContext {
+                    host: host.clone(),
+                    pathname: pathname_from_url(&self.url),
+                    captcha_selector: Some(self.settings.selectors.captcha_image.clone())
+                        .filter(|selector| !selector.trim().is_empty()),
+                    input_selector: Some(self.settings.selectors.captcha_input.clone())
+                        .filter(|selector| !selector.trim().is_empty()),
+                };
+                match SolverSwitchboard::connect(browser.port()).await {
+                    Ok(mut switchboard) => {
+                        match switchboard
+                            .activate(solver, directory, &secrets, &context)
+                            .await
+                        {
+                            Ok(report) if report.success() => tracing::info!(
+                                "[Solvers] Activated {} ({}) for {}",
+                                solver.slug,
+                                report.extension_id.as_deref().unwrap_or("?"),
+                                self.url
+                            ),
+                            Ok(report) => tracing::warn!(
+                                "[Solvers] Activation of {} incomplete: {:?}",
+                                solver.slug,
+                                report.error
+                            ),
+                            Err(error) => tracing::warn!(
+                                "[Solvers] Activation of {} failed: {error}",
+                                solver.slug
+                            ),
+                        }
+                    }
+                    Err(error) => tracing::warn!(
+                        "[Solvers] Switchboard unavailable, relying on the launch argument: {error}"
+                    ),
+                }
+            }
+        }
         let mut page = match CdpSession::attach(&browser, Some(self.url.as_str())).await {
             Ok(page) => page,
             Err(error) => {
@@ -3729,7 +4210,8 @@ impl AccountRunner for ChromeRunner {
             }
         };
         let mut solver = VisionCaptchaSolver {
-            client: uc_integrations::openrouter::OpenRouterClient::new(self.keys.clone()),
+            client: uc_integrations::openrouter::OpenRouterClient::new(self.keys.clone())
+                .with_byok(self.byok.clone()),
             model: self.model.clone(),
         };
         let mut discovery = NoDiscovery;
@@ -3746,8 +4228,58 @@ impl AccountRunner for ChromeRunner {
         .await;
         let _ = browser.prune_tabs(None, None).await;
         drop(browser);
+        if let Some(solver) = active_solver {
+            let mut rotation = SolverRotation::open(&self.solver_runtime.root);
+            let outcome_ms = now_ms();
+            match &report.verdict {
+                Verdict::Valid | Verdict::ValidCustom => {
+                    rotation.record_success(solver, 0, outcome_ms, Some("login passed"));
+                }
+                Verdict::Captcha => {
+                    rotation.record_failure(solver, "captcha gate rejected the login", outcome_ms);
+                }
+                Verdict::Aborted(reason) => {
+                    rotation.record_failure(solver, &format!("aborted: {reason}"), outcome_ms);
+                }
+                Verdict::TwoFactor | Verdict::Invalid => {}
+            }
+            if let Err(error) = rotation.save() {
+                tracing::warn!("[Solvers] Could not persist the rotation outcome: {error}");
+            }
+        }
         report
     }
+}
+
+/// Host component of a URL without pulling in a URL parser.
+fn host_from_url(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let without_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    let authority = without_scheme.split('/').next()?.trim();
+    let authority = authority.rsplit('@').next()?.trim();
+    let host = if let Some(bracketed) = authority.strip_prefix('[') {
+        bracketed.split(']').next()?.trim()
+    } else {
+        authority.split(':').next()?.trim()
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+/// Path component of a URL, defaulting to `/`.
+fn pathname_from_url(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let without_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    let mut parts = without_scheme.splitn(2, '/');
+    let _authority = parts.next()?;
+    parts
+        .next()
+        .map(|path| format!("/{}", path.split(['?', '#']).next().unwrap_or_default()))
 }
 
 struct ConsoleReporter {
@@ -3794,7 +4326,7 @@ impl ProgressReporter for ConsoleReporter {
 
 fn vision_model(config: &AppConfig) -> String {
     if config.preferred_model.trim().is_empty() {
-        "google/gemini-2.5-flash".to_string()
+        "google/gemini-3.5-flash-lite".to_string()
     } else {
         config.preferred_model.clone()
     }
@@ -3969,7 +4501,8 @@ fn rules_run(request: RulesRunRequest) -> Result<()> {
     let mut ai = OpenRouterAi {
         client: uc_integrations::openrouter::OpenRouterClient::new(
             settings.openrouter_keys.clone(),
-        ),
+        )
+        .with_byok_from_env(),
     };
 
     let binary = uc_env::find_chrome_binary()
@@ -4452,6 +4985,532 @@ pub fn snapshot_text_probe(text: &str, kind: ErrorKind) -> Option<String> {
         .map(|(pattern, _)| pattern.to_string())
 }
 
+fn solvers_command(action: SolversAction) -> Result<()> {
+    match action {
+        SolversAction::List { json } => solvers_list(json),
+        SolversAction::Status { root, json } => solvers_status(root, json),
+        SolversAction::Plan {
+            kind,
+            host,
+            root,
+            json,
+        } => solvers_plan(&kind, host, root, json),
+        SolversAction::Record {
+            solver,
+            outcome,
+            latency_ms,
+            detail,
+            root,
+            json,
+        } => solvers_record(&solver, &outcome, latency_ms, detail, root, json),
+        SolversAction::Reset { root, json } => solvers_reset(root, json),
+        SolversAction::Activate {
+            port,
+            solver,
+            dir,
+            host,
+            pathname,
+            captcha_selector,
+            input_selector,
+            root,
+            json,
+        } => solvers_activate(
+            port,
+            &solver,
+            dir,
+            host,
+            pathname,
+            captcha_selector,
+            input_selector,
+            root,
+            json,
+        ),
+        SolversAction::Deactivate { port, json } => solvers_deactivate(port, json),
+        SolversAction::Fetch {
+            root,
+            dest,
+            only,
+            timeout,
+            json,
+        } => solvers_fetch(root, dest, only, timeout, json),
+    }
+}
+
+fn solvers_list(json: bool) -> Result<()> {
+    let rows: Vec<serde_json::Value> = solver_catalogue::solvers()
+        .iter()
+        .map(|solver| {
+            serde_json::json!({
+                "slug": solver.slug,
+                "id": solver.id,
+                "name": solver.name,
+                "version": solver.version,
+                "store_url": solver.store_url,
+                "priority": solver.priority,
+                "capabilities": solver.capabilities.iter().map(|capability| capability.label()).collect::<Vec<_>>(),
+                "host_patterns": solver.host_patterns,
+                "requires_credentials": solver.requires_credentials(),
+                "secret_fields": solver.secret_fields.iter().map(|field| field.label()).collect::<Vec<_>>(),
+                "detection_only": solver.detection_only(),
+                "notes": solver.notes,
+            })
+        })
+        .collect();
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "solvers": rows,
+                "count": rows.len(),
+            }))?
+        );
+        return Ok(());
+    }
+    println!(
+        "{:<3} {:<24} {:<10} {:<32} name",
+        "#", "slug", "version", "capabilities"
+    );
+    for (index, solver) in solver_catalogue::solvers().iter().enumerate() {
+        let capabilities = solver
+            .capabilities
+            .iter()
+            .map(|capability| capability.label())
+            .collect::<Vec<_>>()
+            .join(",");
+        println!(
+            "{:<3} {:<24} {:<10} {:<32} {}",
+            index + 1,
+            solver.slug,
+            solver.version,
+            capabilities,
+            solver.name
+        );
+        println!("    store: {}", solver.store_url);
+        if solver.requires_credentials() {
+            println!(
+                "    needs: {}",
+                solver
+                    .secret_fields
+                    .iter()
+                    .map(|field| field.label())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        if !solver.host_patterns.is_empty() {
+            println!("    hosts: {}", solver.host_patterns.join(", "));
+        }
+    }
+    Ok(())
+}
+
+fn solvers_status(root: Option<PathBuf>, json: bool) -> Result<()> {
+    let root = root.unwrap_or_else(uc_env::install_root);
+    let rotation = SolverRotation::open(&root);
+    let state = rotation.state();
+    let rows = rotation.status_rows();
+    if json {
+        let solvers: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|row| {
+                serde_json::json!({
+                    "slug": row.solver.slug,
+                    "name": row.solver.name,
+                    "priority": row.solver.priority,
+                    "active": row.active,
+                    "attempts": row.stats.attempts,
+                    "successes": row.stats.successes,
+                    "failures": row.stats.failures,
+                    "consecutive_failures": row.stats.consecutive_failures,
+                    "cooldown_until_ms": row.stats.cooldown_until_ms,
+                    "success_rate": row.stats.success_rate(),
+                    "average_latency_ms": row.stats.average_latency_ms(),
+                    "last_failure": row.stats.last_failure,
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "root": root.display().to_string(),
+                "state_path": SolverRotation::default_path(&root).display().to_string(),
+                "active": state.active,
+                "cursor": state.cursor,
+                "policy": state.policy,
+                "solvers": solvers,
+                "history": state.history,
+            }))?
+        );
+        return Ok(());
+    }
+    println!("root   : {}", root.display());
+    println!("state  : {}", SolverRotation::default_path(&root).display());
+    println!("active : {}", state.active.as_deref().unwrap_or("<none>"));
+    println!(
+        "policy : cooldown {}ms (max {}ms), {} attempt(s) history",
+        state.policy.cooldown_ms, state.policy.max_cooldown_ms, state.policy.max_history
+    );
+    for row in rows {
+        let marker = if row.active { "*" } else { " " };
+        println!(
+            "{marker} {:<24} prio {:<3} attempts {:<4} ok {:<4} fail {:<4} streak {:<3} cooldown {}",
+            row.solver.slug,
+            row.solver.priority,
+            row.stats.attempts,
+            row.stats.successes,
+            row.stats.failures,
+            row.stats.consecutive_failures,
+            if row.stats.cooldown_until_ms > now_ms() {
+                format!("{}s", (row.stats.cooldown_until_ms - now_ms()) / 1_000)
+            } else {
+                "ready".to_string()
+            }
+        );
+        if let Some(reason) = row.stats.last_failure {
+            println!("      last failure: {reason}");
+        }
+    }
+    if let Some(last) = state.history.last() {
+        println!(
+            "last event: {} {} at {} ({})",
+            last.action.as_str(),
+            last.solver,
+            last.at_ms,
+            last.detail.as_deref().unwrap_or("-")
+        );
+    }
+    Ok(())
+}
+
+fn solvers_plan(kind: &str, host: Option<String>, root: Option<PathBuf>, json: bool) -> Result<()> {
+    let kind = solver_catalogue::CaptchaKind::parse(kind)
+        .with_context(|| format!("unknown captcha kind '{kind}'"))?;
+    let root = root.unwrap_or_else(uc_env::install_root);
+    let rotation = SolverRotation::open(&root);
+    let secrets = solver_catalogue::SolverSecrets::from_env();
+    let plan = rotation.plan(kind, host.as_deref(), &secrets, now_ms());
+    if json {
+        let skipped: Vec<serde_json::Value> = plan
+            .skipped
+            .iter()
+            .map(|skip| {
+                let missing: Vec<&str> = match &skip.reason {
+                    uc_captcha::solver_rotation::SkipReason::MissingCredentials(fields) => {
+                        fields.clone()
+                    }
+                    _ => Vec::new(),
+                };
+                serde_json::json!({
+                    "slug": skip.slug,
+                    "reason": skip.reason.as_str(),
+                    "missing": missing,
+                    "until_ms": match &skip.reason {
+                        uc_captcha::solver_rotation::SkipReason::CoolingDown { until_ms } => Some(*until_ms),
+                        _ => None,
+                    },
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "kind": kind.as_str(),
+                "host": plan.host,
+                "selected": plan.selected_slug(),
+                "forced": plan.selection.as_ref().map(|selection| selection.forced),
+                "retry_at_ms": plan.retry_at_ms,
+                "ordered": plan.ordered.iter().map(|solver| solver.slug).collect::<Vec<_>>(),
+                "skipped": skipped,
+            }))?
+        );
+        return Ok(());
+    }
+    match plan.selection.as_ref() {
+        Some(selection) => {
+            println!(
+                "selected: {} (order {}{})",
+                selection.solver.slug,
+                selection.index + 1,
+                if selection.forced { ", forced" } else { "" }
+            );
+            println!("    {}", selection.solver.name);
+            println!("    store: {}", selection.solver.store_url);
+        }
+        None => {
+            println!("selected: <none>");
+            if let Some(retry) = plan.retry_at_ms {
+                println!("retry at: {retry}ms");
+            }
+        }
+    }
+    for skip in &plan.skipped {
+        let detail = match &skip.reason {
+            uc_captcha::solver_rotation::SkipReason::MissingCredentials(fields) => {
+                format!(" (missing: {})", fields.join(", "))
+            }
+            uc_captcha::solver_rotation::SkipReason::CoolingDown { until_ms } => {
+                format!(" (until {until_ms}ms)")
+            }
+            _ => String::new(),
+        };
+        println!(
+            "skipped : {:<24} {}{detail}",
+            skip.slug,
+            skip.reason.as_str()
+        );
+    }
+    Ok(())
+}
+
+fn solvers_record(
+    slug: &str,
+    outcome: &str,
+    latency_ms: u64,
+    detail: Option<String>,
+    root: Option<PathBuf>,
+    json: bool,
+) -> Result<()> {
+    let solver = solver_catalogue::solver_by_slug(slug)
+        .with_context(|| format!("unknown solver '{slug}'"))?;
+    let root = root.unwrap_or_else(uc_env::install_root);
+    let mut rotation = SolverRotation::open(&root);
+    let now = now_ms();
+    let event = match outcome.trim().to_ascii_lowercase().as_str() {
+        "success" | "succeeded" | "ok" | "solved" => {
+            rotation.record_success(solver, latency_ms, now, detail.as_deref())
+        }
+        "failure" | "failed" | "error" => rotation.record_failure(
+            solver,
+            detail.as_deref().unwrap_or("recorded from the CLI"),
+            now,
+        ),
+        "selected" | "attempt" | "started" => rotation.record_selection(solver, now),
+        other => bail!("unknown outcome '{other}' (success, failure, or selected)"),
+    };
+    rotation.save()?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "event": event,
+                "state_path": rotation.path().map(|path| path.display().to_string()),
+            }))?
+        );
+        return Ok(());
+    }
+    println!(
+        "{} {} -> {}",
+        event.action.as_str(),
+        event.solver,
+        rotation
+            .path()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default()
+    );
+    Ok(())
+}
+
+fn solvers_reset(root: Option<PathBuf>, json: bool) -> Result<()> {
+    let root = root.unwrap_or_else(uc_env::install_root);
+    let mut rotation = SolverRotation::open(&root);
+    let event = rotation.reset(now_ms());
+    rotation.save()?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "event": event,
+                "state_path": rotation.path().map(|path| path.display().to_string()),
+            }))?
+        );
+        return Ok(());
+    }
+    println!("rotation statistics cleared");
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn solvers_activate(
+    port: u16,
+    slug: &str,
+    directory: Option<PathBuf>,
+    host: Option<String>,
+    pathname: Option<String>,
+    captcha_selector: Option<String>,
+    input_selector: Option<String>,
+    root: Option<PathBuf>,
+    json: bool,
+) -> Result<()> {
+    let solver = solver_catalogue::solver_by_slug(slug)
+        .with_context(|| format!("unknown solver '{slug}'"))?;
+    let root = root.unwrap_or_else(uc_env::install_root);
+    let directory = match directory {
+        Some(directory) => Some(directory),
+        None => uc_browser::solver_directory(&root, solver.slug),
+    };
+    let context = solver_catalogue::ActivationContext {
+        host,
+        pathname,
+        captcha_selector,
+        input_selector,
+    };
+    let secrets = solver_catalogue::SolverSecrets::from_env();
+    let runtime = runtime()?;
+    let mut switchboard = runtime.block_on(SolverSwitchboard::connect(port))?;
+    let report = if let Some(directory) = directory {
+        runtime.block_on(switchboard.activate(solver, directory, &secrets, &context))?
+    } else {
+        let loaded = runtime.block_on(switchboard.list())?;
+        match loaded
+            .iter()
+            .find(|extension| extension.solver().map(|entry| entry.slug) == Some(solver.slug))
+        {
+            Some(extension) => runtime.block_on(switchboard.configure_loaded(
+                solver,
+                &extension.id,
+                Path::new(&extension.path),
+                &secrets,
+                &context,
+            ))?,
+            None => bail!(
+                "no directory for solver '{}' under {}; run `uc solvers fetch` first",
+                solver.slug,
+                root.display()
+            ),
+        }
+    };
+    if report.success() {
+        let mut rotation = SolverRotation::open(&root);
+        rotation.record_activation(solver, now_ms(), Some("cli activate"));
+        rotation.save()?;
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!("solver    : {}", report.solver);
+        println!(
+            "extension : {}",
+            report.extension_id.as_deref().unwrap_or("<none>")
+        );
+        println!("loaded    : {}", report.loaded);
+        println!("verified  : {}", report.verified);
+        println!(
+            "uninstalled: {}",
+            if report.uninstalled.is_empty() {
+                "<none>".to_string()
+            } else {
+                report.uninstalled.join(", ")
+            }
+        );
+        if let Some(error) = &report.error {
+            println!("error     : {error}");
+        }
+    }
+    if !report.success() {
+        bail!(
+            "activation of {} incomplete: {}",
+            report.solver,
+            report.error.as_deref().unwrap_or("verification failed")
+        );
+    }
+    Ok(())
+}
+
+fn solvers_deactivate(port: u16, json: bool) -> Result<()> {
+    let runtime = runtime()?;
+    let mut switchboard = runtime.block_on(SolverSwitchboard::connect(port))?;
+    let removed = runtime.block_on(switchboard.deactivate_solvers())?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "port": port,
+                "uninstalled": removed,
+            }))?
+        );
+        return Ok(());
+    }
+    if removed.is_empty() {
+        println!("no replacement solver was loaded on port {port}");
+    } else {
+        println!("uninstalled {} solver extension(s)", removed.len());
+        for id in removed {
+            println!("  {id}");
+        }
+    }
+    Ok(())
+}
+
+fn solvers_fetch(
+    root: Option<PathBuf>,
+    dest: Option<PathBuf>,
+    only: Option<String>,
+    timeout: u64,
+    json: bool,
+) -> Result<()> {
+    let root = root.unwrap_or_else(uc_env::install_root);
+    let destination = dest.unwrap_or_else(|| root.join("chrome_extensions"));
+    let selected: Vec<&'static solver_catalogue::SolverExtension> = match only {
+        Some(token) => {
+            let token = token.trim().to_ascii_lowercase();
+            let solver = solver_catalogue::solver_by_slug(&token)
+                .or_else(|| solver_catalogue::solver_by_id(&token))
+                .with_context(|| format!("unknown solver '{token}'"))?;
+            vec![solver]
+        }
+        None => solver_catalogue::solvers().iter().collect(),
+    };
+    let total = selected.len();
+    let mut results: Vec<serde_json::Value> = Vec::new();
+    let mut failures = 0usize;
+    for solver in selected {
+        match solver_catalogue::download_solver_crx(
+            solver,
+            &destination,
+            Duration::from_secs(timeout.max(5)),
+        ) {
+            Ok(path) => {
+                if !json {
+                    println!("{:<24} {}", solver.slug, path.display());
+                }
+                results.push(serde_json::json!({
+                    "slug": solver.slug,
+                    "id": solver.id,
+                    "ok": true,
+                    "path": path.display().to_string(),
+                }));
+            }
+            Err(error) => {
+                failures += 1;
+                if !json {
+                    println!("{:<24} FAILED: {error}", solver.slug);
+                }
+                results.push(serde_json::json!({
+                    "slug": solver.slug,
+                    "id": solver.id,
+                    "ok": false,
+                    "error": error.to_string(),
+                }));
+            }
+        }
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "destination": destination.display().to_string(),
+                "downloaded": total - failures,
+                "failed": failures,
+                "results": results,
+            }))?
+        );
+    }
+    if failures > 0 {
+        bail!("{failures} of {total} solver downloads failed");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -4513,5 +5572,32 @@ mod tests {
             vec!["env-single-444444".to_string()]
         );
         assert_eq!(resolve_ai_keys(Some(""), None, None, &file_keys), file_keys);
+    }
+
+    #[test]
+    fn url_helpers_split_host_and_path_without_a_url_parser() {
+        assert_eq!(
+            host_from_url("https://user:pass@Example.COM:8443/login/index.php?x=1").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(
+            host_from_url("http://localhost/login").as_deref(),
+            Some("localhost")
+        );
+        assert_eq!(
+            host_from_url("https://[::1]:9222/x").as_deref(),
+            Some("::1")
+        );
+        assert_eq!(host_from_url(""), None);
+
+        assert_eq!(
+            pathname_from_url("https://example.com/login/index.php?x=1#frag").as_deref(),
+            Some("/login/index.php")
+        );
+        assert_eq!(pathname_from_url("https://example.com").as_deref(), None);
+        assert_eq!(
+            pathname_from_url("https://example.com/?q=1").as_deref(),
+            Some("/")
+        );
     }
 }

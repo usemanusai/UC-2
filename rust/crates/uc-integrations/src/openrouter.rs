@@ -14,13 +14,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use uc_core::ai::{ByokConfig, ChatMessage};
 
 use crate::error::{IntegrationError, IntegrationResult};
 
 /// Chat-completions endpoint.
 pub const OPENROUTER_BASE: &str = "https://openrouter.ai/api/v1/chat/completions";
 /// Model used when the caller does not name one.
-pub const DEFAULT_MODEL: &str = "google/gemini-2.0-flash-lite:free";
+pub const DEFAULT_MODEL: &str = "google/gemini-3.5-flash-lite";
 /// Per-request timeout, in seconds, matching the Python `_DEFAULT_TIMEOUT`.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Attempts per call before the client gives up.
@@ -47,6 +48,7 @@ pub struct OpenRouterClient {
     base_url: String,
     retry_base_delay: Duration,
     http: reqwest::Client,
+    byok: Vec<ByokConfig>,
 }
 
 impl OpenRouterClient {
@@ -72,6 +74,7 @@ impl OpenRouterClient {
             base_url: OPENROUTER_BASE.to_string(),
             retry_base_delay: RETRY_BASE_DELAY,
             http: reqwest::Client::new(),
+            byok: Vec::new(),
         }
     }
 
@@ -111,6 +114,36 @@ impl OpenRouterClient {
         &self.keys
     }
 
+    /// Attach a BYOK provider chain used when no OpenRouter key is configured.
+    pub fn with_byok(mut self, chain: Vec<ByokConfig>) -> Self {
+        self.byok = chain;
+        self
+    }
+
+    /// Attach the provider chain discovered from the environment.
+    pub fn with_byok_from_env(self) -> Self {
+        let chain = ByokConfig::chain_from_env();
+        if !chain.is_empty() {
+            let names: Vec<String> = chain.iter().map(uc_core::ai::describe).collect();
+            tracing::info!(
+                "[BYOK] {} provider(s) available: {}",
+                chain.len(),
+                names.join(", ")
+            );
+        }
+        self.with_byok(chain)
+    }
+
+    /// Configured BYOK chain.
+    pub fn byok(&self) -> &[ByokConfig] {
+        &self.byok
+    }
+
+    /// True when the client can reach a model: OpenRouter keys or BYOK chain.
+    pub fn has_credentials(&self) -> bool {
+        !self.keys.is_empty() || !self.byok.is_empty()
+    }
+
     /// Default model for calls that do not name one.
     pub fn default_model(&self) -> &str {
         &self.default_model
@@ -134,7 +167,13 @@ impl OpenRouterClient {
         temperature: f64,
         max_retries: Option<usize>,
     ) -> IntegrationResult<Value> {
-        self.require_keys()?;
+        if !self.has_credentials() {
+            return Err(IntegrationError::NoKeys);
+        }
+        if self.keys.is_empty() {
+            return self.byok_json(prompt, model).await;
+        }
+        let requested_model = model;
         let model = model.unwrap_or(&self.default_model);
         let attempts = max_retries.unwrap_or(MAX_RETRIES).max(1);
         let mut last_error = "Unknown error".to_string();
@@ -210,6 +249,10 @@ impl OpenRouterClient {
             return parse_json_content(content).map_err(IntegrationError::JsonContent);
         }
 
+        if !self.byok.is_empty() {
+            tracing::warn!("[OpenRouter] Falling back to BYOK after: {last_error}");
+            return self.byok_json(prompt, requested_model).await;
+        }
         Err(IntegrationError::AllAttemptsFailed(last_error))
     }
 
@@ -224,7 +267,13 @@ impl OpenRouterClient {
         temperature: f64,
         max_retries: Option<usize>,
     ) -> IntegrationResult<String> {
-        self.require_keys()?;
+        if !self.has_credentials() {
+            return Err(IntegrationError::NoKeys);
+        }
+        if self.keys.is_empty() {
+            return self.byok_text(prompt, model).await;
+        }
+        let requested_model = model;
         let model = model.unwrap_or(&self.default_model);
         let attempts = max_retries.unwrap_or(MAX_RETRIES).max(1);
         let mut last_error = "Unknown error".to_string();
@@ -285,6 +334,10 @@ impl OpenRouterClient {
             }
         }
 
+        if !self.byok.is_empty() {
+            tracing::warn!("[OpenRouter] Falling back to BYOK after: {last_error}");
+            return self.byok_text(prompt, requested_model).await;
+        }
         Err(IntegrationError::AllAttemptsFailed(last_error))
     }
 
@@ -300,7 +353,13 @@ impl OpenRouterClient {
         max_tokens: Option<u32>,
         max_retries: Option<usize>,
     ) -> IntegrationResult<String> {
-        self.require_keys()?;
+        if !self.has_credentials() {
+            return Err(IntegrationError::NoKeys);
+        }
+        if self.keys.is_empty() {
+            return self.byok_chat_messages(&messages, model).await;
+        }
+        let requested_model = model;
         let chosen_model = model.unwrap_or(&self.default_model);
         let attempts = max_retries.unwrap_or(MAX_RETRIES).max(1);
         let mut last_error = "Unknown error".to_string();
@@ -364,7 +423,119 @@ impl OpenRouterClient {
             self.backoff(attempt).await;
         }
 
+        if !self.byok.is_empty() {
+            tracing::warn!("[OpenRouter] Falling back to BYOK after: {last_error}");
+            return self.byok_chat_messages(&messages, requested_model).await;
+        }
         Err(IntegrationError::AllAttemptsFailed(last_error))
+    }
+
+    /// Read text from an image: OpenRouter keys first, then the BYOK chain.
+    pub async fn vision(
+        &self,
+        prompt: &str,
+        image_png_base64: &str,
+        model: Option<&str>,
+        temperature: f64,
+        max_tokens: u32,
+    ) -> IntegrationResult<String> {
+        if !self.has_credentials() {
+            return Err(IntegrationError::NoKeys);
+        }
+        if !self.keys.is_empty() {
+            let messages = json!([{
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": format!(
+                        "data:image/png;base64,{image_png_base64}"
+                    )}},
+                    {"type": "text", "text": prompt},
+                ]
+            }]);
+            return self
+                .chat_messages(messages, model, temperature, Some(max_tokens), None)
+                .await;
+        }
+        let mut last_error = "no BYOK provider configured".to_string();
+        for config in &self.byok {
+            let config = with_model(config, model);
+            let provider = config.provider_id();
+            match config
+                .vision_completion(&self.http, prompt, image_png_base64, max_tokens)
+                .await
+            {
+                Ok(text) => return Ok(text),
+                Err(error) => {
+                    tracing::warn!("[BYOK] {provider} vision failed: {error}");
+                    last_error = format!("{provider}: {error}");
+                }
+            }
+        }
+        Err(IntegrationError::AllAttemptsFailed(last_error))
+    }
+
+    async fn byok_text_call(
+        &self,
+        messages: &[ChatMessage],
+        model: Option<&str>,
+        json_mode: bool,
+    ) -> IntegrationResult<String> {
+        let mut last_error = "no BYOK provider configured".to_string();
+        for config in &self.byok {
+            let config = with_model(config, model);
+            let provider = config.provider_id();
+            match config.chat(&self.http, messages, json_mode).await {
+                Ok(text) => return Ok(text),
+                Err(error) => {
+                    tracing::warn!("[BYOK] {provider} failed: {error}");
+                    last_error = format!("{provider}: {error}");
+                }
+            }
+        }
+        Err(IntegrationError::AllAttemptsFailed(last_error))
+    }
+
+    async fn byok_json(&self, prompt: &str, model: Option<&str>) -> IntegrationResult<Value> {
+        let text = self
+            .byok_text_call(&[ChatMessage::user(prompt)], model, true)
+            .await?;
+        parse_json_content(&text).map_err(IntegrationError::JsonContent)
+    }
+
+    async fn byok_text(&self, prompt: &str, model: Option<&str>) -> IntegrationResult<String> {
+        self.byok_text_call(&[ChatMessage::user(prompt)], model, false)
+            .await
+    }
+
+    async fn byok_chat_messages(
+        &self,
+        messages: &Value,
+        model: Option<&str>,
+    ) -> IntegrationResult<String> {
+        let Some(items) = messages.as_array() else {
+            return Err(IntegrationError::Validation(
+                "messages must be a JSON array".to_string(),
+            ));
+        };
+        let mut converted = Vec::with_capacity(items.len());
+        for item in items {
+            let role = item
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("user")
+                .to_string();
+            let Some(content) = item.get("content").and_then(Value::as_str) else {
+                return Err(IntegrationError::Validation(
+                    "the BYOK chain only accepts text messages; use vision() for images"
+                        .to_string(),
+                ));
+            };
+            converted.push(ChatMessage {
+                role,
+                content: content.to_string(),
+            });
+        }
+        self.byok_text_call(&converted, model, false).await
     }
 
     async fn post(&self, key: &str, payload: &Value) -> IntegrationResult<reqwest::Response> {
@@ -389,13 +560,6 @@ impl OpenRouterClient {
         tokio::time::sleep(delay).await;
     }
 
-    fn require_keys(&self) -> IntegrationResult<()> {
-        if self.keys.is_empty() {
-            return Err(IntegrationError::NoKeys);
-        }
-        Ok(())
-    }
-
     fn current_key(&self) -> String {
         let index = self.key_index.load(Ordering::Relaxed) % self.keys.len();
         self.keys[index].clone()
@@ -409,6 +573,16 @@ impl OpenRouterClient {
             self.keys.len()
         );
     }
+}
+
+fn with_model(config: &ByokConfig, model: Option<&str>) -> ByokConfig {
+    let mut config = config.clone();
+    if let Some(model) = model {
+        if !model.trim().is_empty() {
+            config.model = model.trim().to_string();
+        }
+    }
+    config
 }
 
 /// Render a key for logs without exposing it: an 8-character prefix and
@@ -492,6 +666,7 @@ mod tests {
     struct MockServer {
         port: u16,
         authorizations: Arc<Mutex<Vec<String>>>,
+        requests: Arc<Mutex<Vec<String>>>,
     }
 
     impl MockServer {
@@ -502,6 +677,10 @@ mod tests {
         fn authorizations(&self) -> Vec<String> {
             self.authorizations.lock().expect("lock").clone()
         }
+
+        fn requests(&self) -> Vec<String> {
+            self.requests.lock().expect("lock").clone()
+        }
     }
 
     async fn mock_server(responses: Vec<(u16, String)>) -> MockServer {
@@ -509,6 +688,8 @@ mod tests {
         let port = listener.local_addr().expect("addr").port();
         let authorizations = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&authorizations);
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&requests);
 
         tokio::spawn(async move {
             for (status, body) in responses {
@@ -534,6 +715,10 @@ mod tests {
                     .map(|line| line.trim().to_string())
                     .unwrap_or_default();
                 recorded.lock().expect("lock").push(authorization);
+                captured
+                    .lock()
+                    .expect("lock")
+                    .push(String::from_utf8_lossy(&buffer).to_string());
 
                 let response = format!(
                     "HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -547,6 +732,7 @@ mod tests {
         MockServer {
             port,
             authorizations,
+            requests,
         }
     }
 
@@ -555,6 +741,8 @@ mod tests {
         let port = listener.local_addr().expect("addr").port();
         let authorizations = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&authorizations);
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&requests);
 
         tokio::spawn(async move {
             for response in responses {
@@ -580,6 +768,10 @@ mod tests {
                     .map(|line| line.trim().to_string())
                     .unwrap_or_default();
                 recorded.lock().expect("lock").push(authorization);
+                captured
+                    .lock()
+                    .expect("lock")
+                    .push(String::from_utf8_lossy(&buffer).to_string());
                 let _ = socket.write_all(response.as_bytes()).await;
                 let _ = socket.shutdown().await;
             }
@@ -588,6 +780,7 @@ mod tests {
         MockServer {
             port,
             authorizations,
+            requests,
         }
     }
 
@@ -626,6 +819,123 @@ mod tests {
     fn masks_keys_without_revealing_them() {
         assert_eq!(mask_key("short"), "***");
         assert_eq!(mask_key("sk-or-v1-abcdef123456"), "sk-or-v1...3456");
+    }
+
+    fn byok_config(provider_id: &str, base_url: &str, api_key: &str) -> uc_core::ai::ByokConfig {
+        let provider = uc_core::ai::provider_by_id(provider_id).expect("provider");
+        uc_core::ai::ByokConfig {
+            provider,
+            api_key: api_key.to_string(),
+            base_url: base_url.to_string(),
+            model: provider.default_model.to_string(),
+            api_version: None,
+            account_id: None,
+            region: None,
+        }
+    }
+
+    #[test]
+    fn byok_only_client_reports_credentials_without_openrouter_keys() {
+        let client = OpenRouterClient::new(vec![]);
+        assert!(!client.has_credentials());
+        let client = client.with_byok(vec![byok_config("openai", "http://127.0.0.1:1", "sk-test")]);
+        assert!(client.has_credentials());
+        assert_eq!(client.byok().len(), 1);
+        assert_eq!(client.byok()[0].provider_id(), "openai");
+    }
+
+    #[test]
+    fn byok_chain_answers_text_and_json_without_openrouter_keys() {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let server = runtime.block_on(mock_server(vec![
+            (200, chat_completion("read the image")),
+            (200, chat_completion("{\"confidence\": 0.75}")),
+        ]));
+        let client = OpenRouterClient::new(vec![]).with_byok(vec![byok_config(
+            "openai",
+            &server.base_url(),
+            "sk-byok-000000",
+        )]);
+
+        let text = runtime
+            .block_on(client.chat_text("hello", None, 0.1, Some(1)))
+            .expect("text reply");
+        assert_eq!(text, "read the image");
+        let value = runtime
+            .block_on(client.chat_json("hello", None, 0.1, Some(1)))
+            .expect("json reply");
+        assert_eq!(value["confidence"], 0.75);
+
+        let authorizations = server.authorizations();
+        assert_eq!(authorizations.len(), 2);
+        assert!(authorizations
+            .iter()
+            .all(|header| header.contains("sk-byok-000000")));
+    }
+
+    #[test]
+    fn openrouter_keys_win_over_the_byok_chain() {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let server = runtime.block_on(mock_server(vec![(200, chat_completion("from openrouter"))]));
+        let client = fast_client(vec!["key-aaaaaaaaaaaa".to_string()], &server).with_byok(vec![
+            byok_config("openai", "http://127.0.0.1:1", "sk-unused"),
+        ]);
+
+        let text = runtime
+            .block_on(client.chat_text("hello", None, 0.1, Some(1)))
+            .expect("text reply");
+        assert_eq!(text, "from openrouter");
+        assert!(server.authorizations()[0].contains("key-aaaaaaaaaaaa"));
+    }
+
+    #[test]
+    fn byok_vision_uses_the_native_anthropic_adapter() {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let server = runtime.block_on(mock_server(vec![(
+            200,
+            json!({"content": [{"type": "text", "text": "AB12"}]}).to_string(),
+        )]));
+        let base = format!("http://127.0.0.1:{}/v1/messages", server.port);
+        let client = OpenRouterClient::new(vec![]).with_byok(vec![byok_config(
+            "anthropic",
+            &base,
+            "sk-ant-000000",
+        )]);
+
+        let text = runtime
+            .block_on(client.vision("read it", "aGVsbG8=", None, 0.0, 64))
+            .expect("vision reply");
+        assert_eq!(text, "AB12");
+    }
+
+    #[test]
+    fn vision_without_credentials_reports_no_keys() {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let client = OpenRouterClient::new(vec![]);
+        let error = runtime
+            .block_on(client.vision("read it", "aGVsbG8=", None, 0.0, 64))
+            .expect_err("no credentials");
+        assert!(matches!(error, IntegrationError::NoKeys));
+    }
+
+    #[test]
+    fn fallback_to_byok_keeps_the_callers_model() {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let openrouter = runtime.block_on(mock_server(vec![(500, "{}".to_string())]));
+        let byok = runtime.block_on(mock_server(vec![(200, chat_completion("ok"))]));
+        let client = OpenRouterClient::new(vec!["key-aaaaaaaaaaaa".to_string()])
+            .with_base_url(openrouter.base_url())
+            .with_retry_base_delay(Duration::from_millis(1))
+            .with_byok(vec![byok_config("openai", &byok.base_url(), "sk-byok")]);
+
+        let text = runtime
+            .block_on(client.chat_text("hello", Some("vendor-model"), 0.1, Some(1)))
+            .expect("fallback reply");
+        assert_eq!(text, "ok");
+        let requests = byok.requests();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].contains("vendor-model"));
+        assert!(!requests[0].contains(DEFAULT_MODEL));
     }
 
     #[test]

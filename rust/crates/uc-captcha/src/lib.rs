@@ -17,6 +17,7 @@ pub mod dispatcher;
 pub mod error;
 pub mod providers;
 pub mod proxy_bridge;
+pub mod solver_rotation;
 
 pub use dispatcher::{
     get_dispatcher, CaptchaDispatcher, TYPE_6CHAR, TYPE_AUDIO, TYPE_AUTO, TYPE_HCAPTCHA,
@@ -30,4 +31,11 @@ pub use providers::{
 pub use proxy_bridge::{
     build_proxy_config, get_proxy_config_if_available, intercept_and_verify_response,
     is_proxy_healthy, proxy_defaults, verify_llm_action_sequence, ProxyDefaults,
+};
+pub use solver_rotation::{
+    cooldown_for, host_is_scoped, host_specific_solver, now_ms, RotationAction, RotationError,
+    RotationEvent, RotationPlan, RotationPolicy, RotationState, SkipReason, SolverAttemptStats,
+    SolverRotation, SolverSelection, SolverSkip, SolverStatusRow, DEFAULT_COOLDOWN_MS,
+    DEFAULT_MAX_CONSECUTIVE_FAILURES, DEFAULT_MAX_COOLDOWN_MS, DEFAULT_MAX_HISTORY,
+    ROTATION_STATE_FILE, ROTATION_STATE_VERSION,
 };

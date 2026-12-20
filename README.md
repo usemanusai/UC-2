@@ -40,7 +40,7 @@ UC is a fully automated account-checking tool designed for modern, high-security
 2. **Behavioral Human Jitter**: Simulates realistic mouse movements (Cubic Bézier curves) and keyboard input (Gaussian WPM models + cognitive hesitations).
 3. **Robust Fallback Engine**: Uses a 3-tier selector matching hierarchy (Explicit -> Heuristic Dictionary -> CDP AI Self-Discovery).
 4. **Isolated Sandbox Profiles**: Allocates fresh, locked directories and randomized ports per validation process, with pre-configured extensions and toolbar auto-pinning.
-5. **Passive & Active Captcha Solvers**: Integrates `rektCaptcha` for browser-level captcha auto-solving, alongside custom models and a local Claude proxy bridge.
+5. **Passive & Active Captcha Solvers**: Integrates `rektCaptcha` for browser-level captcha auto-solving, eight Web Store solvers with autonomous one-at-a-time rotation, and universal BYOK vision (23 providers) for the LLM solver.
 
 ---
 
@@ -53,7 +53,7 @@ UC is a fully automated account-checking tool designed for modern, high-security
 | **Fallback Engine** | Explicit GUI configuration, native multithreaded heuristic dictionary, CDP-connected AI discovery |
 | **Discovery Squads** | CrewAI explorer/analyst/verifier squads, persistentheaded Rust browser 3-phase exploration loop |
 | **Session & Sandbox** | Same-session reuse, per-account temp profiles, Preferences file write-ahead seeding, toolbar pin synchronization |
-| **Captcha Solvers** | rektCaptcha CRX auto-patching, Moodle and Shaparak resolvers, OCR cache database, local Claude completions proxy |
+| **Captcha Solvers** | rektCaptcha CRX auto-patching, eight Web Store solvers with autonomous one-at-a-time rotation, OCR cache database, local Claude completions proxy |
 | **Proxy Routing** | HTTP/HTTPS/SOCKS5, round-robin, random, and single-proxy mapping |
 | **Log Ingestion** | Bulk log importer matching password files with cookies, per-account SQLite ingestion |
 | **Telemetry & Alerts** | Real-time entropy uniqueness monitor, Telegram bot messenger with 4000-char safety clamping, CDP tab scanner |
@@ -67,8 +67,7 @@ accounts_checker_builder-main/
 ├── validator_pro_v2.py          # Main entry point — GUI + orchestration
 ├── _ext_unpacked/               # Unpacked Chrome extensions loaded dynamically at runtime
 │   ├── Reviews-rektCaptcha-reCaptcha-Solver_3d2008aa/     # rektCaptcha auto-solver extension
-│   ├── Moodle-Eacads-Captcha-Solver-Chrome-Web-Store_6a627938/ # Moodle CAPTCHA solver extension
-│   └── Shaparak-Captcha-Solver-Chrome-Web-Store_fdd1e877/     # Shaparak CAPTCHA solver extension
+│   └── uc-solver-<slug>-<id>_<hash>/                      # One rotation-selected solver (see Extensions & Solvers)
 ├── engine/
 │   ├── kernel/
 │   │   ├── browser_factory.py   # Chrome launch, retry logic, zombie cleanup
@@ -641,15 +640,150 @@ app.get('/api/search', async (req, res) => {
 
 ## Extensions & Solvers
 
-Chrome extensions are loaded directly from the pre-unpacked subdirectories under `_ext_unpacked/` at runtime:
-1. `Reviews-rektCaptcha-reCaptcha-Solver_3d2008aa` (Auto-solves reCAPTCHA v2/v3).
-2. `Moodle-Eacads-Captcha-Solver-Chrome-Web-Store_6a627938` (Moodle captcha solver).
-3. `Shaparak-Captcha-Solver-Chrome-Web-Store_fdd1e877` (Shaparak payment solver).
+rektCaptcha remains the reCAPTCHA workhorse. The retired `Moodle-Eacads-Captcha-Solver` and
+`Shaparak-Captcha-Solver` packages are replaced by eight Chrome Web Store solvers. Only **one**
+of them is loaded in a browser at a time; the rotation engine tries them autonomously, one by
+one, and moves to the next on failure.
 
-### rektCaptcha Auto-Patching
-To ensure captcha solving is always active, UC modifies `background.js` during extension extraction:
-- Sets `recaptcha_auto_open = true`
-- Sets `recaptcha_auto_solve = true`
+| # | Solver | Store ID | Solves |
+|---|---|---|---|
+| 1 | Captcha Plugin: ReCaptcha Solver by Raptor | `iomcoelgdkghlligeempdbfcaobodacg` | reCAPTCHA (auto-open + auto-solve) |
+| 2 | Captcha Plugin: Turnstile Solver by Raptor | `ijmhjekchmipnifjiahkapifokdffffo` | Cloudflare Turnstile |
+| 3 | Captcha Helper | `jdpjgicecfidnfbpfdnihpjhpjcahada` | static text, arithmetic, grids, sliders |
+| 4 | CaptchaX | `chfieifmclkhjakoadihfkiengbokicf` | text CAPTCHA detection + OCR |
+| 5 | BlazCaptcha | `gkmfeoalfalpfokmllngkdolbahpjjba` | image CAPTCHA auto-recognition |
+| 6 | Auto CAPTCHA with LLM | `opmhaocokfchpadepjolomhlgeopjdgo` | numeric/text CAPTCHA via any BYOK provider (23 supported) |
+| 7 | Autofill AIMS captcha | `onmfdadeadadifdjdogcojhohodljdlc` | AIMS login autofill (host-scoped) |
+| 8 | Universal CAPTCHA Detector | `hkcccjmddpbainifnoomlihpiolmkkpi` | detection-only classification |
+
+### Solver Rotation
+
+`uc-captcha::solver_rotation` owns the policy; `uc-browser::solver_switchboard` applies it to a
+live Chrome through the CDP `Extensions` domain, and `uc-env::solvers` owns the catalogue.
+
+- **One at a time.** Candidates are ranked by host specificity, then priority; the selected
+  solver is loaded while every other solver extension is uninstalled. Launch-time sessions get
+  exactly one solver directory in `--load-extension`.
+- **Capability and host gating.** A Turnstile page never gets the image-OCR solver, and the AIMS
+  autofill only ever runs on `aims.iith.ac.in`.
+- **Credential gating.** The LLM solver accepts any configured BYOK provider (see
+  [Universal BYOK](#universal-byok)); AIMS needs `UC_AIMS_USERNAME` / `UC_AIMS_PASSWORD`. A
+  solver without its secrets is skipped with a named reason instead of loaded inert.
+- **Failure handling.** A failure advances the cursor immediately and puts the solver into a
+  cooldown that doubles per consecutive failure (120 s base, one hour ceiling). A success is
+  sticky and clears the cooldown.
+- **Persistence.** State is written atomically to `engine/registry/solver_rotation.json` (with a
+  `.bak` rotation) and is shared by the Rust engine and the Python dashboard.
+
+Commands:
+
+```bash
+uc solvers fetch                    # download all eight CRXs into chrome_extensions/
+uc solvers list                     # catalogue, capabilities, credential requirements
+uc solvers plan --kind recaptcha --host example.com
+uc solvers status                   # attempt stats, cooldowns, active solver
+uc solvers record --solver captchax --outcome failure --detail "no input field"
+uc solvers reset
+uc solvers activate --port 9222 --solver captcha-helper --host example.com \
+    --captcha-selector "img.captcha" --input-selector "input[name=code]"
+uc solvers deactivate --port 9222
+```
+
+`uc solvers activate` requires Chrome started with `--enable-unsafe-extension-debugging`; the
+launch-time plan (one solver in `--load-extension`) remains available without the flag.
+
+### Universal BYOK
+
+The LLM solver is bring-your-own-key for every mainstream provider, not just Gemini. A single
+registry (`uc-core::ai`, mirrored by `extension_configurator.py`) resolves the provider, endpoint,
+model, and wire protocol from the environment, and the extension bundle is patched to speak all
+five protocols at runtime.
+
+Resolution order: explicit flags (`--provider`, `--model`, `--base-url`, `--api-key`) → the
+`UC_AI_*` variables → the provider's own variables → the registry default. `UC_AI_PROVIDER` names
+the preferred provider; every other provider whose key is present joins the fallback chain, in
+registry order. `--model auto` (or `UC_AI_MODEL=auto`) asks the provider's `/models` endpoint for a
+vision-capable model instead of pinning one.
+
+| Variable | Meaning |
+|---|---|
+| `UC_AI_PROVIDER` | Preferred provider id (`openai`, `anthropic`, `gemini`, …) |
+| `UC_AI_API_KEY` | Generic key, used when the provider is explicitly selected (or for `custom`) |
+| `UC_AI_BASE_URL` | Generic endpoint override for the selected provider |
+| `UC_AI_MODEL` | Model override for the selected provider; `auto` discovers one |
+| `<PROVIDER>_API_KEY` | Provider-specific key (e.g. `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`) |
+| `<PROVIDER>_BASE_URL` / `_MODEL` | Provider-specific endpoint and model overrides |
+
+| Provider | id | Default model | Protocol | Key variables (first match wins) |
+|---|---|---|---|---|
+| OpenAI | `openai` | `gpt-6.1-terra` | OpenAI chat | `UC_OPENAI_API_KEY`, `OPENAI_API_KEY` |
+| Anthropic Claude | `anthropic` | `claude-haiku-5-5` | Anthropic messages | `UC_ANTHROPIC_API_KEY`, `ANTHROPIC_API_KEY`, `CLAUDE_API_KEY` |
+| Google Gemini (AI Studio / v1beta) | `gemini` | `gemini-3.5-flash-lite` | Gemini generateContent | `UC_GEMINI_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY` |
+| OpenRouter | `openrouter` | `google/gemini-3.5-flash-lite` | OpenAI chat | `UC_OPENROUTER_API_KEY`, `OPENROUTER_API_KEY` |
+| xAI Grok | `xai` | `grok-4.7` | OpenAI chat | `UC_XAI_API_KEY`, `XAI_API_KEY`, `GROK_API_KEY` |
+| Azure OpenAI | `azure-openai` | `—` | OpenAI chat | `UC_AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY` |
+| Google Vertex AI | `vertex` | `gemini-helium` | Gemini generateContent | `UC_VERTEX_API_KEY`, `VERTEX_API_KEY`, `GOOGLE_API_KEY` |
+| Groq | `groq` | `openai/gpt-oss-120b` | OpenAI chat | `UC_GROQ_API_KEY`, `GROQ_API_KEY` |
+| Mistral AI | `mistral` | `mistral-large-4` | OpenAI chat | `UC_MISTRAL_API_KEY`, `MISTRAL_API_KEY` |
+| Cohere | `cohere` | `command-a-vision-07-2025` | Cohere v2 chat | `UC_COHERE_API_KEY`, `COHERE_API_KEY`, `CO_API_KEY` |
+| DeepSeek | `deepseek` | `deepseek-chat` | OpenAI chat | `UC_DEEPSEEK_API_KEY`, `DEEPSEEK_API_KEY` |
+| Together AI | `together` | `Qwen/Qwen3-VL-235B-A22B-Instruct` | OpenAI chat | `UC_TOGETHER_API_KEY`, `TOGETHER_API_KEY`, `TOGETHER_AI_API_KEY` |
+| Fireworks AI | `fireworks` | `accounts/fireworks/models/qwen3-vl-235b-a22b-instruct` | OpenAI chat | `UC_FIREWORKS_API_KEY`, `FIREWORKS_API_KEY` |
+| Perplexity | `perplexity` | `sonar-pro` | OpenAI chat | `UC_PERPLEXITY_API_KEY`, `PERPLEXITY_API_KEY`, `PPLX_API_KEY` |
+| Cerebras | `cerebras` | `llama-3.3-70b` | OpenAI chat | `UC_CEREBRAS_API_KEY`, `CEREBRAS_API_KEY` |
+| SambaNova | `sambanova` | `Llama-4-Maverick-17B-128E-Instruct` | OpenAI chat | `UC_SAMBANOVA_API_KEY`, `SAMBANOVA_API_KEY` |
+| Hyperbolic | `hyperbolic` | `Qwen/Qwen2.5-VL-72B-Instruct` | OpenAI chat | `UC_HYPERBOLIC_API_KEY`, `HYPERBOLIC_API_KEY` |
+| Novita AI | `novita` | `qwen/qwen2.5-vl-72b-instruct` | OpenAI chat | `UC_NOVITA_API_KEY`, `NOVITA_API_KEY` |
+| Cloudflare Workers AI | `cloudflare` | `@cf/meta/llama-4-scout-17b-16e-instruct` | OpenAI chat | `UC_CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_API_TOKEN`, `CF_API_TOKEN` |
+| AWS Bedrock | `bedrock` | `anthropic.claude-haiku-5-5` | Bedrock converse | `UC_BEDROCK_API_KEY`, `AWS_BEARER_TOKEN_BEDROCK`, `BEDROCK_API_KEY` |
+| Ollama (local) | `ollama` | `qwen3-vl:8b` | OpenAI chat | `UC_OLLAMA_API_KEY`, `OLLAMA_API_KEY` |
+| LM Studio (local) | `lmstudio` | `local-model` | OpenAI chat | `UC_LMSTUDIO_API_KEY`, `LMSTUDIO_API_KEY` |
+| Custom OpenAI-compatible endpoint | `custom` | `—` | OpenAI chat | `UC_AI_API_KEY`, `AI_API_KEY` |
+
+Local runtimes (`ollama`, `lmstudio`) need no key; they join the chain only when selected with
+`UC_AI_PROVIDER` or when their `_BASE_URL` is set, so a desktop model server is never probed by
+accident. `azure-openai`, `vertex`, `cloudflare`, and `bedrock` also read their account, project,
+region, and deployment variables (`AZURE_OPENAI_ENDPOINT`, `GOOGLE_CLOUD_PROJECT`,
+`CLOUDFLARE_ACCOUNT_ID`, `AWS_REGION`, …) and stay out of the chain until those resolve.
+
+```bash
+uc ai providers                                    # table: providers, protocols, defaults, what is ready
+uc ai providers --json                             # same, plus the resolved chain
+uc ai text "hello" --provider anthropic            # one call through the selected provider
+uc ai json "return {\"ok\": true}" --provider openai --model gpt-6.1-terra
+uc check --url https://example.com/login --accounts creds.txt --provider gemini
+```
+
+`uc check` and `uc ai` route through `uc-integrations::openrouter`: OpenRouter keys are tried first
+when configured, then the BYOK chain, so existing `OPENROUTER_API_KEY` setups keep working while a
+BYOK-only setup needs no OpenRouter account at all.
+
+The extension side is patched at unpack time (`LLM_BYOK_PATCH`): the legacy `recognizeCaptcha`
+body is replaced with a dispatcher that reads `ucProvider`/`ucApiKey`/`ucBaseUrl`/`ucModel`/
+`ucProtocol`/`ucProviderChain` from `chrome.storage.local`, calls the right protocol
+(OpenAI chat, Anthropic messages, Gemini `generateContent`, Cohere v2, Bedrock converse), and falls
+back to the untouched Gemini/Cloud Vision path when nothing is configured. `uc solvers activate`
+writes that document, and `extension_configurator.py` builds the identical document from the same
+environment variables for the dashboard flow.
+
+### Solver Auto-Patching
+
+The rektCaptcha customization is now table-driven and applies to every replacement solver:
+
+- **Bundle defaults** (`patch_solver_defaults`): Captcha Helper's minified defaults are rewritten
+  so `accessMode`/`sliderAccessMode` are `all`, `directFill` and `copyOnNoField` are on, and
+  onboarding is complete. Auto CAPTCHA with LLM gets its `recognizeCaptcha` body swapped for the
+  universal BYOK dispatcher.
+- **Force-on storage** (`inject_solver_force_on`): an async `chrome.storage.local.set` block is
+  prepended to the solver's own background script with the exact settings document (Raptor
+  `settings` version 20/19, Captcha Helper `captcha-settings` version 9, CaptchaX and BlazCaptcha
+  defaults). rektCaptcha keeps its dedicated block.
+- **Post-launch configuration** (`extension_configurator.py`, `uc-browser::extension_config`):
+  the same documents are written through CDP with the correct storage area.
+
+> Chrome 137+ ignores `--load-extension` in branded desktop builds. The switchboard's
+> `Extensions.loadUnpacked` path is therefore the primary runtime mechanism and is covered by a
+> live Chrome integration test.
 
 ---
 

@@ -2597,11 +2597,14 @@ name = "uc-captcha"
 version = "2.0.0"
 dependencies = [
  "reqwest",
+ "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "tracing",
  "uc-core",
+ "uc-env",
  "uc-math",
  "uc-reporting",
 ]
@@ -2680,6 +2683,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "uc-core",
  "zip",
 ]
 

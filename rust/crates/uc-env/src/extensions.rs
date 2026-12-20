@@ -469,7 +469,7 @@ fn nested_object<'a>(value: &'a mut Value, path: &[&str]) -> &'a mut Map<String,
     }
 }
 
-fn decode_base64_relaxed(input: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_base64_relaxed(input: &str) -> Option<Vec<u8>> {
     let mut cleaned: String = input
         .chars()
         .filter(|character| {
