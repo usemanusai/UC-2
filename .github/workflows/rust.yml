@@ -86,18 +86,7 @@ jobs:
 
       - name: Package the binary
         shell: bash
-        working-directory: rust
-        run: |
-          set -euo pipefail
-          version=$(cargo metadata --no-deps --format-version 1 \
-            | grep -o '"version":"[^"]*"' | head -n1 | cut -d'"' -f4)
-          stage="uc-${version}-x86_64-pc-windows-msvc"
-          mkdir -p "dist/${stage}"
-          cp "target/release/uc.exe" "dist/${stage}/uc.exe"
-          cp README.md RUNBOOK.md SECURITY.md "dist/${stage}/"
-          ( cd dist && 7z a "${stage}.zip" "${stage}" > /dev/null )
-          ( cd dist && sha256sum "${stage}.zip" > "${stage}.zip.sha256" )
-          echo "PACKAGE=${stage}.zip" >> "$GITHUB_ENV"
+        run: bash scripts/package-release.sh
 
       - name: Upload the artifact
         uses: actions/upload-artifact@v4

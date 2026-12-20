@@ -692,7 +692,16 @@ exports CSV, and exits 0.
   `rust/MIGRATION.md` (every dashboard control mapped to a command, the
   deliberate differences, and how to read a settings document). Both are linked
   from the README, which is itself the command reference.
-- `P11-T7` (S) Release packaging (`uc.exe`, zip, checksums) and version pinning.
+- ✅ `P11-T7` Release packaging and version pinning. `rust/scripts/package-release.sh`
+  stages `uc-<version>-x86_64-pc-windows-msvc.zip` — `uc.exe` plus README,
+  RUNBOOK, and SECURITY — and writes the SHA-256 sidecar; the CI artifact job and
+  a new `release` workflow both call it, so the bytes are the same either way.
+  Pushing a `v*` tag builds the binary and attaches the archive and checksum to
+  the GitHub release (creating it with generated notes when it does not exist
+  yet, uploading over it with `--clobber` when it does).
+  `rust-toolchain.toml` pins 1.100.1 with `rustfmt` and `clippy` instead of
+  floating on `stable`, so the lint gates mean the same thing everywhere.
+  RUNBOOK §10 covers verifying the checksum, unpacking, and upgrading.
 
 ---
 
