@@ -87,13 +87,19 @@ pub fn compute_persistence_homology(
 
     for i in 0..points.len() {
         for j in (i + 1)..points.len() {
-            let Some(d_ij) = distances.get(&(i, j)).copied() else { continue };
+            let Some(d_ij) = distances.get(&(i, j)).copied() else {
+                continue;
+            };
             if d_ij > max_edge_length {
                 continue;
             }
             for k in (j + 1)..points.len() {
-                let Some(d_ik) = distances.get(&(i, k)).copied() else { continue };
-                let Some(d_jk) = distances.get(&(j, k)).copied() else { continue };
+                let Some(d_ik) = distances.get(&(i, k)).copied() else {
+                    continue;
+                };
+                let Some(d_jk) = distances.get(&(j, k)).copied() else {
+                    continue;
+                };
                 if d_ik > max_edge_length || d_jk > max_edge_length {
                     continue;
                 }
@@ -143,7 +149,11 @@ pub fn compute_persistence_homology(
                 .filter_map(|vertex| vertex_index.get(vertex).copied())
                 .collect(),
             _ => {
-                let [a, b, c] = [simplex.vertices[0], simplex.vertices[1], simplex.vertices[2]];
+                let [a, b, c] = [
+                    simplex.vertices[0],
+                    simplex.vertices[1],
+                    simplex.vertices[2],
+                ];
                 let mut edges = Vec::with_capacity(3);
                 for (u, v) in [(a, b), (a, c), (b, c)] {
                     let key = if u < v { (u, v) } else { (v, u) };
@@ -200,8 +210,8 @@ pub fn compute_persistence_homology(
 
     pairs.sort_by(|a, b| {
         a.0.cmp(&b.0)
-            .then_with(|| a.1.0.total_cmp(&b.1.0))
-            .then_with(|| a.1.1.total_cmp(&b.1.1))
+            .then_with(|| a.1 .0.total_cmp(&b.1 .0))
+            .then_with(|| a.1 .1.total_cmp(&b.1 .1))
     });
     Ok(pairs)
 }
@@ -268,8 +278,8 @@ pub fn wasserstein_distance(
     let mut cost = vec![vec![0.0f64; size]; size];
     for i in 0..n1 {
         for j in 0..n2 {
-            cost[i][j] = (finite_a[i].0 - finite_b[j].0).abs()
-                + (finite_a[i].1 - finite_b[j].1).abs();
+            cost[i][j] =
+                (finite_a[i].0 - finite_b[j].0).abs() + (finite_a[i].1 - finite_b[j].1).abs();
         }
     }
     for i in 0..n1 {
@@ -464,7 +474,10 @@ pub fn mapper_algorithm(
                 },
             );
             for member in members {
-                point_to_nodes.entry(member).or_default().push(node_id.clone());
+                point_to_nodes
+                    .entry(member)
+                    .or_default()
+                    .push(node_id.clone());
             }
         }
     }
@@ -551,7 +564,7 @@ fn single_linkage_labels(points: &[Vec<f64>]) -> Vec<i64> {
         return vec![0; count];
     }
     distances.sort_by(f64::total_cmp);
-    let median = if distances.len() % 2 == 0 {
+    let median = if distances.len().is_multiple_of(2) {
         let mid = distances.len() / 2;
         (distances[mid - 1] + distances[mid]) / 2.0
     } else {
@@ -716,7 +729,10 @@ pub fn find_target_topologically(
             continue;
         }
         let persistence = compute_persistence_homology(&local_cloud, 1000.0)?;
-        let barcode: Vec<Interval> = persistence.into_iter().map(|(_, interval)| interval).collect();
+        let barcode: Vec<Interval> = persistence
+            .into_iter()
+            .map(|(_, interval)| interval)
+            .collect();
         let distance = wasserstein_distance(&barcode, expected_layout)?;
         if distance < best_distance {
             best_distance = distance;
@@ -749,7 +765,11 @@ impl DomNode {
 
     /// Total node count including descendants.
     pub fn count_nodes(&self) -> usize {
-        1 + self.children.iter().map(DomNode::count_nodes).sum::<usize>()
+        1 + self
+            .children
+            .iter()
+            .map(DomNode::count_nodes)
+            .sum::<usize>()
     }
 }
 
@@ -766,13 +786,12 @@ pub fn prune_dom_tree(root: &DomNode) -> Option<DomNode> {
     if IGNORED_TAGS.contains(&root.tag.as_str()) {
         return None;
     }
-    let pruned_children: Vec<DomNode> = root
-        .children
-        .iter()
-        .filter_map(prune_dom_tree)
-        .collect();
+    let pruned_children: Vec<DomNode> = root.children.iter().filter_map(prune_dom_tree).collect();
 
-    if matches!(root.tag.as_str(), "DIV" | "SPAN") && root.text.is_empty() && pruned_children.len() == 1 {
+    if matches!(root.tag.as_str(), "DIV" | "SPAN")
+        && root.text.is_empty()
+        && pruned_children.len() == 1
+    {
         return pruned_children.into_iter().next();
     }
 
@@ -820,22 +839,26 @@ pub fn calculate_subtree_simhash(node: &DomNode) -> u64 {
     }
     for feature in &features {
         let bits = hash_to_bits(feature);
-        for i in 0..64 {
-            vector[i] += bits[i];
+        for (slot, bit) in vector.iter_mut().zip(bits.iter()) {
+            *slot += *bit;
         }
     }
     for child in &node.children {
         let child_hash = calculate_subtree_simhash(child);
-        for i in 0..64 {
-            let bit = if (child_hash >> i) & 1 == 1 { 1 } else { -1 };
-            vector[i] += bit * 2;
+        for (bit_index, slot) in vector.iter_mut().enumerate() {
+            let bit = if (child_hash >> bit_index) & 1 == 1 {
+                1
+            } else {
+                -1
+            };
+            *slot += bit * 2;
         }
     }
 
     let mut result = 0u64;
-    for i in 0..64 {
-        if vector[i] > 0 {
-            result |= 1 << i;
+    for (bit_index, value) in vector.iter().enumerate() {
+        if *value > 0 {
+            result |= 1 << bit_index;
         }
     }
     result
@@ -874,11 +897,7 @@ pub fn zss_tree_edit_distance(left: &DomNode, right: &DomNode) -> f64 {
         return approximate_tree_edit_distance(left, right);
     }
 
-    fn postorder(
-        node: &DomNode,
-        nodes: &mut Vec<(String, String)>,
-        leftmost: &mut Vec<usize>,
-    ) {
+    fn postorder(node: &DomNode, nodes: &mut Vec<(String, String)>, leftmost: &mut Vec<usize>) {
         let mut child_indices: Vec<usize> = Vec::new();
         for child in &node.children {
             postorder(child, nodes, leftmost);
@@ -917,7 +936,11 @@ pub fn zss_tree_edit_distance(left: &DomNode, right: &DomNode) -> f64 {
     let insert_cost = 1.0f64;
     let rename_cost = |a: &(String, String), b: &(String, String)| -> f64 {
         if a.0 == b.0 {
-            if a.1 == b.1 { 0.0 } else { 0.5 }
+            if a.1 == b.1 {
+                0.0
+            } else {
+                0.5
+            }
         } else {
             1.0
         }
@@ -971,8 +994,8 @@ pub fn zss_tree_edit_distance(left: &DomNode, right: &DomNode) -> f64 {
                     if leftmost_a[index_a] == l_i && leftmost_b[index_b] == l_j {
                         let cost_delete = forest[x - 1][y] + delete_cost;
                         let cost_insert = forest[x][y - 1] + insert_cost;
-                        let cost_rename =
-                            forest[x - 1][y - 1] + rename_cost(&nodes_a[index_a], &nodes_b[index_b]);
+                        let cost_rename = forest[x - 1][y - 1]
+                            + rename_cost(&nodes_a[index_a], &nodes_b[index_b]);
                         forest[x][y] = cost_delete.min(cost_insert).min(cost_rename);
                         tree_distance.insert((index_a, index_b), forest[x][y]);
                     } else {

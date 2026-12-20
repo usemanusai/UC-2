@@ -157,7 +157,12 @@ impl AppConfig {
     /// Mirrors `_load_from_settings`: unknown keys are ignored, blank values
     /// fall back to the default, and numeric fields are parsed defensively.
     pub fn apply_settings(&mut self, settings: &HashMap<String, String>) {
-        let get = |key: &str| settings.get(key).map(|v| v.trim()).filter(|v| !v.is_empty());
+        let get = |key: &str| {
+            settings
+                .get(key)
+                .map(|v| v.trim())
+                .filter(|v| !v.is_empty())
+        };
 
         if let Some(raw) = get("openrouter_api_keys") {
             self.openrouter_keys = parse_list(raw);
@@ -165,7 +170,8 @@ impl AppConfig {
         if let Some(v) = get("preferred_model") {
             self.preferred_model = v.to_string();
         }
-        self.claude_proxy_enabled = parse_bool(get("claude_proxy_enabled")).unwrap_or(self.claude_proxy_enabled);
+        self.claude_proxy_enabled =
+            parse_bool(get("claude_proxy_enabled")).unwrap_or(self.claude_proxy_enabled);
         if let Some(v) = get("claude_proxy_url") {
             self.claude_proxy_url = v.to_string();
         }
@@ -196,7 +202,8 @@ impl AppConfig {
         if let Some(v) = settings.get("captcha_api_key") {
             self.captcha_api_key = v.trim().to_string();
         }
-        self.use_rekt_captcha = parse_bool(get("use_rekt_captcha")).unwrap_or(self.use_rekt_captcha);
+        self.use_rekt_captcha =
+            parse_bool(get("use_rekt_captcha")).unwrap_or(self.use_rekt_captcha);
 
         if let Some(v) = get("proxy_mode") {
             self.proxy_mode = ProxyMode::parse(v);
@@ -262,8 +269,7 @@ pub fn parse_list(raw: &str) -> Vec<String> {
         return Vec::new();
     }
     let separator = if raw.contains('\n') { '\n' } else { ',' };
-    raw
-        .split(separator)
+    raw.split(separator)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
@@ -331,10 +337,13 @@ pub fn parse_settings_document(text: &str) -> Result<HashMap<String, String>, Uc
                     "line {} is not a key=value pair: {line}",
                     line_no + 1
                 )))
-            },
+            }
         };
         if key.is_empty() {
-            return Err(UcError::Config(format!("line {} has an empty key", line_no + 1)));
+            return Err(UcError::Config(format!(
+                "line {} has an empty key",
+                line_no + 1
+            )));
         }
         out.insert(key.to_string(), value.to_string());
     }

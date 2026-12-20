@@ -22,9 +22,10 @@ use crate::error::UcResult;
 pub const MAX_CONSECUTIVE_FAILURES: u32 = 3;
 
 /// Rotation strategy (`"Static Proxies"` = round-robin, else random).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RotationMode {
     /// Cycle through the list in insertion order.
+    #[default]
     Static,
     /// Pick a random live proxy for every request.
     Rotating,
@@ -108,7 +109,9 @@ pub fn host_of(proxy: &str) -> Option<String> {
         rest.split(']').next().unwrap_or_default()
     } else {
         match host_port.rsplit_once(':') {
-            Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => host,
+            Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => {
+                host
+            }
             _ => host_port,
         }
     };
@@ -126,12 +129,6 @@ struct RotatorState {
     mode: RotationMode,
     index: usize,
     failures: std::collections::HashMap<String, u32>,
-}
-
-impl Default for RotationMode {
-    fn default() -> Self {
-        RotationMode::Static
-    }
 }
 
 /// Thread-safe proxy rotator.
@@ -197,7 +194,9 @@ impl ProxyRotator {
         let mut alive: Vec<String> = state
             .proxies
             .iter()
-            .filter(|p| state.failures.get(p.as_str()).copied().unwrap_or(0) < MAX_CONSECUTIVE_FAILURES)
+            .filter(|p| {
+                state.failures.get(p.as_str()).copied().unwrap_or(0) < MAX_CONSECUTIVE_FAILURES
+            })
             .cloned()
             .collect();
 
@@ -272,11 +271,7 @@ impl ProxyRotator {
 
     /// True when at least one valid proxy is loaded.
     pub fn is_loaded(&self) -> bool {
-        self
-            .loaded
-            .lock()
-            .map(|flag| *flag)
-            .unwrap_or(false)
+        self.loaded.lock().map(|flag| *flag).unwrap_or(false)
     }
 
     /// Number of loaded proxies.
@@ -427,8 +422,7 @@ impl ProxySourceWorker {
         let accepted = self.rotator.load(&proxies, self.proxy_mode);
         info!(
             "ProxySourceWorker loaded {} proxies from {}",
-            accepted,
-            self.source_url
+            accepted, self.source_url
         );
         Ok(())
     }

@@ -93,9 +93,7 @@ impl ChromeDriverUpdater {
         };
 
         let Some(chrome_version) = chrome_major_version(&binary) else {
-            tracing::warn!(
-                "[DriverUpdater] Cannot detect Chrome version; skipping driver update."
-            );
+            tracing::warn!("[DriverUpdater] Cannot detect Chrome version; skipping driver update.");
             return Ok(None);
         };
         tracing::info!("[DriverUpdater] Detected Chrome major version: {chrome_version}");
@@ -224,10 +222,7 @@ fn prewarmed() -> &'static Mutex<Option<PathBuf>> {
 /// The driver resolved by [`prewarm_chromedriver`], when it is still on disk.
 pub fn cached_chromedriver() -> Option<PathBuf> {
     let guard = prewarmed().lock().ok()?;
-    guard
-        .as_ref()
-        .filter(|path| path.is_file())
-        .cloned()
+    guard.as_ref().filter(|path| path.is_file()).cloned()
 }
 
 /// Resolve and cache a chromedriver path once, before a run's account loop.
@@ -242,26 +237,30 @@ pub fn cached_chromedriver() -> Option<PathBuf> {
 /// this; it exists for callers that attach a Selenium-compatible driver.
 pub async fn prewarm_chromedriver() -> Option<PathBuf> {
     if let Some(cached) = cached_chromedriver() {
-        tracing::info!("[Prewarm] Chromedriver already cached: {}", cached.display());
+        tracing::info!(
+            "[Prewarm] Chromedriver already cached: {}",
+            cached.display()
+        );
         return Some(cached);
     }
 
     tracing::info!("[Prewarm] Resolving chromedriver path before account loop (30s timeout)...");
     let resolved = match ChromeDriverUpdater::new(None) {
-        Ok(updater) => match tokio::time::timeout(PREWARM_TIMEOUT, updater.ensure_driver(false)).await
-        {
-            Ok(Ok(path)) => path,
-            Ok(Err(error)) => {
-                tracing::warn!("[Prewarm] Driver resolution error: {error}. Searching PATH.");
-                None
-            }
-            Err(_) => {
-                tracing::warn!(
+        Ok(updater) => {
+            match tokio::time::timeout(PREWARM_TIMEOUT, updater.ensure_driver(false)).await {
+                Ok(Ok(path)) => path,
+                Ok(Err(error)) => {
+                    tracing::warn!("[Prewarm] Driver resolution error: {error}. Searching PATH.");
+                    None
+                }
+                Err(_) => {
+                    tracing::warn!(
                     "[Prewarm] Driver resolution timed out. Will retry at first browser launch."
                 );
-                return None;
+                    return None;
+                }
             }
-        },
+        }
         Err(error) => {
             tracing::warn!("[Prewarm] Driver updater unavailable: {error}. Searching PATH.");
             None
@@ -272,7 +271,10 @@ pub async fn prewarm_chromedriver() -> Option<PathBuf> {
         if let Ok(mut guard) = prewarmed().lock() {
             *guard = Some(path.clone());
         }
-        tracing::info!("[Prewarm] Chromedriver resolved and cached: {}", path.display());
+        tracing::info!(
+            "[Prewarm] Chromedriver resolved and cached: {}",
+            path.display()
+        );
         return Some(path);
     }
 
@@ -336,9 +338,15 @@ pub fn purge_driver_caches() -> Vec<PathBuf> {
             continue;
         }
         if let Err(error) = std::fs::create_dir_all(&cache) {
-            tracing::warn!("[DriverCache] Recreating {} failed: {error}", cache.display());
+            tracing::warn!(
+                "[DriverCache] Recreating {} failed: {error}",
+                cache.display()
+            );
         }
-        tracing::info!("[DriverCache] Full purge of cache directory: {}", cache.display());
+        tracing::info!(
+            "[DriverCache] Full purge of cache directory: {}",
+            cache.display()
+        );
         purged.push(cache);
     }
     purged
@@ -489,8 +497,9 @@ mod tests {
 
     #[test]
     fn platform_key_is_known_value() {
-        assert!(["win64", "linux64", "mac-x64", "mac-arm64"]
-            .contains(&chrome_for_testing_platform()));
+        assert!(
+            ["win64", "linux64", "mac-x64", "mac-arm64"].contains(&chrome_for_testing_platform())
+        );
         assert!(!driver_executable_name().is_empty());
     }
 
@@ -539,15 +548,10 @@ mod tests {
         let updater = ChromeDriverUpdater::new(None)
             .expect("updater")
             .with_cache_dir(dir.path().join("cache"));
-        let archive = zip_with(&[(
-            "chromedriver-linux64/chromedriver",
-            b"binary".as_slice(),
-        )]);
+        let archive = zip_with(&[("chromedriver-linux64/chromedriver", b"binary".as_slice())]);
         if driver_executable_name() != "chromedriver" {
-            let archive = zip_with(&[(
-                "chromedriver-win64/chromedriver.exe",
-                b"binary".as_slice(),
-            )]);
+            let archive =
+                zip_with(&[("chromedriver-win64/chromedriver.exe", b"binary".as_slice())]);
             let installed = updater.install_archive(&archive).expect("install");
             assert!(installed.is_file());
             assert_eq!(std::fs::read(&installed).expect("read"), b"binary");
@@ -556,7 +560,11 @@ mod tests {
             assert!(installed.is_file());
             assert_eq!(std::fs::read(&installed).expect("read"), b"binary");
         }
-        assert!(!dir.path().join("cache").join(format!("{}.tmp", driver_executable_name())).exists());
+        assert!(!dir
+            .path()
+            .join("cache")
+            .join(format!("{}.tmp", driver_executable_name()))
+            .exists());
     }
 
     #[test]
@@ -569,7 +577,11 @@ mod tests {
         assert_eq!(cached_chromedriver(), Some(driver.clone()));
 
         std::fs::remove_file(&driver).expect("remove");
-        assert_eq!(cached_chromedriver(), None, "a deleted driver must not stay cached");
+        assert_eq!(
+            cached_chromedriver(),
+            None,
+            "a deleted driver must not stay cached"
+        );
 
         cache_chromedriver(Some(dir.path().join("absent.exe")));
         assert_eq!(cached_chromedriver(), None);

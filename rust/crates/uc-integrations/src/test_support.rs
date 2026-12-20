@@ -140,11 +140,13 @@ pub fn npx_shim(dir: &std::path::Path) -> std::path::PathBuf {
     use std::path::PathBuf;
     if cfg!(windows) {
         let path: PathBuf = dir.join("npx.cmd");
-        let content = ["@echo off",
+        let content = [
+            "@echo off",
             "if not \"%SNAPSHOT_OUT%\"==\"\" echo %SNAPSHOT_OUT%",
             "if not \"%ARGS_FILE%\"==\"\" echo %*>> \"%ARGS_FILE%\"",
-            "exit /b 0"]
-            .join("\r\n")
+            "exit /b 0",
+        ]
+        .join("\r\n")
             + "\r\n";
         std::fs::write(&path, content).expect("shim");
         path

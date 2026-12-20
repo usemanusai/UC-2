@@ -154,8 +154,7 @@ impl Mg1QueueMonitor {
 
     /// Log a service duration in seconds.
     pub fn record_service(&mut self, duration: Duration) {
-        self
-            .service_times
+        self.service_times
             .push_back(duration.as_secs_f64().max(1e-9));
         while self.service_times.len() > self.window_size {
             self.service_times.pop_front();
@@ -167,8 +166,14 @@ impl Mg1QueueMonitor {
         if self.arrival_times.len() < 5 || self.service_times.len() < 5 {
             return None;
         }
-        let first = *self.arrival_times.front().expect("arrival window is non-empty");
-        let last = *self.arrival_times.back().expect("arrival window is non-empty");
+        let first = *self
+            .arrival_times
+            .front()
+            .expect("arrival window is non-empty");
+        let last = *self
+            .arrival_times
+            .back()
+            .expect("arrival window is non-empty");
         let span = last.saturating_duration_since(first).as_secs_f64();
         if span <= 0.0 {
             return None;
@@ -190,8 +195,7 @@ impl Mg1QueueMonitor {
         if rho < self.target_utilization {
             return Duration::ZERO;
         }
-        let mean_service =
-            self.service_times.iter().sum::<f64>() / self.service_times.len() as f64;
+        let mean_service = self.service_times.iter().sum::<f64>() / self.service_times.len() as f64;
         let overflow = rho - self.target_utilization;
         let delay = mean_service * (overflow / (1.0 - rho).max(0.01));
         Duration::from_secs_f64(delay.min(2.0))
@@ -219,11 +223,9 @@ impl LockFreeStateDb {
         }
         let conn = Connection::open(path)
             .map_err(|e| MathError::Database(format!("open {}: {e}", path.display())))?;
-        conn
-            .execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
             .map_err(|e| MathError::Database(format!("WAL initialisation failed: {e}")))?;
-        conn
-            .close()
+        conn.close()
             .map_err(|(_, e)| MathError::Database(format!("close after WAL init: {e}")))?;
         Ok(Self {
             db_path: path.to_path_buf(),
@@ -246,7 +248,11 @@ impl LockFreeStateDb {
     /// Backoff is `5 ms · 2^attempt` plus up to 10 ms of jitter, matching the
     /// Python scheduler, and the M/G/1 monitor may add up to 2 s of throttling
     /// before the first attempt.
-    pub fn run_concurrent_write<T, F>(&mut self, write: F, max_retries: usize) -> Result<T, MathError>
+    pub fn run_concurrent_write<T, F>(
+        &mut self,
+        write: F,
+        max_retries: usize,
+    ) -> Result<T, MathError>
     where
         F: FnMut(&Connection) -> Result<T, MathError>,
     {
@@ -273,19 +279,16 @@ impl LockFreeStateDb {
 
             let concurrent = conn.execute_batch("BEGIN CONCURRENT;");
             if concurrent.is_err() {
-                conn
-                    .execute_batch("BEGIN;")
+                conn.execute_batch("BEGIN;")
                     .map_err(|e| MathError::Database(e.to_string()))?;
             }
 
             match write(&conn) {
                 Ok(value) => {
-                    conn
-                        .execute_batch("COMMIT;")
+                    conn.execute_batch("COMMIT;")
                         .map_err(|e| MathError::Database(e.to_string()))?;
                     let _ = conn.close();
-                    self
-                        .monitor
+                    self.monitor
                         .record_service(Instant::now().saturating_duration_since(started));
                     return Ok(value);
                 }

@@ -222,7 +222,11 @@ pub fn build_arguments(options: &LaunchOptions, port: u16) -> Vec<String> {
     arguments.push("--disable-dev-shm-usage".to_string());
     arguments.push("--ignore-certificate-errors".to_string());
 
-    if options.headless && !arguments.iter().any(|argument| argument.contains("headless")) {
+    if options.headless
+        && !arguments
+            .iter()
+            .any(|argument| argument.contains("headless"))
+    {
         arguments.push("--headless=new".to_string());
         arguments.push("--disable-gpu".to_string());
         arguments.push("--no-sandbox".to_string());
@@ -266,7 +270,9 @@ mod tests {
         ] {
             assert!(arguments.iter().any(|argument| argument == flag), "{flag}");
         }
-        assert!(!arguments.iter().any(|argument| argument.contains("headless")));
+        assert!(!arguments
+            .iter()
+            .any(|argument| argument.contains("headless")));
     }
 
     #[test]
@@ -274,7 +280,9 @@ mod tests {
         let mut options = options();
         options.headless = true;
         let arguments = build_arguments(&options, 1);
-        assert!(arguments.iter().any(|argument| argument == "--headless=new"));
+        assert!(arguments
+            .iter()
+            .any(|argument| argument == "--headless=new"));
         assert!(arguments.iter().any(|argument| argument == "--disable-gpu"));
         assert!(arguments.iter().any(|argument| argument == "--no-sandbox"));
     }
@@ -291,10 +299,17 @@ mod tests {
         ];
         let arguments = build_arguments(&options, 4444);
         assert!(!arguments.iter().any(|argument| argument.contains("9222")));
-        assert!(!arguments.iter().any(|argument| argument == "--user-data-dir=C:/other"));
-        assert!(!arguments.iter().any(|argument| argument == "--profile-directory=Other"));
+        assert!(!arguments
+            .iter()
+            .any(|argument| argument == "--user-data-dir=C:/other"));
+        assert!(!arguments
+            .iter()
+            .any(|argument| argument == "--profile-directory=Other"));
         assert_eq!(
-            arguments.iter().filter(|argument| *argument == "--lang=en-US").count(),
+            arguments
+                .iter()
+                .filter(|argument| *argument == "--lang=en-US")
+                .count(),
             1
         );
     }
@@ -310,7 +325,9 @@ mod tests {
         extension.start_url = Some("chrome-extension://abc/welcome.html".to_string());
         let arguments = build_arguments(&extension, 1);
         assert_eq!(arguments.last().expect("blank"), "about:blank");
-        assert!(!arguments.iter().any(|argument| argument.starts_with("chrome-extension://")));
+        assert!(!arguments
+            .iter()
+            .any(|argument| argument.starts_with("chrome-extension://")));
     }
 
     #[test]
@@ -327,10 +344,7 @@ mod tests {
         ));
         assert!(!redirects_default_profile(Path::new(""), default));
         assert!(
-            redirects_default_profile(
-                &default.join("Default").join(".."),
-                default
-            ),
+            redirects_default_profile(&default.join("Default").join(".."), default),
             "parent components must not bypass the guard"
         );
     }
@@ -350,6 +364,8 @@ mod tests {
         // The default is derived from the installation root; only the shape is
         // asserted here so the test stays environment-independent.
         let root = default_automation_root();
-        assert!(root.ends_with("_uc_isolation") || std::env::var_os("UC_AUTOMATION_PROFILE").is_some());
+        assert!(
+            root.ends_with("_uc_isolation") || std::env::var_os("UC_AUTOMATION_PROFILE").is_some()
+        );
     }
 }

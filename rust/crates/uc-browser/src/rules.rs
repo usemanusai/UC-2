@@ -346,7 +346,9 @@ async fn basic_click(page: &mut impl AutomationPage, actions: &Value) {
         if !fallback {
             page.log(
                 LogLevel::Warning,
-                &format!("[Action] Click action failed for '{selector}'; JS fallback did not land."),
+                &format!(
+                    "[Action] Click action failed for '{selector}'; JS fallback did not land."
+                ),
             );
         }
     }
@@ -413,7 +415,10 @@ async fn basic_type(page: &mut impl AutomationPage, actions: &Value, ctx: &RuleC
         return;
     }
     let value = ctx.resolve(&text_field(action, "value"));
-    page.log(LogLevel::Info, &format!("[Action] Typing into '{selector}'..."));
+    page.log(
+        LogLevel::Info,
+        &format!("[Action] Typing into '{selector}'..."),
+    );
     let _ = clear_value(page, &selector).await;
     if type_text(page, &selector, &value).await.unwrap_or(false) {
         return;
@@ -584,7 +589,10 @@ async fn logic_js(page: &mut impl AutomationPage, actions: &Value) {
     if !flag(action, "enabled") || code.is_empty() {
         return;
     }
-    page.log(LogLevel::Info, "[Action] Logic: Evaluating custom JavaScript...");
+    page.log(
+        LogLevel::Info,
+        "[Action] Logic: Evaluating custom JavaScript...",
+    );
     match page.js(&code).await {
         Ok(value) if !value.is_null() && value != Value::Bool(false) => {
             page.log(LogLevel::Info, &format!("[JS Return] {value}"));
@@ -636,10 +644,7 @@ where
         {"role": "user", "content": resolved},
     ]);
     let model = (!model_override.is_empty()).then_some(model_override.as_str());
-    let response = match ai
-        .chat(messages, model, max_tokens, temperature)
-        .await
-    {
+    let response = match ai.chat(messages, model, max_tokens, temperature).await {
         Ok(response) => response,
         Err(error) => {
             page.log(
@@ -846,10 +851,7 @@ async fn shadow_dom(page: &mut impl AutomationPage, actions: &Value, ctx: &RuleC
     return true;
 }})()"#
     );
-    let found = match page.js(&pierce).await {
-        Ok(Value::Bool(true)) => true,
-        _ => false,
-    };
+    let found = matches!(page.js(&pierce).await, Ok(Value::Bool(true)));
     if !found {
         page.log(
             LogLevel::Warning,
@@ -1181,7 +1183,9 @@ async fn multi_tab(page: &mut impl AutomationPage, actions: &Value, ctx: &mut Ru
         }
 
         if close_after {
-            if let Err(message) = page.cdp("Target.closeTarget", json!({"targetId": new_target})).await
+            if let Err(message) = page
+                .cdp("Target.closeTarget", json!({"targetId": new_target}))
+                .await
             {
                 page.log(
                     LogLevel::Warning,
@@ -1256,7 +1260,10 @@ async fn navigate_to(page: &mut impl AutomationPage, actions: &Value, ctx: &Rule
         return;
     }
     if let Err(error) = page.go(&destination).await {
-        page.log(LogLevel::Error, &format!("[Action 19] Navigate error: {error}"));
+        page.log(
+            LogLevel::Error,
+            &format!("[Action 19] Navigate error: {error}"),
+        );
         return;
     }
     if !wait_load {
@@ -1332,7 +1339,9 @@ async fn current_target_id(page: &mut impl AutomationPage) -> Option<String> {
         .iter()
         .filter(|info| info.get("type").and_then(Value::as_str) == Some("page"))
         .filter(|info| {
-            info.get("attached").and_then(Value::as_bool).unwrap_or(false)
+            info.get("attached")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
                 || info.get("url").is_some()
         })
         .find(|info| {

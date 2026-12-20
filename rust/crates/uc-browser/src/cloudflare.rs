@@ -283,7 +283,10 @@ pub enum SolveOutcome {
 impl SolveOutcome {
     /// Whether the page is usable after the call.
     pub fn is_clear(&self) -> bool {
-        matches!(self, SolveOutcome::NotDetected | SolveOutcome::Solved { .. })
+        matches!(
+            self,
+            SolveOutcome::NotDetected | SolveOutcome::Solved { .. }
+        )
     }
 }
 
@@ -328,10 +331,7 @@ pub fn find_challenge_frame(tree: &Value) -> Option<String> {
     let frame = node.get("frame")?;
     let url = frame.get("url").and_then(Value::as_str).unwrap_or_default();
     if url.contains(CHALLENGE_HOST) || url.contains(CHALLENGE_PATH) {
-        return frame
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::to_string);
+        return frame.get("id").and_then(Value::as_str).map(str::to_string);
     }
     for child in node
         .get("childFrames")
@@ -406,7 +406,9 @@ async fn click_in_frame<P: AutomationPage>(page: &mut P) -> bool {
     };
     tracing::debug!("[CloudflareSolver] Frame tree: {tree}");
     let Some(frame_id) = find_challenge_frame(&tree) else {
-        tracing::warn!("[CloudflareSolver] [WARNING] CDP: Could not find Turnstile frame in frame tree.");
+        tracing::warn!(
+            "[CloudflareSolver] [WARNING] CDP: Could not find Turnstile frame in frame tree."
+        );
         return false;
     };
     tracing::info!("[CloudflareSolver] [INFO] CDP: Found Turnstile frame: {frame_id}");
@@ -527,9 +529,7 @@ pub async fn solve_turnstile<P: AutomationPage>(
 ) -> SolveOutcome {
     let attempts = options.max_attempts.max(1);
     for attempt in 1..=attempts {
-        tracing::info!(
-            "[CloudflareSolver] [INFO] Turnstile solve attempt {attempt}/{attempts}..."
-        );
+        tracing::info!("[CloudflareSolver] [INFO] Turnstile solve attempt {attempt}/{attempts}...");
         if !has_turnstile_iframe(page).await {
             tracing::warn!("[CloudflareSolver] [WARNING] Turnstile iframe not found.");
             page.pause(options.attempt_delay.as_millis() as u64).await;
@@ -606,8 +606,7 @@ pub async fn solve_interstitial<P: AutomationPage>(
                 .and_then(|value| value.as_str().map(str::to_string))
                 .unwrap_or_default()
                 .to_lowercase();
-            if !source.contains(INTERSTITIAL_SOURCE_MARKERS[0])
-                && !source.contains(CHALLENGE_HOST)
+            if !source.contains(INTERSTITIAL_SOURCE_MARKERS[0]) && !source.contains(CHALLENGE_HOST)
             {
                 tracing::info!(
                     "[CloudflareSolver] [INFO] Interstitial challenge resolved successfully!"
@@ -639,7 +638,9 @@ pub async fn solve_cloudflare_challenge<P: AutomationPage>(
     // user-gesture event trail; without it Cloudflare scores the click as
     // synthetic. Failure is non-fatal.
     if !crate::hid::IsTrustedPatcher::inject(page).await {
-        tracing::warn!("[CloudflareSolver] [WARNING] isTrusted patch not applied; clicking anyway.");
+        tracing::warn!(
+            "[CloudflareSolver] [WARNING] isTrusted patch not applied; clicking anyway."
+        );
     }
     match challenge {
         ChallengeType::Turnstile => solve_turnstile(page, options).await,
@@ -674,7 +675,10 @@ mod tests {
             challenge_from_signals("Login", "", true),
             Some(ChallengeType::Turnstile)
         );
-        assert_eq!(challenge_from_signals("Login", "<div>hello</div>", false), None);
+        assert_eq!(
+            challenge_from_signals("Login", "<div>hello</div>", false),
+            None
+        );
     }
 
     #[test]
@@ -723,7 +727,9 @@ mod tests {
         let mut page = ScriptedPage::new();
         // detect_challenge: title, source, iframe probe.
         page.push(Value::String("Login".to_string()));
-        page.push(Value::String("<div class=\"cf-turnstile\"></div>".to_string()));
+        page.push(Value::String(
+            "<div class=\"cf-turnstile\"></div>".to_string(),
+        ));
         page.push_bool(true);
         // solve loop: iframe present, the isTrusted patch, the frame tree, and
         // the isolated world.
@@ -811,7 +817,9 @@ mod tests {
     async fn an_interstitial_clears_once_the_title_and_source_are_clean() {
         let mut page = ScriptedPage::new();
         page.push(Value::String("Just a moment...".to_string()));
-        page.push(Value::String("<div class=\"cf-challenge-running\">".to_string()));
+        page.push(Value::String(
+            "<div class=\"cf-challenge-running\">".to_string(),
+        ));
         page.push_bool(false);
         // solve_interstitial: no widget, then the verification probes.
         page.push_bool(false);

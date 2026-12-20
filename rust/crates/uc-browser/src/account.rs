@@ -22,9 +22,7 @@ use crate::keyboard_nav::{is_overlay_present, tab_and_enter_dismiss, KeyboardNav
 use crate::locators::{
     find_in_frames, outer_html_in_all_frames, safe_find, text_in_all_frames, Located,
 };
-use crate::page::{
-    clear_value, element_png, type_text, AutomationPage, LogLevel, KEY_ENTER,
-};
+use crate::page::{clear_value, element_png, type_text, AutomationPage, LogLevel, KEY_ENTER};
 use uc_kernel::heuristics::{selectors_for, FieldKind};
 
 /// Poll interval used by the submit-time CAPTCHA wait.
@@ -379,15 +377,10 @@ where
     hooks
         .fire(page, "before_open_url", &account.email, &account.password)
         .await;
-    page.log(
-        LogLevel::Info,
-        &format!("Opening website: {website_link}"),
-    );
+    page.log(LogLevel::Info, &format!("Opening website: {website_link}"));
     if !crate::locators::ensure_session(page, website_link, 3).await {
         return CheckReport {
-            verdict: Verdict::Aborted(
-                "browser session could not be established".to_string(),
-            ),
+            verdict: Verdict::Aborted("browser session could not be established".to_string()),
             final_url: String::new(),
             diagnostics: Vec::new(),
         };
@@ -451,7 +444,9 @@ where
     .await
     {
         Ok(true) => {}
-        Ok(false) => aborted = Some("AI self-discovery failed to fill email field. Aborting.".to_string()),
+        Ok(false) => {
+            aborted = Some("AI self-discovery failed to fill email field. Aborting.".to_string())
+        }
         Err(error) => aborted = Some(error),
     }
 
@@ -478,7 +473,15 @@ where
             )
             .await;
 
-        solve_captcha_loop(page, solver, settings, &account.email, &account.password, hooks).await;
+        solve_captcha_loop(
+            page,
+            solver,
+            settings,
+            &account.email,
+            &account.password,
+            hooks,
+        )
+        .await;
 
         match fill_field(
             page,
@@ -662,12 +665,7 @@ async fn heuristic_find(page: &mut impl AutomationPage, kind: FieldKind) -> Opti
     None
 }
 
-async fn type_value(
-    page: &mut impl AutomationPage,
-    selector: &str,
-    value: &str,
-    human: bool,
-) {
+async fn type_value(page: &mut impl AutomationPage, selector: &str, value: &str, human: bool) {
     if !human {
         if type_text(page, selector, value).await.unwrap_or(false) {
             return;
@@ -771,10 +769,7 @@ async fn solve_captcha_loop<P, C, L>(
             }
         };
         let Some(solution) = solver.solve_image(image, &previous).await else {
-            page.log(
-                LogLevel::Warning,
-                "AI Solver failed to solve. Retrying...",
-            );
+            page.log(LogLevel::Warning, "AI Solver failed to solve. Retrying...");
             page.pause(2000).await;
             continue;
         };
@@ -791,10 +786,7 @@ async fn solve_captcha_loop<P, C, L>(
             .await
             .unwrap_or(false)
         {
-            page.log(
-                LogLevel::Warning,
-                "Failed to type CAPTCHA. Retrying...",
-            );
+            page.log(LogLevel::Warning, "Failed to type CAPTCHA. Retrying...");
             continue;
         }
         hooks.fire(page, "after_captcha", email, password).await;
@@ -839,10 +831,7 @@ pub async fn has_captcha_widget(page: &mut impl AutomationPage) -> bool {
 
 /// Wait, without a timeout like the reference, until a CAPTCHA token appears or
 /// the widget disappears.
-pub async fn wait_for_captcha_token(
-    page: &mut impl AutomationPage,
-    limit: Option<Duration>,
-) {
+pub async fn wait_for_captcha_token(page: &mut impl AutomationPage, limit: Option<Duration>) {
     if !has_captcha_widget(page).await {
         return;
     }
@@ -883,7 +872,10 @@ pub async fn wait_for_captcha_token(
         if !has_captcha_widget(page).await {
             return;
         }
-        if deadline.map(|deadline| Instant::now() >= deadline).unwrap_or(false) {
+        if deadline
+            .map(|deadline| Instant::now() >= deadline)
+            .unwrap_or(false)
+        {
             page.log(
                 LogLevel::Warning,
                 "[CAPTCHA] Token wait reached its configured limit; continuing without a token.",
@@ -1028,7 +1020,10 @@ async fn validate_link(
         LogLevel::Info,
         &format!(
             "[Static Link Validation] Checking for capture selectors: {:?} (timeout up to {}s)...",
-            selectors.iter().map(|(_, selector)| selector.clone()).collect::<Vec<_>>(),
+            selectors
+                .iter()
+                .map(|(_, selector)| selector.clone())
+                .collect::<Vec<_>>(),
             STATIC_VALIDATION_WINDOW.as_secs()
         ),
     );
@@ -1068,20 +1063,23 @@ async fn validate_link(
         }
     }
 
-    let prefix = format!(
-        "static_val_failed_{}",
-        email.replace('@', "_").replace('.', "_")
-    );
-    if let Some(folder) = settings.selectors.captures.iter().find_map(|(key, value)| {
-        (key == "results_folder").then(|| PathBuf::from(value))
-    }) {
+    let prefix = format!("static_val_failed_{}", email.replace(['@', '.'], "_"));
+    if let Some(folder) = settings
+        .selectors
+        .captures
+        .iter()
+        .find_map(|(key, value)| (key == "results_folder").then(|| PathBuf::from(value)))
+    {
         let _ = std::fs::create_dir_all(&folder);
         if let Ok(png) = page.screenshot_png().await {
             let path = folder.join(format!("{prefix}.png"));
             if std::fs::write(&path, png).is_ok() {
                 page.log(
                     LogLevel::Warning,
-                    &format!("[Diagnostics] Saved failure screenshot to: {}", path.display()),
+                    &format!(
+                        "[Diagnostics] Saved failure screenshot to: {}",
+                        path.display()
+                    ),
                 );
                 diagnostics.push(path);
             }
@@ -1171,10 +1169,15 @@ mod tests {
 
     #[test]
     fn step_delay_matches_the_reference_formula() {
-        let mut settings = CheckSettings::default();
-        settings.speed_percentage = 500.0;
+        let settings = CheckSettings {
+            speed_percentage: 500.0,
+            ..CheckSettings::default()
+        };
         assert_eq!(settings.step_delay_ms(), 30);
-        settings.speed_percentage = 0.0;
+        let settings = CheckSettings {
+            speed_percentage: 0.0,
+            ..CheckSettings::default()
+        };
         assert_eq!(settings.step_delay_ms(), 15_000);
     }
 
@@ -1277,7 +1280,7 @@ mod tests {
                 .all(|line| !line.contains("Cloudflare challenge")),
             "a clean page logs nothing about Cloudflare"
         );
-        assert_eq!(report.final_url.is_empty(), false);
+        assert!(!report.final_url.is_empty());
     }
 
     #[tokio::test]
@@ -1385,6 +1388,9 @@ mod tests {
             &mut hooks,
         )
         .await;
-        assert!(page.logs().iter().all(|line| !line.contains("CAPTCHA detected")));
+        assert!(page
+            .logs()
+            .iter()
+            .all(|line| !line.contains("CAPTCHA detected")));
     }
 }

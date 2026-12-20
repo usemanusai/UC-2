@@ -58,10 +58,15 @@ fn main() {
     let json_elapsed = start.elapsed();
     assert_eq!(read.len(), rows);
 
-    let csv_bytes = std::fs::metadata(&csv_path).map(|meta| meta.len()).unwrap_or(0);
+    let csv_bytes = std::fs::metadata(&csv_path)
+        .map(|meta| meta.len())
+        .unwrap_or(0);
 
     println!("rows        : {rows}");
-    println!("csv         : {:.4}s ({csv_bytes} bytes)", csv_elapsed.as_secs_f64());
+    println!(
+        "csv         : {:.4}s ({csv_bytes} bytes)",
+        csv_elapsed.as_secs_f64()
+    );
     println!("json        : {:.4}s", json_elapsed.as_secs_f64());
     if rows > 0 {
         println!(

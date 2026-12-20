@@ -199,7 +199,10 @@ impl OpenRouterClient {
                 .and_then(|message| message.get("content"))
                 .and_then(Value::as_str)
             else {
-                last_error = format!("Missing choices[0].message.content on attempt {}", attempt + 1);
+                last_error = format!(
+                    "Missing choices[0].message.content on attempt {}",
+                    attempt + 1
+                );
                 tracing::warn!("[OpenRouter] {last_error}");
                 self.backoff(attempt).await;
                 continue;
@@ -248,7 +251,8 @@ impl OpenRouterClient {
                     let body: Value = match response.json().await {
                         Ok(body) => body,
                         Err(error) => {
-                            last_error = format!("Bad response JSON on attempt {}: {error}", attempt + 1);
+                            last_error =
+                                format!("Bad response JSON on attempt {}: {error}", attempt + 1);
                             self.backoff(attempt).await;
                             continue;
                         }
@@ -546,7 +550,6 @@ mod tests {
         }
     }
 
-
     async fn raw_mock_server(responses: Vec<String>) -> MockServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("addr").port();
@@ -611,7 +614,10 @@ mod tests {
             parse_json_content("```\n{\"b\": 2}\n```").expect("json"),
             json!({"b": 2})
         );
-        assert_eq!(parse_json_content(" {\"c\": 3} ").expect("json"), json!({"c": 3}));
+        assert_eq!(
+            parse_json_content(" {\"c\": 3} ").expect("json"),
+            json!({"c": 3})
+        );
         assert!(parse_json_content("not json").is_err());
         assert!(parse_json_content("").is_err());
     }
@@ -619,10 +625,7 @@ mod tests {
     #[test]
     fn masks_keys_without_revealing_them() {
         assert_eq!(mask_key("short"), "***");
-        assert_eq!(
-            mask_key("sk-or-v1-abcdef123456"),
-            "sk-or-v1...3456"
-        );
+        assert_eq!(mask_key("sk-or-v1-abcdef123456"), "sk-or-v1...3456");
     }
 
     #[test]
@@ -675,7 +678,6 @@ mod tests {
         assert!(matches!(error, IntegrationError::JsonContent(_)));
         assert_eq!(server.authorizations().len(), 1);
     }
-
 
     #[test]
     fn truncated_response_bodies_are_retried() {

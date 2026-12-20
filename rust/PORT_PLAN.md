@@ -667,8 +667,17 @@ exports CSV, and exits 0.
   `persistence_bench` (Vietoris–Rips over a deterministic 200-point cloud),
   `csv_bench` (CSV and JSON export of a 10 000-row accounts table) and
   `message_bench` (P10-E5-T1). `cargo test` compiles them, so they cannot rot.
-- `P11-T4` (M) CI: fmt, clippy `-D warnings`, test matrix (Windows/Linux),
-  release build artifact.
+- ✅ `P11-T4` CI gates. A `lint` job runs `cargo fmt --all --check` and
+  `cargo clippy --workspace --all-targets -- -D warnings` on both platforms, the
+  `test` job keeps the matrix, and a `release` job builds `uc.exe`, zips it with
+  the three operator documents, and uploads it with a SHA-256 sidecar. Getting
+  to zero warnings meant formatting the tree (it had been hand-formatted slice
+  by slice) and 51 lint fixes, most of them real: the live-Chrome test lock was
+  a blocking mutex held across `await` in a current-thread runtime, where it
+  could deadlock instead of serialising; `collision_entropy` compared an unsigned
+  count against zero with `<= 0`, which clippy flags as an always-false branch;
+  and `uc rules run` had grown an eight-argument helper that is now a request
+  struct.
 - ✅ `P11-T5` Security pass recorded in `rust/SECURITY.md`: credential masking
   across every command that prints parsed input, encrypted settings and
   per-record database fields behind HMAC tokens, `SecureString` zeroizing its

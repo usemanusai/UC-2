@@ -84,7 +84,10 @@ pub fn find_chrome_binary() -> Option<PathBuf> {
         }
         if let Some(path) = registry_chrome_path() {
             if path.is_file() {
-                tracing::debug!("[DriverConfig] Found Chrome via registry at {}", path.display());
+                tracing::debug!(
+                    "[DriverConfig] Found Chrome via registry at {}",
+                    path.display()
+                );
                 return Some(path);
             }
         }
@@ -92,8 +95,14 @@ pub fn find_chrome_binary() -> Option<PathBuf> {
 
     #[cfg(not(windows))]
     {
-        for name in ["google-chrome", "google-chrome-stable", "chromium-browser", "chromium"] {
-            if let Some(output) = run_capture("which", &[name.to_string()], Duration::from_secs(5)) {
+        for name in [
+            "google-chrome",
+            "google-chrome-stable",
+            "chromium-browser",
+            "chromium",
+        ] {
+            if let Some(output) = run_capture("which", &[name.to_string()], Duration::from_secs(5))
+            {
                 let path = PathBuf::from(output.trim());
                 if path.is_file() {
                     tracing::debug!("[DriverConfig] Found Chrome at {}", path.display());
@@ -344,7 +353,10 @@ mod tests {
 
     #[test]
     fn parses_chrome_major_versions() {
-        assert_eq!(parse_major_version("124.0.6367.78"), Some("124".to_string()));
+        assert_eq!(
+            parse_major_version("124.0.6367.78"),
+            Some("124".to_string())
+        );
         assert_eq!(
             parse_major_version("Google Chrome 141.0.7390.55"),
             Some("141".to_string())

@@ -131,8 +131,9 @@ pub fn shell_command_with(clean: &[String], style: ChainStyle) -> String {
                 .collect();
             match style {
                 ChainStyle::AndAlso => lines.join(" && "),
-                ChainStyle::PowerShell51 => lines
-                    .join("; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "),
+                ChainStyle::PowerShell51 => {
+                    lines.join("; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; ")
+                }
             }
         }
     }
@@ -307,7 +308,11 @@ impl AgentBrowserRunner {
                     code: 1,
                 };
             }
-            let code = child.wait().ok().and_then(|status| status.code()).unwrap_or(1);
+            let code = child
+                .wait()
+                .ok()
+                .and_then(|status| status.code())
+                .unwrap_or(1);
             if code == 0 {
                 return CommandOutcome {
                     stdout,
@@ -451,10 +456,7 @@ pub fn workflow_commands(fields_sequence: &[Value]) -> (Vec<String>, Vec<String>
 
         if let Some(wait_action) = actions.and_then(|actions| actions.get("basic_wait")) {
             if wait_action.get("enabled").and_then(Value::as_bool) == Some(true) {
-                let milliseconds = wait_action
-                    .get("ms")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(500);
+                let milliseconds = wait_action.get("ms").and_then(Value::as_i64).unwrap_or(500);
                 commands.push(format!("wait {milliseconds}"));
             }
         }
@@ -680,7 +682,9 @@ pub fn capture_accessibility_tree(
         } else {
             install.stderr
         };
-        log(&format!("[Bridge] Warning: binary pre-warm failed: {detail}"));
+        log(&format!(
+            "[Bridge] Warning: binary pre-warm failed: {detail}"
+        ));
     }
 
     log(&format!(
@@ -799,7 +803,10 @@ mod tests {
             shell_command(&strings(&["--args", "x", "batch", "open"])),
             "npx -y agent-browser  open"
         );
-        assert_eq!(shell_command(&strings(&["--session"])), "npx -y agent-browser --session");
+        assert_eq!(
+            shell_command(&strings(&["--session"])),
+            "npx -y agent-browser --session"
+        );
         assert_eq!(shell_command(&[]), "npx -y agent-browser ");
     }
 
@@ -860,7 +867,10 @@ mod tests {
             })],
         };
         let plan = capture_plan(&options);
-        assert_eq!(plan.close_session, strings(&["--session", SESSION_NAME, "close"]));
+        assert_eq!(
+            plan.close_session,
+            strings(&["--session", SESSION_NAME, "close"])
+        );
         assert_eq!(plan.close_all, strings(&["close", "--all"]));
         assert_eq!(plan.install, strings(&["install"]));
 
@@ -884,7 +894,14 @@ mod tests {
 
     fn options_prelude(options: &CaptureOptions) -> Vec<String> {
         let mut prelude = strings(&["--session", SESSION_NAME]);
-        prelude.push(if options.headless { "--headless" } else { "--headed" }.to_string());
+        prelude.push(
+            if options.headless {
+                "--headless"
+            } else {
+                "--headed"
+            }
+            .to_string(),
+        );
         prelude.push("--proxy".to_string());
         prelude.push(options.proxy.clone().unwrap_or_default());
         prelude.push("--user-agent".to_string());
@@ -909,7 +926,6 @@ mod tests {
         assert!(!open.contains("chrome://extensions"));
         assert!(open.contains("--headed"));
     }
-
 
     #[test]
     fn powershell_51_chain_rewrites_and_short_circuits() {
@@ -989,7 +1005,10 @@ mod tests {
             parse_snapshot("{\"text\": \"@e2 link\"}").as_deref(),
             Some("@e2 link")
         );
-        assert_eq!(parse_snapshot("\"@e3 textbox\"").as_deref(), Some("@e3 textbox"));
+        assert_eq!(
+            parse_snapshot("\"@e3 textbox\"").as_deref(),
+            Some("@e3 textbox")
+        );
         assert_eq!(parse_snapshot("plain tree").as_deref(), Some("plain tree"));
         assert_eq!(parse_snapshot("{}"), None);
         assert_eq!(parse_snapshot("   "), None);
@@ -1009,14 +1028,22 @@ mod tests {
         let messages = std::sync::Mutex::new(Vec::new());
         let log = |message: &str| messages.lock().expect("lock").push(message.to_string());
 
-        assert!(patch_rektcaptcha_defaults(&ext, "Reviews-rektCaptcha", &log));
+        assert!(patch_rektcaptcha_defaults(
+            &ext,
+            "Reviews-rektCaptcha",
+            &log
+        ));
         assert_eq!(
             std::fs::read_to_string(&background).expect("read"),
             "const d={recaptcha_auto_open:!0,recaptcha_auto_solve:!0};"
         );
         assert!(patch_rektcaptcha_defaults(&ext, "rektcaptcha", &log));
         assert!(!patch_rektcaptcha_defaults(&ext, "other-extension", &log));
-        assert!(!patch_rektcaptcha_defaults(dir.path().join("missing"), "rektcaptcha", &log));
+        assert!(!patch_rektcaptcha_defaults(
+            dir.path().join("missing"),
+            "rektcaptcha",
+            &log
+        ));
         let messages = messages.lock().expect("lock");
         assert!(messages
             .iter()
@@ -1083,7 +1110,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         npx_shim(dir.path());
         let out_file = dir.path().join("out.txt");
-        let runner = shimmed_runner(dir.path()).with_env("OUT_FILE", out_file.display().to_string());
+        let runner =
+            shimmed_runner(dir.path()).with_env("OUT_FILE", out_file.display().to_string());
 
         let ok = runner.run(&strings(&["install"]), Duration::from_secs(20), None, None);
         assert_eq!(ok.code, 0, "{ok:?}");
@@ -1107,7 +1135,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         npx_shim(dir.path());
         let runner = shimmed_runner(dir.path()).with_env("SLOW", "1");
-        let outcome = runner.run(&strings(&["install"]), Duration::from_millis(300), None, None);
+        let outcome = runner.run(
+            &strings(&["install"]),
+            Duration::from_millis(300),
+            None,
+            None,
+        );
         assert_eq!(outcome.code, 1);
     }
 }

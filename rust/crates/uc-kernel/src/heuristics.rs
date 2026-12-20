@@ -79,7 +79,9 @@ impl ErrorKind {
     /// Parse a CLI or settings string.
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_lowercase().replace('-', "_").as_str() {
-            "invalid_credentials" | "invalid" | "credentials" => Some(ErrorKind::InvalidCredentials),
+            "invalid_credentials" | "invalid" | "credentials" => {
+                Some(ErrorKind::InvalidCredentials)
+            }
             "captcha_error" | "captcha" => Some(ErrorKind::CaptchaError),
             _ => None,
         }
@@ -120,8 +122,7 @@ impl ProbedElement {
 
     /// Whether this element is a password input.
     pub fn is_password_input(&self) -> bool {
-        self
-            .attribute("type")
+        self.attribute("type")
             .map(|value| value.eq_ignore_ascii_case("password"))
             .unwrap_or(false)
     }
@@ -383,7 +384,11 @@ impl HeuristicFinder {
                 continue;
             }
             let text = match element.text.trim() {
-                "" => element.attribute("innerText").unwrap_or("").trim().to_string(),
+                "" => element
+                    .attribute("innerText")
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
                 other => other.to_string(),
             };
             if text.is_empty() {

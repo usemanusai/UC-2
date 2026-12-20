@@ -6,9 +6,7 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum ReportingError {
     /// The requested table name is not a safe SQL identifier.
-    #[error(
-        "invalid table name {0:?}; table names must match [A-Za-z_][A-Za-z0-9_]*"
-    )]
+    #[error("invalid table name {0:?}; table names must match [A-Za-z_][A-Za-z0-9_]*")]
     InvalidTableName(String),
 
     /// SQLite rejected the connection or the query.

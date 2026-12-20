@@ -81,10 +81,7 @@ pub struct RenderVerdict {
 
 impl RenderVerdict {
     fn failed(risk: f64) -> Self {
-        Self {
-            valid: false,
-            risk,
-        }
+        Self { valid: false, risk }
     }
 }
 
@@ -176,17 +173,18 @@ async fn eval_in(
 }
 
 /// Search the main frame and then every subframe, depth first.
-pub async fn find_in_frames(
-    page: &mut impl AutomationPage,
-    selector: &str,
-) -> Option<Located> {
+pub async fn find_in_frames(page: &mut impl AutomationPage, selector: &str) -> Option<Located> {
     if selector.is_empty() {
         return None;
     }
     let frames = frame_tree(page).await;
-    let mut candidates: Vec<Option<FramePath>> =
-        vec![None; 1];
-    candidates.extend(frames.into_iter().filter(|frame| !frame.indexes.is_empty()).map(Some));
+    let mut candidates: Vec<Option<FramePath>> = vec![None; 1];
+    candidates.extend(
+        frames
+            .into_iter()
+            .filter(|frame| !frame.indexes.is_empty())
+            .map(Some),
+    );
     for frame in candidates {
         let exists = eval_in(
             page,
@@ -314,7 +312,7 @@ pub async fn topological_fallback(
     let (tags, template) = fallback_tags(description, selector);
     let query = tags
         .iter()
-        .map(|tag| format!("{tag}"))
+        .map(|tag| tag.to_string())
         .collect::<Vec<_>>()
         .join(",");
     const PATH_JS: &str = r#"
@@ -371,9 +369,7 @@ pub async fn topological_fallback(
         let Some(target_pruned) = target_pruned.as_ref() else {
             continue;
         };
-        let distance = (calculate_subtree_simhash(&candidate_pruned)
-            ^ target_hash)
-            .count_ones();
+        let distance = (calculate_subtree_simhash(&candidate_pruned) ^ target_hash).count_ones();
         if distance > MAX_SIMHASH_DISTANCE {
             continue;
         }
@@ -387,9 +383,7 @@ pub async fn topological_fallback(
         }
     }
     match best {
-        Some((distance, selector)) if distance < MAX_TDA_DISTANCE => {
-            Some(Located::main(selector))
-        }
+        Some((distance, selector)) if distance < MAX_TDA_DISTANCE => Some(Located::main(selector)),
         _ => None,
     }
 }
@@ -739,7 +733,8 @@ mod tests {
 
     #[test]
     fn builds_dom_nodes_from_fragments() {
-        let node = html_to_dom_node("<div id=a><span>hello</span><!-- c --><button>x</button></div>");
+        let node =
+            html_to_dom_node("<div id=a><span>hello</span><!-- c --><button>x</button></div>");
         assert_eq!(node.tag, "DIV");
         assert_eq!(node.children.len(), 2);
         assert_eq!(node.children[0].tag, "SPAN");
@@ -800,7 +795,10 @@ mod tests {
         page.push_cdp(serde_json::json!({"result": {"value": true}}));
         let located = find_in_frames(&mut page, "#login").await.expect("located");
         assert_eq!(located.selector, "#login");
-        assert_eq!(located.frame.as_ref().map(|frame| frame.frame_id.as_str()), Some("child"));
+        assert_eq!(
+            located.frame.as_ref().map(|frame| frame.frame_id.as_str()),
+            Some("child")
+        );
         let created = page
             .cdp_calls()
             .iter()
@@ -829,7 +827,11 @@ mod tests {
         }));
         let verdict = verify_render_time(&mut page, &Located::main("#a"), "login").await;
         assert!(!verdict.valid);
-        assert!((verdict.risk - 2.9).abs() < 0.001, "{risk}", risk = verdict.risk);
+        assert!(
+            (verdict.risk - 2.9).abs() < 0.001,
+            "{risk}",
+            risk = verdict.risk
+        );
     }
 
     #[tokio::test]
@@ -845,9 +847,14 @@ mod tests {
         let mut page = ScriptedPage::new();
         page.fallback(serde_json::json!({"frameTree": {"frame": {"id": "main"}}}));
         page.push_cdp(serde_json::json!({"frameTree": {"frame": {"id": "main"}}}));
-        let error = safe_find(&mut page, "#missing", Duration::from_millis(1), "email field")
-            .await
-            .expect_err("not found");
+        let error = safe_find(
+            &mut page,
+            "#missing",
+            Duration::from_millis(1),
+            "email field",
+        )
+        .await
+        .expect_err("not found");
         assert_eq!(
             error.to_string(),
             "email field not found within 0s (selector: #missing) in any frame"
@@ -889,7 +896,10 @@ mod tests {
             .logs()
             .iter()
             .any(|line| line.contains("Skipping redundant navigation")));
-        assert!(page.cdp_calls().iter().all(|(method, _)| method != "Page.navigate"));
+        assert!(page
+            .cdp_calls()
+            .iter()
+            .all(|(method, _)| method != "Page.navigate"));
     }
 
     #[tokio::test]

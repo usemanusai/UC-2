@@ -9,7 +9,9 @@ what is ported and what is deliberately not.
 - **Windows 10/11 or Linux** with Chrome installed. `uc chrome --json` reports the
   binary, version, ChromeDriver path, and profile directory it detects.
 - **Rust toolchain** pinned by `rust-toolchain.toml`; build with
-  `cargo build --release` from `rust/`.
+  `cargo build --release` from `rust/`. Contributing needs the `rustfmt` and
+  `clippy` components, because CI runs `cargo fmt --all --check` and
+  `cargo clippy --workspace --all-targets -- -D warnings` and fails on either.
 - **Enough page file.** Every `rustc` link job reserves 1–2 GB of commit charge.
   On a 16 GB host with a small page file the build dies with
   `0xC0000409 STATUS_STACK_BUFFER_OVERRUN` or `LNK1102`. Check with

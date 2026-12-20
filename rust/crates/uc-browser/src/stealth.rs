@@ -61,7 +61,10 @@ pub struct StealthConfig {
 impl Default for StealthConfig {
     fn default() -> Self {
         StealthConfig {
-            languages: DEFAULT_LANGUAGES.iter().map(|code| code.to_string()).collect(),
+            languages: DEFAULT_LANGUAGES
+                .iter()
+                .map(|code| code.to_string())
+                .collect(),
             vendor: DEFAULT_VENDOR.to_string(),
             platform: DEFAULT_PLATFORM.to_string(),
             webgl_vendor: DEFAULT_WEBGL_VENDOR.to_string(),
@@ -304,7 +307,10 @@ mod tests {
     #[test]
     fn defaults_match_the_reference_arguments() {
         let config = StealthConfig::default();
-        assert_eq!(config.languages, vec!["en-US".to_string(), "en".to_string()]);
+        assert_eq!(
+            config.languages,
+            vec!["en-US".to_string(), "en".to_string()]
+        );
         assert_eq!(config.primary_language(), "en-US");
         assert_eq!(config.vendor, "Google Inc.");
         assert_eq!(config.platform, "Win32");
@@ -340,10 +346,15 @@ mod tests {
 
     #[test]
     fn the_hairline_fix_can_be_switched_off() {
-        let mut config = StealthConfig::default();
-        config.fix_hairline = false;
+        let config = StealthConfig {
+            fix_hairline: false,
+            ..StealthConfig::default()
+        };
         assert!(config.script().contains("const fixHairline = false;"));
-        config.fix_hairline = true;
+        let config = StealthConfig {
+            fix_hairline: true,
+            ..StealthConfig::default()
+        };
         assert!(config.script().contains("const fixHairline = true;"));
     }
 
@@ -392,7 +403,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_live_page_reports_the_patched_values() {
-        let _guard = crate::test_support::chrome_test_lock();
+        let _guard = crate::test_support::chrome_test_lock().await;
         let binary = match uc_env::find_chrome_binary() {
             Some(binary) => binary,
             None => return,

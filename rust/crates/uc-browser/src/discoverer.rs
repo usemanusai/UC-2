@@ -52,8 +52,7 @@ pub const HASH_MIN_TOKEN: usize = 6;
 /// `_field`-style suffix. The port follows [`is_dynamic_value`] instead, which
 /// only rejects runs that are actually generated; see the deviation note in
 /// `rust/PARITY.md`.
-pub const DYNAMIC_PATTERN: &str =
-    r"(?:[a-f0-9]{6,}|_[a-z0-9]{4,}|-[a-z0-9]{5,}|__[a-zA-Z0-9]{4,})";
+pub const DYNAMIC_PATTERN: &str = r"(?:[a-f0-9]{6,}|_[a-z0-9]{4,}|-[a-z0-9]{5,}|__[a-zA-Z0-9]{4,})";
 
 /// Keyword list that marks a typeless input as the login field.
 pub const USERNAME_KEYWORDS: [&str; 5] = ["email", "user", "login", "account", "username"];
@@ -279,10 +278,7 @@ pub fn best_selector(element: &DomElement) -> Option<(String, u32)> {
         return Some((format!("[data-cy='{cy}']"), RANK_DATA_CY));
     }
     if let Some(name) = &element.name {
-        return Some((
-            format!("{}[name='{name}']", element.lower_tag()),
-            RANK_NAME,
-        ));
+        return Some((format!("{}[name='{name}']", element.lower_tag()), RANK_NAME));
     }
     if let Some(label) = &element.aria_label {
         return Some((
@@ -374,10 +370,7 @@ fn best_of(candidates: &[(u32, String)]) -> String {
 /// Read every form control from the page.
 pub async fn extract_dom(page: &mut impl AutomationPage) -> Vec<DomElement> {
     match page.js(DOM_EXTRACTION_SCRIPT).await {
-        Ok(Value::Array(items)) => items
-            .iter()
-            .filter_map(DomElement::from_value)
-            .collect(),
+        Ok(Value::Array(items)) => items.iter().filter_map(DomElement::from_value).collect(),
         Ok(other) => serde_json::from_str::<Vec<Value>>(&other.to_string())
             .map(|items| items.iter().filter_map(DomElement::from_value).collect())
             .unwrap_or_default(),
@@ -433,9 +426,7 @@ pub trait SelectorAi {
 }
 
 /// Run the heuristic pass only, matching a reference caller with no AI client.
-pub async fn discover_without_ai<P: AutomationPage>(
-    page: &mut P,
-) -> Option<DiscoveredSelectors> {
+pub async fn discover_without_ai<P: AutomationPage>(page: &mut P) -> Option<DiscoveredSelectors> {
     let elements = extract_dom(page).await;
     if elements.is_empty() {
         tracing::warn!("[SelectorDiscoverer] DOM extraction returned no elements.");
@@ -728,7 +719,9 @@ mod tests {
 
         use crate::test_support::ScriptedPage;
         let mut page = ScriptedPage::new();
-        page.push(json!([{"tag": "INPUT", "name": "password", "type": "password", "visible": true}]));
+        page.push(
+            json!([{"tag": "INPUT", "name": "password", "type": "password", "visible": true}]),
+        );
         let result = discover(&mut page, "https://app.test", Some(&RecordingAi))
             .await
             .expect("selectors");
@@ -747,7 +740,9 @@ mod tests {
 
         use crate::test_support::ScriptedPage;
         let mut page = ScriptedPage::new();
-        page.push(json!([{"tag": "INPUT", "name": "password", "type": "password", "visible": true}]));
+        page.push(
+            json!([{"tag": "INPUT", "name": "password", "type": "password", "visible": true}]),
+        );
         let result = discover(&mut page, "https://app.test", Some(&BrokenAi))
             .await
             .expect("selectors");

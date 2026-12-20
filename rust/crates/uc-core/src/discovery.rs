@@ -122,8 +122,7 @@ pub const HALLUCINATION_PREFIXES: &[&str] = &[
 fn css_safe_regex() -> &'static Regex {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"^[^\x00-\x08\x0a-\x1f\x7f]{1,512}$")
-            .expect("CSS safety regex is invalid")
+        Regex::new(r"^[^\x00-\x08\x0a-\x1f\x7f]{1,512}$").expect("CSS safety regex is invalid")
     })
 }
 
@@ -254,8 +253,14 @@ impl DiscoveryResult {
             ("sso_button_selector", self.sso_button_selector.as_ref()),
             ("mfa_otp_field", self.mfa_otp_field.as_ref()),
             ("mfa_submit_button", self.mfa_submit_button.as_ref()),
-            ("invalid_error_selector", self.invalid_error_selector.as_ref()),
-            ("captcha_error_selector", self.captcha_error_selector.as_ref()),
+            (
+                "invalid_error_selector",
+                self.invalid_error_selector.as_ref(),
+            ),
+            (
+                "captcha_error_selector",
+                self.captcha_error_selector.as_ref(),
+            ),
             ("redirect_url", self.redirect_url.as_ref()),
             ("login_url", self.login_url.as_ref()),
             ("invalid_inner_html", self.invalid_inner_html.as_ref()),
@@ -287,7 +292,7 @@ impl DiscoveryResult {
     /// Login selectors still missing, accounting for passwordless auth patterns.
     pub fn missing_fields(&self) -> Vec<&'static str> {
         let mut required: Vec<&'static str> = vec!["email_field", "submit_button"];
-        if !matches!(self.auth_pattern, Some(5 | 6 | 7)) {
+        if !matches!(self.auth_pattern, Some(5..=7)) {
             required.push("password_field");
         }
         required
@@ -312,8 +317,14 @@ impl DiscoveryResult {
             ("sso_button_selector", self.sso_button_selector.clone()),
             ("mfa_otp_field", self.mfa_otp_field.clone()),
             ("mfa_submit_button", self.mfa_submit_button.clone()),
-            ("invalid_error_selector", self.invalid_error_selector.clone()),
-            ("captcha_error_selector", self.captcha_error_selector.clone()),
+            (
+                "invalid_error_selector",
+                self.invalid_error_selector.clone(),
+            ),
+            (
+                "captcha_error_selector",
+                self.captcha_error_selector.clone(),
+            ),
             ("redirect_url", self.redirect_url.clone()),
             ("login_url", self.login_url.clone()),
             ("invalid_inner_html", self.invalid_inner_html.clone()),
@@ -321,10 +332,7 @@ impl DiscoveryResult {
             ("captcha_inner_html", self.captcha_inner_html.clone()),
             ("captcha_outer_html", self.captcha_outer_html.clone()),
             ("sso_provider", self.sso_provider.clone()),
-            (
-                "auth_pattern",
-                self.auth_pattern.map(|n| n.to_string()),
-            ),
+            ("auth_pattern", self.auth_pattern.map(|n| n.to_string())),
         ])
     }
 }
@@ -422,14 +430,12 @@ pub fn parse_result(raw: Value) -> Result<DiscoveryResult, DiscoveryValidationEr
         }
     }
 
-    let auth_pattern = object
-        .get("auth_pattern")
-        .and_then(|value| match value {
-            Value::Null => None,
-            Value::Number(number) => number.as_i64(),
-            Value::String(text) => text.trim().parse::<i64>().ok(),
-            _ => None,
-        });
+    let auth_pattern = object.get("auth_pattern").and_then(|value| match value {
+        Value::Null => None,
+        Value::Number(number) => number.as_i64(),
+        Value::String(text) => text.trim().parse::<i64>().ok(),
+        _ => None,
+    });
     match validate_auth_pattern(auth_pattern) {
         Ok(value) => result.auth_pattern = value,
         Err(message) => errors.push(FieldError {

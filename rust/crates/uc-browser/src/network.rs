@@ -609,7 +609,7 @@ mod tests {
 
     #[tokio::test]
     async fn injects_cookies_into_a_real_browser() {
-        let _browser_guard = crate::test_support::chrome_test_lock();
+        let _browser_guard = crate::test_support::chrome_test_lock().await;
         let Some(binary) = uc_env::find_chrome_binary() else {
             eprintln!("Chrome not installed; skipping cookie smoke test.");
             return;
@@ -756,18 +756,15 @@ mod tests {
     #[tokio::test]
     async fn a_failing_database_falls_through_to_the_online_probe() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = listener
-            .local_addr()
-            .expect("address")
-            .port();
+        let port = listener.local_addr().expect("address").port();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let server = serve_json(
             listener,
             stop.clone(),
             r#"{"ip":"81.2.69.142","asn":"AS2856","org":"British Telecommunications PLC"}"#,
         );
-        let stealth = NetworkStealth::new(Vec::new())
-            .with_probe_url(format!("http://probe.invalid/{port}"));
+        let stealth =
+            NetworkStealth::new(Vec::new()).with_probe_url(format!("http://probe.invalid/{port}"));
         let broken = FixedAsn(Err(AsnLookupError::Database("corrupt".to_string())));
         let quality = stealth
             .validate_ip_quality_with(&format!("127.0.0.1:{port}"), Some(&broken))
@@ -783,14 +780,14 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreachable_probe_reports_no_verdict() {
-        let stealth = NetworkStealth::new(Vec::new())
-            .with_probe_url("http://127.0.0.1:1/json");
-        let quality = stealth
-            .validate_ip_quality_with("127.0.0.1:1", None)
-            .await;
+        let stealth = NetworkStealth::new(Vec::new()).with_probe_url("http://127.0.0.1:1/json");
+        let quality = stealth.validate_ip_quality_with("127.0.0.1:1", None).await;
         assert_eq!(quality, IpQuality::Unavailable);
         assert!(!quality.is_valid());
-        assert_eq!(quality.to_json(), json!({"valid": false, "residential": false}));
+        assert_eq!(
+            quality.to_json(),
+            json!({"valid": false, "residential": false})
+        );
     }
 
     #[tokio::test]

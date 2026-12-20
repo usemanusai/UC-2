@@ -185,9 +185,7 @@ impl Browser {
                 }
             }
         }
-        tracing::info!(
-            "[BrowserFactory] Pruned {pruned} auxiliary tabs; stable target: {stable}"
-        );
+        tracing::info!("[BrowserFactory] Pruned {pruned} auxiliary tabs; stable target: {stable}");
         Ok(Some(stable))
     }
 
@@ -285,7 +283,9 @@ pub async fn launch_with_retries(
         tracing::info!("[BrowserFactory] Init attempt {attempt}/{attempts}...");
         match launch(options).await {
             Ok(browser) => {
-                tracing::info!("[BrowserFactory] Browser launched successfully on attempt {attempt}.");
+                tracing::info!(
+                    "[BrowserFactory] Browser launched successfully on attempt {attempt}."
+                );
                 if policy.prune_tabs {
                     let start_url = options.start_url.clone();
                     match browser.prune_tabs(None, start_url.as_deref()).await {
@@ -312,10 +312,11 @@ pub async fn launch_with_retries(
             );
             let killed = kill_chrome_processes_for_profile(&options.user_data_dir);
             if killed > 0 {
-                tracing::info!("[BrowserFactory] Killed {killed} process(es) bound to the profile.");
+                tracing::info!(
+                    "[BrowserFactory] Killed {killed} process(es) bound to the profile."
+                );
             }
-            if let Err(error) =
-                prepare_profile(&options.user_data_dir, &options.profile_directory)
+            if let Err(error) = prepare_profile(&options.user_data_dir, &options.profile_directory)
             {
                 tracing::warn!("[BrowserFactory] Profile unlock between attempts failed: {error}");
             }
@@ -339,9 +340,7 @@ pub async fn launch(options: &LaunchOptions) -> BrowserResult<Browser> {
     let mut options = options.clone();
     options.apply_profile_guard();
 
-    let profile_dir = options
-        .user_data_dir
-        .join(&options.profile_directory);
+    let profile_dir = options.user_data_dir.join(&options.profile_directory);
     std::fs::create_dir_all(&profile_dir)
         .map_err(|source| BrowserError::io(profile_dir.display(), source))?;
     let outcome = prepare_profile(&options.user_data_dir, &options.profile_directory)?;
@@ -425,11 +424,10 @@ async fn wait_for_devtools(browser: &Browser, timeout: Duration) -> BrowserResul
         port: browser.port,
         seconds: timeout.as_secs(),
     })
-    .map_err(|error| {
+    .inspect_err(|_error| {
         if let Some(detail) = &last_error {
             tracing::warn!("[BrowserFactory] DevTools readiness last error: {detail}");
         }
-        error
     })
 }
 
@@ -470,8 +468,15 @@ pub fn kill_chrome_processes_for_profile(user_data_dir: impl AsRef<Path>) -> usi
         let script = format!(
             "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | Where-Object {{ {condition} }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force; Write-Output $_.ProcessId }}"
         );
-        match command_output("powershell", &["-NoProfile", "-Command", &script], Duration::from_secs(20)) {
-            Some(output) => output.lines().filter(|line| !line.trim().is_empty()).count(),
+        match command_output(
+            "powershell",
+            &["-NoProfile", "-Command", &script],
+            Duration::from_secs(20),
+        ) {
+            Some(output) => output
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .count(),
             None => 0,
         }
     }
@@ -583,7 +588,7 @@ mod tests {
 
     #[tokio::test]
     async fn launches_headless_chrome_and_prunes_tabs() {
-        let _browser_guard = crate::test_support::chrome_test_lock();
+        let _browser_guard = crate::test_support::chrome_test_lock().await;
         let Some(binary) = uc_env::find_chrome_binary() else {
             eprintln!("Chrome not installed; skipping launch smoke test.");
             return;
@@ -624,11 +629,8 @@ mod tests {
         assert!(browser.wait_for_exit(Duration::from_secs(10)));
     }
     fn failing_options(dir: &Path) -> LaunchOptions {
-        LaunchOptions::new(
-            dir.join("missing-chrome-binary"),
-            dir.join("profile"),
-        )
-        .with_timeout(Duration::from_millis(250))
+        LaunchOptions::new(dir.join("missing-chrome-binary"), dir.join("profile"))
+            .with_timeout(Duration::from_millis(250))
     }
 
     #[tokio::test]

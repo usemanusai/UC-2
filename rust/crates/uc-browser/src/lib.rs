@@ -17,33 +17,33 @@
 
 pub mod account;
 pub mod cdp;
-pub mod daemon;
 pub mod cloudflare;
+pub mod daemon;
 pub mod discoverer;
 pub mod error;
-#[cfg(test)]
-pub(crate) mod test_support;
 pub mod extension_config;
 pub mod finder;
 pub mod hid;
 pub mod interaction;
 pub mod keyboard_nav;
+pub mod launch;
 pub mod locators;
+pub mod network;
 pub mod orchestrator;
 pub mod page;
+pub mod process;
+pub mod profile;
+pub mod reinstaller;
 pub mod rules;
-pub mod network;
 pub mod session;
 pub mod stealth;
 pub mod tab_monitor;
-pub mod launch;
-pub mod profile;
-pub mod process;
-pub mod reinstaller;
+#[cfg(test)]
+pub(crate) mod test_support;
 
 pub use account::{
-    matches_link, record_verdict, run_account_check, Account, CheckReport, CheckSettings,
-    CaptchaSolver, FieldDiscovery, FieldRole, LifecycleHooks, NoCaptchaSolver, NoDiscovery,
+    matches_link, record_verdict, run_account_check, Account, CaptchaSolver, CheckReport,
+    CheckSettings, FieldDiscovery, FieldRole, LifecycleHooks, NoCaptchaSolver, NoDiscovery,
     NoHooks, ResultSink, SelectorSet, Verdict,
 };
 pub use cdp::CdpSession;
@@ -52,24 +52,36 @@ pub use cloudflare::{
     solve_interstitial, solve_turnstile, ChallengeType, SolveOutcome, SolverOptions,
     CHALLENGE_HOST, CHALLENGE_PATH, CLICK_X_OFFSET, SOLVER_WORLD,
 };
+pub use daemon::{
+    CleanupService, Daemon, DaemonConfig, DaemonReport, MonitorService, ProxyService,
+    DEFAULT_CLEANUP_INTERVAL_SECS, DEFAULT_MAX_SESSION_AGE_SECS, DEFAULT_MONITOR_INTERVAL_MS,
+    DEFAULT_PROXY_INTERVAL_SECS,
+};
 pub use discoverer::{
     ai_prompt, best_selector, discover as discover_selectors, discover_without_ai, extract_dom,
-    heuristic_score,
-    is_dynamic_value, stability_rank, DiscoveredSelectors, DomElement, SelectorAi,
+    heuristic_score, is_dynamic_value, stability_rank, DiscoveredSelectors, DomElement, SelectorAi,
     DOM_EXTRACTION_SCRIPT, DYNAMIC_PATTERN, MIN_CONFIDENCE,
+};
+pub use error::{BrowserError, BrowserResult};
+pub use extension_config::{
+    configure_extensions_post_launch, custom_extension_ids, extension_rules,
+    rule_index_for_manifest, rule_index_for_name, storage_script, ConfigurationReport,
+    ExtensionConfigurator, ExtensionRule, DEFAULT_CONFIGURE_TIMEOUT, KNOWN_DEFAULT_IDS,
 };
 pub use finder::{detect_error, find_field, page_text, snapshot, BrowserProbe, DetectedError};
 pub use hid::{
     hid_spoof_enabled, screen_to_absolute, HidEventSpoofer, IsTrustedPatcher, HID_SPOOF_ENV,
     IS_TRUSTED_PAYLOAD, IS_TRUSTED_PROBE,
 };
-pub use session::{
-    find_free_port, session_key, IsolatedSession, SessionAllocation, SessionIsolationManager,
+pub use interaction::{
+    bezier_curve, bezier_curve_with_easing, bezier_path, move_mouse_stealth, scroll, type_text,
+    typing_operations, MouseOutcome, ScrollStats, TypingOp, TypingStats,
 };
-pub use stealth::{
-    apply_stealth, install_stealth_source, probe_stealth, StealthConfig, DEFAULT_LANGUAGES,
-    DEFAULT_PLATFORM, DEFAULT_VENDOR, DEFAULT_WEBGL_RENDERER, DEFAULT_WEBGL_VENDOR,
-    STEALTH_PROBE,
+pub use keyboard_nav::{tab_and_enter_dismiss, KeyboardNavOptions};
+pub use launch::{build_arguments, LaunchOptions};
+pub use locators::{
+    ensure_session, find_in_frames, html_to_dom_node, safe_find, text_in_all_frames,
+    topological_fallback, verify_render_time, FramePath, Located, LocatorError, RenderVerdict,
 };
 pub use network::{
     check_residential_asn, http2_settings, inject_cookies, inject_cookies_json, ja4_cipher_suites,
@@ -77,33 +89,13 @@ pub use network::{
     NetworkStealth, QualitySource, CHROME_JA4_CIPHERS, DATACENTER_KEYWORDS, GEOLITE_DB_PATH,
     HTTP2_WINDOW_UPDATE_DELTA, IPAPI_URL, ONLINE_TIMEOUT,
 };
-pub use keyboard_nav::{tab_and_enter_dismiss, KeyboardNavOptions};
-pub use locators::{
-    ensure_session, find_in_frames, html_to_dom_node, safe_find, text_in_all_frames,
-    topological_fallback, verify_render_time, FramePath, Located, LocatorError, RenderVerdict,
-};
 pub use orchestrator::{
     plan_schedule, run_account_checks, AccountRunner, OrchestrationSettings, ProgressReporter,
     RunControl, RunSummary, ScheduledAccount, SilentReporter,
 };
 pub use page::{AutomationPage, LogLevel};
-pub use rules::{
-    execute_rule_actions, trigger_lifecycle_hook, NetAbort, NetMock, RuleAi, RuleContext,
-    RuleOutcome, UnavailableAi,
-};
-pub use interaction::{
-    bezier_curve, bezier_curve_with_easing, bezier_path, move_mouse_stealth, scroll, type_text,
-    typing_operations, MouseOutcome, ScrollStats, TypingOp, TypingStats,
-};
-pub use error::{BrowserError, BrowserResult};
-pub use extension_config::{
-    configure_extensions_post_launch, custom_extension_ids, extension_rules, rule_index_for_manifest,
-    rule_index_for_name,
-    storage_script, ConfigurationReport, ExtensionConfigurator, ExtensionRule,
-    DEFAULT_CONFIGURE_TIMEOUT, KNOWN_DEFAULT_IDS,
-};
-pub use launch::{build_arguments, LaunchOptions};
 pub use process::{launch, launch_with_retries, Browser, RetryPolicy, TargetInfo};
+pub use profile::{prepare_profile, ProfileOutcome};
 pub use reinstaller::{
     is_automation_command_line, purge, rotate_hwid_with, should_rotate, uuid_v4,
     wipe_fingerprint_state, BrowserReinstaller, HwidOptions, HwidOutcome, PortableReport,
@@ -111,11 +103,16 @@ pub use reinstaller::{
     DIGITAL_PRODUCT_ID_VALUE, FINGERPRINT_STATE_DIRS, FINGERPRINT_STATE_FILES, HWID_KEY,
     MACHINE_GUID_VALUE, REGISTRY_CRYPTOGRAPHY, REGISTRY_CURRENT_VERSION,
 };
-pub use profile::{prepare_profile, ProfileOutcome};
-pub use daemon::{
-    CleanupService, Daemon, DaemonConfig, DaemonReport, MonitorService, ProxyService,
-    DEFAULT_CLEANUP_INTERVAL_SECS, DEFAULT_MAX_SESSION_AGE_SECS, DEFAULT_MONITOR_INTERVAL_MS,
-    DEFAULT_PROXY_INTERVAL_SECS,
+pub use rules::{
+    execute_rule_actions, trigger_lifecycle_hook, NetAbort, NetMock, RuleAi, RuleContext,
+    RuleOutcome, UnavailableAi,
+};
+pub use session::{
+    find_free_port, session_key, IsolatedSession, SessionAllocation, SessionIsolationManager,
+};
+pub use stealth::{
+    apply_stealth, install_stealth_source, probe_stealth, StealthConfig, DEFAULT_LANGUAGES,
+    DEFAULT_PLATFORM, DEFAULT_VENDOR, DEFAULT_WEBGL_RENDERER, DEFAULT_WEBGL_VENDOR, STEALTH_PROBE,
 };
 pub use tab_monitor::{
     fetch_tabs, is_chrome_devtools, parse_tabs, port_open, render_tab_line, timestamp, TabInfo,
