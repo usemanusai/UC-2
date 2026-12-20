@@ -4,8 +4,8 @@ Status of the Python → Rust port, measured file by file against the repository
 at `d94efa4`. “Parity” means the Rust module implements the same inputs,
 outputs, defaults, limits, and error strings, with tests asserting the contract.
 
-Ported surface: **17,088 of 35,455 Python lines (48.2%)**, or **81.9%** of the
-20,875 lines outside the 14,580-line Tkinter monolith, which is out of scope per
+Ported surface: **17,195 of 35,455 Python lines (48.5%)**, or **82.0%** of the
+20,982 lines outside the 14,580-line Tkinter monolith, which is out of scope per
 the no-dashboard directive.
 
 ## Verified ports
@@ -72,8 +72,9 @@ the no-dashboard directive.
 | `engine/kernel/hid_spoof.py` | `uc-browser::hid` | `SendInput` mouse move/click and Unicode key events over raw `MOUSEINPUT`/`KEYBDINPUT` structs with the pixel→65535 conversion and virtual-screen `GetSystemMetrics(78/79)` fallback, the `USE_HID_SPOOF=1` opt-in, and the idempotent `isTrusted` payload applied through `Runtime.evaluate` with the reference's flags plus its verification probe. The Cloudflare solver patches `isTrusted` before clicking, as the reference does; `uc browser hid` drives the injector |
 | `stealth_adapter.py` (selenium-stealth layer) | `uc-browser::stealth` | The patch set the third-party helper applied, written natively: `navigator.webdriver`, `languages`/`language`, `plugins`, `vendor`, `platform`, WebGL vendor/renderer on both the masked and unmasked parameter names, per-session deterministic canvas and audio noise, and the hairline rect fix, all with the reference's values (`Google Inc.`, `Win32`, `Intel Inc.`, `Intel Iris OpenGL Engine`, `en-US,en`). Applied to the open document like the reference, or registered with `Page.addScriptToEvaluateOnNewDocument` so it survives navigation; `uc browser stealth` reports what the page then sees |
 | `engine/kernel/selector_discoverer.py` | `uc-browser::discoverer` | Live-DOM extraction of `input`, `button`, `[role=button]` and `a[class*=btn]` controls with the reference field set, the stability table (id > name > data-testid > data-cy > data-qa > aria-label > class), generated-name rejection for hash runs and letter/digit suffixes (see the deviation note), per-field candidate scoring with the typeless-input keyword rule and the submit-label list, the confidence test (username + password), a 60-element AI prompt, and the heuristic, AI, best-guess fallback chain. `uc browser discover` runs it against a live page |
+| `tab_monitor.py` | `uc-browser::tab_monitor` | The reference's candidate list (`15117`, then `9222`–`9230`) probed with a 100 ms connect timeout and confirmed through `/json/version` reporting a `Chrom*` browser string, then the chunked brute-force scan of 10 000–20 000 in blocks of 500 with a 20 ms probe timeout and a discovered port cached at the front of the candidate list; `/json` page targets filtered by `type == "page"`; the 0.5 s loop that rediscovers every 20 iterations or after a lost port, logs `[HH:MM:SS.mmm] PORT=n TABS=n` with each tab as an 8-character id and 120-character URL, and drops the port when `/json` fails so the next iteration rescans. `uc tab-monitor` runs it, with `--polls` for a bounded run and `--port` to pin a port |
 
-Tests: 390 total (135 browser, 53 core, 8 kernel, 24 math, 13 converters,
+Tests: 396 total (141 browser, 53 core, 8 kernel, 24 math, 13 converters,
 21 reporting, 7 personas, 56 env, 18 captcha, 3 CLI, 52 integrations).
 `cargo test` is green.
 
