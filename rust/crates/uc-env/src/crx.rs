@@ -883,6 +883,34 @@ mod tests {
     }
 
     #[test]
+    fn zip_entries_cannot_escape_the_unpack_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let zip_path = dir.path().join("inner.zip");
+        write_zip(
+            &zip_path,
+            &[
+                ("manifest.json", r#"{"manifest_version":3,"name":"t"}"#),
+                ("../../escaped.txt", "escaped"),
+                ("..\\escaped_win.txt", "escaped"),
+            ],
+        );
+        let zip_bytes = std::fs::read(&zip_path).expect("zip");
+        let crx = dir.path().join("extension.crx");
+        std::fs::write(&crx, crx_with_header(&zip_bytes, 16)).expect("crx");
+
+        let unpack_root = dir.path().join("unpacked");
+        let unpacked = unpack_crx(&crx, &unpack_root, true);
+
+        // Whatever the archive claims, nothing lands above the unpack root.
+        assert!(!dir.path().join("escaped.txt").exists());
+        assert!(!dir.path().join("escaped_win.txt").exists());
+        if let Some(path) = unpacked {
+            assert!(path.starts_with(&unpack_root), "unpacked into {}", path.display());
+            assert!(path.join("manifest.json").is_file());
+        }
+    }
+
+    #[test]
     fn finds_zip_magic_after_a_false_positive_header() {
         let dir = tempfile::tempdir().expect("tempdir");
         let zip_path = dir.path().join("inner.zip");

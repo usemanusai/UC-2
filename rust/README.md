@@ -42,6 +42,10 @@ CI (`.github/workflows/rust.yml`) builds and tests the workspace on Ubuntu and
 Windows, honouring `rust-toolchain.toml`. Browser integration tests skip when
 Chrome is not installed, so the suite stays green on runners without it.
 
+The security posture — what is masked, what is encrypted, where the filesystem
+and network boundaries sit, and the gaps that remain — is recorded in
+[SECURITY.md](SECURITY.md).
+
 The workspace also sets `[profile.dev] debug = 0` for the same reason: the
 full-debuginfo test artifacts passed 4 GB and filled the build volume during the
 port. Release builds keep their defaults.
