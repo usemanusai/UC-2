@@ -645,8 +645,14 @@ exports CSV, and exits 0.
 - `P11-T3` (S) Benchmarks: entropy scan, persistence homology, 10k-row CSV.
 - `P11-T4` (M) CI: fmt, clippy `-D warnings`, test matrix (Windows/Linux),
   release build artifact.
-- `P11-T5` (S) Security pass: no secret logging, zeroized buffers, path traversal
-  checks on archive extraction.
+- ✅ `P11-T5` Security pass recorded in `rust/SECURITY.md`: credential masking
+  across every command that prints parsed input, encrypted settings and
+  per-record database fields behind HMAC tokens, `SecureString` zeroizing its
+  buffers, TLS verification left on for every client, and archive extraction
+  bounded by `zip`'s enclosed-path rule with
+  `zip_entries_cannot_escape_the_unpack_directory` as the regression test. The
+  document ends with the gaps that are real rather than glossed over: plaintext
+  capture files, host-level Chrome sandboxing, and per-provider rate limits.
 - `P11-T6` (S) Documentation: README command reference, migration guide from
   GUI settings, operator runbook.
 - `P11-T7` (S) Release packaging (`uc.exe`, zip, checksums) and version pinning.
