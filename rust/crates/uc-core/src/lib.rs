@@ -22,5 +22,10 @@ pub mod event_bus;
 pub mod ingestion;
 pub mod proxy;
 pub mod secure_string;
+pub mod settings;
 
 pub use error::{UcError, UcResult};
+pub use settings::{
+    backup_path, load_document, save_document, GuiSettings, LoadedSettings, PlainCipher,
+    SettingsCipher, SettingsError, SettingsOrigin, BACKUP_SUFFIX, SETTINGS_RELATIVE,
+};

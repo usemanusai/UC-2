@@ -175,6 +175,11 @@ enum Command {
         /// Destination CSV path.
         output: PathBuf,
     },
+    /// Read or update the GUI settings document.
+    Settings {
+        #[command(subcommand)]
+        action: SettingsAction,
+    },
     /// Export a SQLite table as CSV or JSON.
     Export {
         /// SQLite database file.
@@ -1064,6 +1069,7 @@ fn run() -> Result<()> {
             output,
             json,
         } => export_table(db, table, format, output, json),
+        Command::Settings { action } => settings(action),
         Command::Persona { seed, hour, json } => persona(seed, hour, json),
         Command::Network { action } => network(action),
         Command::Sessions { action } => sessions(action),
@@ -1415,6 +1421,221 @@ fn stats(path: Option<PathBuf>, json: bool, reset: bool) -> Result<()> {
         print!("{}", render_summary(&snapshot));
     }
     Ok(())
+}
+
+#[derive(Debug, Subcommand)]
+enum SettingsAction {
+    /// Show the GUI settings document and where it came from.
+    Show {
+        /// Document path; defaults to <install>/engine/registry/settings.json.
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// Read and write the document without the hardware cipher.
+        #[arg(long)]
+        plain: bool,
+        /// Emit JSON instead of a summary.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Update one setting, keeping every key this build does not model.
+    Update {
+        /// Setting name, with or without the var_/entry_ prefix.
+        #[arg(long)]
+        key: String,
+        /// New value: true/false for switches, text or a number otherwise.
+        #[arg(long)]
+        value: String,
+        /// Document path; defaults to <install>/engine/registry/settings.json.
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// Read and write the document without the hardware cipher.
+        #[arg(long)]
+        plain: bool,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Cipher backed by the hardware-bound key.
+struct HardwareCipher;
+
+impl uc_core::SettingsCipher for HardwareCipher {
+    fn encrypt(&self, plain: &str) -> Result<String, String> {
+        uc_math::crypto::encrypt_string(plain).map_err(|error| error.to_string())
+    }
+
+    fn decrypt(&self, stored: &str) -> Result<String, String> {
+        uc_math::crypto::decrypt_string(stored).map_err(|error| error.to_string())
+    }
+}
+
+fn settings_document_path(path: Option<PathBuf>) -> PathBuf {
+    path.unwrap_or_else(|| uc_env::install_root().join(uc_core::SETTINGS_RELATIVE))
+}
+
+fn settings_cipher(plain: bool) -> &'static dyn uc_core::SettingsCipher {
+    if plain {
+        &uc_core::PlainCipher
+    } else {
+        &HardwareCipher
+    }
+}
+
+fn settings(action: SettingsAction) -> Result<()> {
+    match action {
+        SettingsAction::Show { path, plain, json } => {
+            let document_path = settings_document_path(path);
+            let loaded = uc_core::load_document(&document_path, settings_cipher(plain))?;
+            let parsed = uc_core::GuiSettings::from_document(&loaded.document);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "path": document_path.display().to_string(),
+                        "origin": settings_origin_name(loaded.origin),
+                        "keys": loaded.document.len(),
+                        "unmodelled_keys": parsed.extra.len(),
+                        "settings": serde_json::Value::Object(parsed.to_document()),
+                    }))?
+                );
+                return Ok(());
+            }
+            println!("document : {}", document_path.display());
+            println!("origin   : {}", settings_origin_name(loaded.origin));
+            println!("keys     : {}", loaded.document.len());
+            println!("unmodelled: {}", parsed.extra.len());
+            println!("headless : {}", parsed.headless);
+            println!("isolation: {}", parsed.isolation);
+            println!("telegram : {}", parsed.telegram_enabled);
+            println!("database : {}", parsed.use_database);
+            println!("driver   : {}", parsed.driver_mode);
+            println!("model    : {}", parsed.openrouter_model);
+            Ok(())
+        }
+        SettingsAction::Update {
+            key,
+            value,
+            path,
+            plain,
+            json,
+        } => {
+            let document_path = settings_document_path(path);
+            let loaded = uc_core::load_document(&document_path, settings_cipher(plain))?;
+            let origin = loaded.origin;
+            let mut parsed = uc_core::GuiSettings::from_document(&loaded.document);
+            let applied = apply_setting(&mut parsed, &key, &value)?;
+            let document = parsed.to_document();
+            uc_core::save_document(&document_path, &document, settings_cipher(plain))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "path": document_path.display().to_string(),
+                        "origin": settings_origin_name(origin),
+                        "key": applied,
+                        "value": value,
+                        "keys": document.len(),
+                    }))?
+                );
+                return Ok(());
+            }
+            println!("updated {applied} = {value} in {}", document_path.display());
+            Ok(())
+        }
+    }
+}
+
+fn settings_origin_name(origin: uc_core::SettingsOrigin) -> &'static str {
+    match origin {
+        uc_core::SettingsOrigin::Main => "main",
+        uc_core::SettingsOrigin::Backup => "backup",
+        uc_core::SettingsOrigin::Defaults => "defaults",
+    }
+}
+
+fn apply_setting(
+    settings: &mut uc_core::GuiSettings,
+    key: &str,
+    value: &str,
+) -> Result<String> {
+    let name = match key {
+        k if k.starts_with("var_") || k.starts_with("entry_") || k.starts_with("capture_") => {
+            k.to_string()
+        }
+        k => format!("var_{k}"),
+    };
+    let alias = match key {
+        "telegram_bot_token" => "capture_telegram_bot_token",
+        "telegram_chat_id" => "capture_telegram_chat_id",
+        other => other,
+    };
+    let name = if name == format!("var_{alias}") {
+        format!("capture_{alias}")
+    } else {
+        name
+    };
+
+    let flag = || -> Result<bool> { Ok(matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on")) };
+    let number = || -> Result<i64> {
+        value
+            .trim()
+            .parse::<i64>()
+            .with_context(|| format!("{name} expects a number, got {value:?}"))
+    };
+    match name.as_str() {
+        "var_inner_html_capture" => settings.inner_html_capture = flag()?,
+        "var_outer_html_capture" => settings.outer_html_capture = flag()?,
+        "var_cleanup_enabled" => settings.cleanup_enabled = flag()?,
+        "var_telegram_enabled" => settings.telegram_enabled = flag()?,
+        "capture_telegram_bot_token" => settings.telegram_bot_token = value.to_string(),
+        "capture_telegram_chat_id" => settings.telegram_chat_id = value.to_string(),
+        "var_proxy_enabled" => settings.proxy_enabled = flag()?,
+        "var_dynamic_proxy_enabled" => settings.dynamic_proxy_enabled = flag()?,
+        "var_proxy_source_url" => settings.proxy_source_url = value.to_string(),
+        "var_proxy_fetch_interval" => settings.proxy_fetch_interval = number()?,
+        "var_load_extensions" => settings.load_extensions = flag()?,
+        "var_disable_notifications" => settings.disable_notifications = flag()?,
+        "var_disable_infobars" => settings.disable_infobars = flag()?,
+        "var_start_maximized" => settings.start_maximized = flag()?,
+        "var_disable_extensions_option" => settings.disable_extensions_option = flag()?,
+        "var_headless" => settings.headless = flag()?,
+        "var_custom_user_agents" => settings.custom_user_agents = flag()?,
+        "var_enable_mouse_clicks" => settings.enable_mouse_clicks = flag()?,
+        "var_incognito_mode" => settings.incognito_mode = flag()?,
+        "var_tab_nav_enabled" => settings.tab_nav_enabled = flag()?,
+        "var_tab_nav_max_tabs" => settings.tab_nav_max_tabs = number()?,
+        "var_tab_nav_pause_ms" => settings.tab_nav_pause_ms = number()?,
+        "var_tab_nav_arrow_keys" => settings.tab_nav_arrow_keys = flag()?,
+        "var_tab_nav_esc_first" => settings.tab_nav_esc_first = flag()?,
+        "var_invalid_account_enabled" => settings.invalid_account_enabled = flag()?,
+        "var_captcha_wrong_enabled" => settings.captcha_wrong_enabled = flag()?,
+        "var_heuristic_invalid_enabled" => settings.heuristic_invalid_enabled = flag()?,
+        "var_heuristic_captcha_enabled" => settings.heuristic_captcha_enabled = flag()?,
+        "var_heuristic_valid_enabled" => settings.heuristic_valid_enabled = flag()?,
+        "var_static_link_validation" => settings.static_link_validation = flag()?,
+        "var_use_database" => settings.use_database = flag()?,
+        "var_capture_screenshot" => settings.capture_screenshot = flag()?,
+        "var_use_same_session" => settings.use_same_session = flag()?,
+        "var_openrouter_keys" => settings.openrouter_keys = value.to_string(),
+        "var_openrouter_model" => settings.openrouter_model = value.to_string(),
+        "var_claude_proxy_enabled" => settings.claude_proxy_enabled = flag()?,
+        "var_claude_proxy_url" => settings.claude_proxy_url = value.to_string(),
+        "var_claude_proxy_model" => settings.claude_proxy_model = value.to_string(),
+        "var_proxy_list_path" => settings.proxy_list_path = value.to_string(),
+        "var_cookie_list_path" => settings.cookie_list_path = value.to_string(),
+        "var_isolation" => settings.isolation = flag()?,
+        "var_developer_mode" => settings.developer_mode = flag()?,
+        "var_jitter" => settings.jitter = flag()?,
+        "var_reinstall" => settings.reinstall = flag()?,
+        "var_hwid_spoof" => settings.hwid_spoof = flag()?,
+        "var_rektcaptcha_enabled" => settings.rektcaptcha_enabled = flag()?,
+        "var_driver_mode" => settings.driver_mode = value.to_string(),
+        "var_log_ingestion_enabled" => settings.log_ingestion_enabled = flag()?,
+        "var_log_ingestion_isolate" => settings.log_ingestion_isolate = flag()?,
+        other => bail!("unknown setting {other:?}"),
+    }
+    Ok(name)
 }
 
 fn export_table(

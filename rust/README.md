@@ -90,6 +90,8 @@ port. Release builds keep their defaults.
 | `uc browser hid [--x N --y N] [--click left\|right] [--text …] [--json]` | Hardware-level `SendInput` input injection (Windows only) |
 | `uc browser stealth [--url …] [--languages en-US,en] [--json]` | Apply the fingerprint-hardening patches and report what the page sees |
 | `uc browser discover --url … [--model …] [--json]` | Discover login selectors from the live DOM: heuristics, then the AI tier when it is configured |
+| `uc settings show [--path FILE] [--plain] [--json]` | Show the GUI settings document, its origin (main, backup or defaults) and unmodelled keys |
+| `uc settings update --key var_headless --value true [--path FILE] [--json]` | Change one setting, keeping every key this build does not model |
 | `uc entropy PATH [--json]` | Structural entropy, spectral energy, top coupling scores and the refactoring verdict |
 | `uc export [--db FILE] [--table NAME] [--format csv\|json] [--output FILE] [--json]` | Export a SQLite table as CSV or JSON |
 | `uc tab-monitor [--path FILE] [--port N] [--polls N] [--interval-ms N] [--json]` | Find Chrome's DevTools port and log its open tabs every half second |

@@ -603,8 +603,12 @@ cache hit avoids a second model call; extension archive is patched and loadable.
   stopped by a stop flag or a bounded duration and summarised as a report.
   Signal handling is the stop flag plus `--for-secs`, so the supervisor is
   testable without installing handlers.
-- `P10-E4-T6` (S) Config compatibility: read GUI `settings.json` and
-  `registry/configs/default.txt`; write back without losing unknown keys.
+- ✅ `P10-E4-T6` `uc-core::settings` + `uc settings show|update`: the GUI
+  document's keys, defaults, developer-mode repair and legacy model-suffix
+  migration, the hardware-encrypted atomic save with `.bak` rotation, and the
+  backup/defaults read path. Keys this build does not model are carried through
+  a round trip. `registry/configs/default.txt` and JSON settings are read by
+  `uc config --path`.
 
 ### P10-E5 · Retired scripts — done
 - ✅ `P10-E5-T1` `cargo run --release --example message_bench -p uc-reporting`
