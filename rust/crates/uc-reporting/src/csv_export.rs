@@ -144,7 +144,7 @@ fn quote_field(field: &str) -> String {
     quoted
 }
 
-fn render_value(value: ValueRef<'_>) -> String {
+pub(crate) fn render_value(value: ValueRef<'_>) -> String {
     match value {
         ValueRef::Null => String::new(),
         ValueRef::Integer(number) => number.to_string(),

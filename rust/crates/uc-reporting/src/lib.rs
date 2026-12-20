@@ -15,6 +15,7 @@ pub mod captcha_stats;
 pub mod csv_export;
 pub mod delivery;
 pub mod error;
+pub mod rows;
 
 pub use captcha_stats::{
     global_stats, render_summary, CaptchaStats, CaptchaStatsManager, ServiceStats,
@@ -26,3 +27,4 @@ pub use delivery::{
     TelegramSettings, TelegramTransport,
 };
 pub use error::ReportingError;
+pub use rows::{read_table_rows, rows_to_json, ExportedRow};

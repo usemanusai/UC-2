@@ -42,7 +42,10 @@ use uc_env::driver_updater::ChromeDriverUpdater;
 use uc_env::{chrome_major_version, chrome_user_data_dir, prewarm_chromedriver, DriverConfig};
 use uc_personas::StealthPersonaGenerator;
 use uc_reporting::delivery::{truncate_message, TelegramClient, TelegramTransport};
-use uc_reporting::{export_table_to_csv, global_stats, render_summary, CaptchaStatsManager};
+use uc_reporting::{
+    export_table_to_csv, global_stats, read_table_rows, render_summary, rows_to_json,
+    CaptchaStatsManager,
+};
 use uc_browser::account::{
     record_verdict, run_account_check, Account, CheckReport, CheckSettings, NoDiscovery, NoHooks,
     ResultSink, SelectorSet, Verdict,
@@ -171,6 +174,24 @@ enum Command {
         table: String,
         /// Destination CSV path.
         output: PathBuf,
+    },
+    /// Export a SQLite table as CSV or JSON.
+    Export {
+        /// SQLite database file.
+        #[arg(long, default_value = "accounts.db")]
+        db: PathBuf,
+        /// Table to export (validated identifier).
+        #[arg(long, default_value = "accounts")]
+        table: String,
+        /// Output format: csv or json.
+        #[arg(long, default_value = "csv")]
+        format: String,
+        /// Destination file; prints JSON to stdout when omitted.
+        #[arg(long)]
+        output: Option<PathBuf>,
+        /// Emit a JSON summary of the export.
+        #[arg(long)]
+        json: bool,
     },
     /// Synthesise a stealth persona.
     Persona {
@@ -1036,6 +1057,13 @@ fn run() -> Result<()> {
         Command::Run(args) => run_services(args),
         Command::Stats { path, json, reset } => stats(path, json, reset),
         Command::ExportCsv { db, table, output } => export_csv(db, table, output),
+        Command::Export {
+            db,
+            table,
+            format,
+            output,
+            json,
+        } => export_table(db, table, format, output, json),
         Command::Persona { seed, hour, json } => persona(seed, hour, json),
         Command::Network { action } => network(action),
         Command::Sessions { action } => sessions(action),
@@ -1368,6 +1396,74 @@ fn stats(path: Option<PathBuf>, json: bool, reset: bool) -> Result<()> {
         print!("{}", render_summary(&snapshot));
     }
     Ok(())
+}
+
+fn export_table(
+    db: PathBuf,
+    table: String,
+    format: String,
+    output: Option<PathBuf>,
+    json: bool,
+) -> Result<()> {
+    match format.trim().to_ascii_lowercase().as_str() {
+        "csv" => {
+            let destination =
+                output.unwrap_or_else(|| PathBuf::from(format!("{table}.csv")));
+            let written = export_table_to_csv(&db, &table, &destination)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "table": table,
+                        "format": "csv",
+                        "database": db.display().to_string(),
+                        "output": destination.display().to_string(),
+                        "exported": written,
+                    }))?
+                );
+                return Ok(());
+            }
+            if written {
+                println!("exported table '{table}' to {}", destination.display());
+                Ok(())
+            } else {
+                bail!("export produced no rows (see log output for the failure detail)")
+            }
+        }
+        "json" => {
+            let rows = read_table_rows(&db, &table)?;
+            let document = rows_to_json(&rows);
+            match output {
+                Some(destination) => {
+                    let mut text = serde_json::to_string_pretty(&document)?;
+                    text.push('\n');
+                    std::fs::write(&destination, text)
+                        .with_context(|| format!("writing {}", destination.display()))?;
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "table": table,
+                                "format": "json",
+                                "database": db.display().to_string(),
+                                "output": destination.display().to_string(),
+                                "rows": rows.len(),
+                            }))?
+                        );
+                    } else {
+                        println!(
+                            "exported {} row(s) from '{table}' to {}",
+                            rows.len(),
+                            destination.display()
+                        );
+                    }
+                }
+                None => println!("{}", serde_json::to_string_pretty(&document)?),
+            }
+            Ok(())
+        }
+        other => bail!("unknown export format {other:?}; use csv or json"),
+    }
 }
 
 fn export_csv(db: PathBuf, table: String, output: PathBuf) -> Result<()> {
