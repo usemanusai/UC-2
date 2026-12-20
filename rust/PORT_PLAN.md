@@ -380,7 +380,7 @@ driven (click/type/frame switch), and closed reliably 20× consecutively.
 - `P8-E1-T4` (M) Determinism: seeded mode for tests; statistical assertions on
   WPM distribution and path curvature.
 
-### P8-E2 · Network stealth (`network_stealth.py`, 324) — partial
+### P8-E2 · Network stealth (`network_stealth.py`, 324) — done
 
 - ✅ `uc-browser::network`: HTTP/2 settings frame constants and the window-update
   delta, entropy-driven JA4 cipher ordering (even extension counts reverse the
@@ -389,9 +389,17 @@ driven (click/type/frame switch), and closed reliably 20× consecutively.
   injection with per-cookie tolerance and typed document errors.
 - ✅ Verified live: cookie injection into a real Chrome session, plus
   `uc network params` / `uc network cookies` exposing both from the CLI.
-- ⬜ Socket option monkeypatch, h2 settings patch, TLS context construction
-  (rustls replaces OpenSSL cipher strings), proxy IP extraction, and residential
-  ASN validation against GeoLite2 remain.
+- ✅ Proxy egress-address extraction (`host_of` in `uc-core::proxy` plus
+  hostname resolution that prefers IPv4, matching `gethostbyname`), the
+  datacenter keyword heuristic, GeoLite2-ASN lookups through MaxMind DB
+  (`AsnLookup` trait, `GeoLiteAsn`), the `ipapi.co` fallback issued through the
+  proxy under test, and `next_proxy`'s rotate-until-residential loop with the
+  random fallback. `uc network asn` / `uc network rotate` expose them, and
+  `maxminddb = "0.34"` supplies the reader.
+- ⬜ Not ported, deliberately: the `socket.socket.connect` and
+  `h2.connection.local_settings` monkeypatches (Chrome owns that stack) and the
+  OpenSSL cipher-string context (rustls has no equivalent knob); the selected
+  values are exposed as data instead.
 - ⬜ Header ordering/casing and client-hint consistency (the original plan's T1/T2)
   are still open and belong with the HTTP client layer.
 

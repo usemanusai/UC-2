@@ -91,6 +91,35 @@ pub fn strip_scheme(proxy: &str) -> &str {
     }
 }
 
+/// Host portion of a proxy entry: userinfo, port, brackets and paths removed.
+///
+/// `network_stealth.py` parses its proxies with `urllib.parse.urlparse` and
+/// falls back to a regex when that yields nothing; this is the same extraction
+/// without the URL parser, so it also accepts the unterminated forms operators
+/// paste out of a proxy panel.
+pub fn host_of(proxy: &str) -> Option<String> {
+    let raw = strip_scheme(proxy.trim());
+    let after_auth = match raw.rsplit_once('@') {
+        Some((_, rest)) => rest,
+        None => raw,
+    };
+    let host_port = after_auth.split('/').next().unwrap_or(after_auth);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or_default()
+    } else {
+        match host_port.rsplit_once(':') {
+            Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => host,
+            _ => host_port,
+        }
+    };
+    let host = host.trim();
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_string())
+    }
+}
+
 #[derive(Debug, Default)]
 struct RotatorState {
     proxies: Vec<String>,
