@@ -424,8 +424,20 @@ fn non_interactive_actions_ignore_supplied_coordinates() {
     assert!(report.is_valid, "{}", report.message);
 }
 
+/// A fresh directory per call.
+///
+/// The temp root survives between runs, and process ids repeat, so a shared
+/// name let a stale `state.db` from an earlier run satisfy `CREATE TABLE IF NOT
+/// EXISTS` and turn the insert-count assertions into "2 != 1".
 fn tempfile_dir() -> std::path::PathBuf {
-    let base = std::env::temp_dir().join(format!("uc-math-tests-{}", std::process::id()));
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let base = std::env::temp_dir().join(format!(
+        "uc-math-tests-{}-{sequence}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     base
 }

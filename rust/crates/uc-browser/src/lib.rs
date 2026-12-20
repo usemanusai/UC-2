@@ -17,6 +17,7 @@
 
 pub mod account;
 pub mod cdp;
+pub mod cloudflare;
 pub mod error;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -41,6 +42,11 @@ pub use account::{
     NoHooks, ResultSink, SelectorSet, Verdict,
 };
 pub use cdp::CdpSession;
+pub use cloudflare::{
+    challenge_from_signals, detect_challenge, find_challenge_frame, solve_cloudflare_challenge,
+    solve_interstitial, solve_turnstile, ChallengeType, SolveOutcome, SolverOptions,
+    CHALLENGE_HOST, CHALLENGE_PATH, CLICK_X_OFFSET, SOLVER_WORLD,
+};
 pub use finder::{detect_error, find_field, page_text, snapshot, BrowserProbe, DetectedError};
 pub use session::{
     find_free_port, session_key, IsolatedSession, SessionAllocation, SessionIsolationManager,
