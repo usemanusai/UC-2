@@ -2,3 +2,8 @@ target/
 fuzz/target/
 fuzz/artifacts/
 dist/
+
+# Artifacts written by a manual CLI run
+accounts.csv
+accounts.db
+accounts.json
