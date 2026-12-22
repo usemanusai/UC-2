@@ -423,14 +423,17 @@ def _byok_config(provider_id: str):
     if not api_key and not provider["local"]:
         return None
 
-    model = _byok_first(["UC_AI_MODEL"]) if selected else ""
+    # Precedence mirrors `uc_core::ai::ByokConfig::from_env_provider`:
+    # the generic UC_AI_MODEL / UC_AI_BASE_URL overrides apply to every
+    # provider, and the provider-specific variable wins for the endpoint.
+    model = _byok_first(["UC_AI_MODEL"])
     if not model and provider["model_env"]:
         model = _byok_first([provider["model_env"]])
     model = model or provider["model"]
     model = _resolve_catalogue_model(provider_id, model, provider["model"])
 
     base = _byok_first([provider["base_env"]]) if provider["base_env"] else ""
-    if not base and selected:
+    if not base:
         base = _byok_first(["UC_AI_BASE_URL"])
     base = base or provider["base"]
 

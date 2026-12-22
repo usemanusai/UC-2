@@ -257,15 +257,16 @@ class HumanJitter:
                 def _rs(v):
                     if not _insp.isawaitable(v):
                         return v
+                    import concurrent.futures as _cf
                     try:
-                        loop = _aio.get_event_loop()
-                        if loop.is_running():
-                            import concurrent.futures as _cf
-                            with _cf.ThreadPoolExecutor(max_workers=1) as ex:
-                                return ex.submit(_aio.run, v).result(timeout=30)
-                        return loop.run_until_complete(v)
+                        _aio.get_running_loop()
                     except RuntimeError:
+                        # No loop in this thread — safe to drive one here.
                         return _aio.run(v)
+                    # A loop is already running (Jupyter, an async caller): hand
+                    # the coroutine to a worker thread instead of nesting loops.
+                    with _cf.ThreadPoolExecutor(max_workers=1) as ex:
+                        return ex.submit(_aio.run, v).result(timeout=30)
                 _rs(element.click())
             except Exception:
                 pass

@@ -213,9 +213,16 @@ impl PooledConnection {
 
     /// Commit the open transaction (rusqlite autocommits single statements,
     /// this is required after explicit `BEGIN`).
+    ///
+    /// With no transaction pending this is a no-op rather than an error:
+    /// `sqlite3.Connection.commit()` behaves that way, and callers ported from
+    /// the Python pool call `commit()` unconditionally after `execute()`.
     pub fn commit(&mut self) -> UcResult<()> {
-        self.connection()?
-            .execute_batch("COMMIT;")
+        let conn = self.connection()?;
+        if conn.is_autocommit() {
+            return Ok(());
+        }
+        conn.execute_batch("COMMIT;")
             .map_err(|e| UcError::Database(e.to_string()))
     }
 

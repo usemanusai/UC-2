@@ -14,8 +14,10 @@ from typing import Any, Dict, List, Optional
 # Try Pydantic v2 first, fall back to v1 or dict-based stub
 _PYDANTIC_V2 = False
 _PYDANTIC_AVAILABLE = False
+ConfigDict = None  # type: ignore[assignment]
 try:
     from pydantic import BaseModel, field_validator, model_validator, ValidationError
+    from pydantic import ConfigDict
     _PYDANTIC_V2 = True
     _PYDANTIC_AVAILABLE = True
 except ImportError:
@@ -107,6 +109,11 @@ if _PYDANTIC_AVAILABLE:
         captcha_outer_html: Optional[str] = None
 
         if _PYDANTIC_V2:
+            # Pydantic v2 configuration: extra LLM keys are dropped, not rejected.
+            # A class-based `Config` still works but is deprecated since v2.0 and
+            # slated for removal in v3, so the declarative form is used here.
+            model_config = ConfigDict(extra="ignore")
+
             @field_validator(
                 "email_field", "password_field", "submit_button", "next_button",
                 "trigger_button", "sso_button_selector", "mfa_otp_field",
@@ -146,7 +153,11 @@ if _PYDANTIC_AVAILABLE:
                     )
                 return self
         else:
-            # Pydantic v1 validators
+            # Pydantic v1 configuration and validators
+            class Config:
+                # Allow extra fields from LLM output without crashing
+                extra = "ignore"
+
             @validator(
                 "email_field", "password_field", "submit_button", "next_button",
                 "trigger_button", "sso_button_selector", "mfa_otp_field",
@@ -191,10 +202,6 @@ if _PYDANTIC_AVAILABLE:
             if self.auth_pattern not in (5, 6, 7):
                 required.append("password_field")
             return [f for f in required if getattr(self, f, None) is None]
-
-        class Config:
-            # Allow extra fields from LLM output without crashing
-            extra = "ignore"
 
 else:
     # ── Fallback: No Pydantic available ──────────────────────────────────────

@@ -127,9 +127,17 @@ def get_dispatcher(
     force_new: bool = False,
     force_proxy: bool = False,
 ) -> CaptchaDispatcher:
-    """Factory helper — returns a configured ``CaptchaDispatcher``."""
-    resolved_key = api_key
-    if api_keys and len(api_keys) > 0:
-        resolved_key = api_keys[0]
+    """
+    Factory helper — returns a configured ``CaptchaDispatcher``.
+
+    Key precedence matches the engine's CLI rule: an explicit ``api_key`` wins,
+    then the first entry of the ``api_keys`` rotation list. ``force_new`` and
+    ``force_proxy`` are accepted so callers can express their intent; the
+    dispatcher holds no cached instance and the vendor clients are constructed
+    per call, so neither flag changes construction here.
+    """
+    resolved_key = (api_key or "").strip()
+    if not resolved_key and api_keys:
+        resolved_key = str(api_keys[0] or "").strip()
     return CaptchaDispatcher(service, resolved_key)
 

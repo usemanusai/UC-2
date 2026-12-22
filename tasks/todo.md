@@ -161,3 +161,282 @@ flowchart TB
 - [x] Extracted `LLM_BYOK_REPLACE` from `uc-env::solvers` and ran `node --check` on it. This caught a real defect the Rust tests missed: the `ucDefaultBase`/`ucDefaultModel` tables used bare keys for dashed provider ids (`azure-openai:`), which is invalid JavaScript and would have broken the patched extension in Chrome. All 23 keys are now quoted, the adapter validates cleanly, and `llm_byok_adapter_covers_every_catalogue_provider` asserts the quoted form so the regression cannot return.
 - [x] Environment: rustc began aborting with `memory allocation of 2007040 bytes failed` and `only metadata stub found for rlib dependency core`. Root cause was a corrupted pinned `1.100.1` toolchain (it could not compile `proc-macro2` even in a scratch crate outside the repo) on a machine at 96% disk. Reinstalling the toolchain through rustup and pruning the regenerable cargo source cache restored the build; `cargo build -p uc-cli` then completed in 5m31s and the full suite passed with the pin.
 - [x] Re-verified after the fix: fresh unpack of the real Auto CAPTCHA with LLM CRX shows `ucByokRecognize` ×2, `ucByokChain` ×2, `storedPrompt` ×2, `"azure-openai":` ×2, and zero legacy bodies; `cargo test -p uc-core -p uc-env -p uc-integrations -p uc-captcha -p uc-browser -p uc-cli` → 163 + 80 + 58 + 32 + 13 + 5 passed; `cargo fmt --all -- --check` clean; Rust and Python still resolve identical provider/model/endpoint for anthropic, cloudflare, and custom.
+
+---
+
+## Section 4: Full Rust + Python test-suite coverage (Created: 2026-12-20 13:05 / Completed: 2026-12-20)
+
+- [x] 4.1 Audited both codebases and measured the baseline instead of assuming it: Python 105 files / 37,388 LOC, 129 tests green at **39.0% branch coverage** with no pytest configuration at all; Rust 113 files / 58,166 LOC across 12 crates, 506 tests green at **67.6% line / 68.1% function** coverage via `cargo llvm-cov`. Rust gaps were concentrated in `uc-cli` (4,297 lines at 3.3%), `uc-core::db` (0%), `uc-math::organic` (0%), `uc-math::scheduler` (8%), `uc-math::entropy` (17%).
+- [x] 4.2 Researched the current toolchain live on 2026-12-20 rather than trusting training data: pytest 9.2.0, coverage 7.18.0, pytest-cov 7.x, pytest-timeout 2.x, hypothesis 6.177.1, cargo-llvm-cov 0.9.4, cargo-nextest 0.9.154, proptest 1.12.0. No Context7 server is attached to this workspace, so the anchored `web_search` results were used as the source.
+- [x] 4.3 Built the missing test infrastructure: `[tool.pytest.ini_options]` + `[tool.coverage.*]` in `pyproject.toml` (testpaths, pythonpath, 300 s timeout, strict marker vocabulary, branch coverage, HTML/XML reports), a new `requirements-dev.txt`, `scripts/coverage_summary.py` (renders the coverage XML into the CI job page) and `.github/workflows/python.yml` so the Python suite runs in CI like the Rust one.
+- [x] 4.4 Repaired the dependency manifest — nine packages were imported but undeclared: `psutil`, `pydantic`, `aiosqlite`, `geoip2`, `h2`, `pygetwindow`, `packaging`, `websocket-client`. Without them `engine.core.cleanup_daemon`, `engine.core.db_pool`, `engine.core.discovery_schema`, `network_stealth` and `engine.kernel.selector_discoverer` could not import.
+- [x] 4.5 Consolidated the scattered tests into `tests/` (mirroring module paths), removed the two byte-identical root duplicates, and deleted the `engine/tests/` shadow tree.
+- [x] 4.6 Wrote 44 new Python test modules (129 → **1,319** collected cases) covering the event bus, db pool, secure string, app config, driver/profile utilities, web updater, session isolation, human jitter, the heuristics corpus, solver rotation, selector discoverer, the discovery bridge end to end over real sockets, discovery manager, OpenRouter client, Claude proxy bridge, the captcha clients and dispatcher, the organic baseline scraper, the EDF scheduler, `browser_factory` (helpers plus live Chrome), `cloudflare_solver`, `stealth_adapter`, `keyboard_navigator`, `network_stealth`, `entropy`, `ai_models`, `extension_configurator`, `main_interface`, `gui_captcha_stats`, `hid_spoof`, and the CI coverage renderer.
+- [x] 4.7 Wrote Rust tests for the previously untested surface: `uc-cli` helper contract (31 cases), `uc-core::db` pool + sync shim (20), `uc-math::organic` (16), `uc-math::scheduler` (10), plus the expanded datacenter-keyword parity assertions in `uc-browser::network`.
+- [x] 4.8 Fixed every defect the new tests exposed rather than encoding the broken behaviour in an assertion (list in the review summary below), keeping the Python and Rust implementations in parity.
+- [x] 4.9 Verified end to end with the real toolchains on this machine: Python 3.13.14 in `.venv`, rustc 1.100.0, Chrome 159 with a live ChromeDriver session.
+
+### Architectural Integration Diagram — Section 4
+
+```mermaid
+flowchart TB
+  classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+  classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+  classDef fixed fill:#831843,stroke:#f43f5e,color:#fff1f2,stroke-width:2px;
+  classDef verified fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+  subgraph Reused_Existing ["Reused pre-existing workspace modules (95 percent rule)"]
+    ENG["engine and ai_captcha modules"];
+    RS["rust crates uc-core uc-browser uc-captcha uc-env uc-integrations uc-math uc-cli"];
+    CI["rust workflow lint and test jobs"];
+  end
+  subgraph Added_Infra ["Section 4: test infrastructure added"]
+    PYCFG["pyproject pytest and coverage config"];
+    REQDEV["requirements-dev.txt"];
+    PYCI["python.yml workflow"];
+    SUMMARY["scripts/coverage_summary.py"];
+    CONV["canonical layout under tests"];
+  end
+  subgraph Added_Tests ["Section 4: new coverage"]
+    PYT["44 Python test modules"];
+    RST["uc-cli db organic scheduler network suites"];
+    LIVE["live Chrome launch suite"];
+  end
+  subgraph Defects_Fixed ["Section 4: production defects fixed"]
+    DPAPI["secure_string DPAPI binding via win32crypt"];
+    HDR["OpenRouter latin-1 header crash"];
+    APPCFG["app_config settings document loader"];
+    DISC["discovery manager cache_db argument and connection leaks"];
+    RANK["model ranking order parity"];
+    HID["headless guard for pyautogui injection"];
+    MISC["heuristics datacenter keywords profile template binning CLI keys"];
+  end
+  PYCFG -->|"selects"| PYT;
+  REQDEV -->|"installs"| PYT;
+  SUMMARY -->|"renders"| PYCI;
+  PYT -->|"exercises"| ENG;
+  RST -->|"exercises"| RS;
+  LIVE -->|"drives"| ENG;
+  PYT -->|"revealed"| Defects_Fixed;
+  PYCI -->|"runs in CI"| PYT;
+  CONV -->|"single source of truth"| PYT;
+  CI -->|"unchanged gate"| RST;
+  class ENG,RS,CI existing;
+  class PYCFG,REQDEV,PYCI,SUMMARY,CONV,PYT,RST,LIVE added;
+  class DPAPI,HDR,APPCFG,DISC,RANK,HID,MISC fixed;
+```
+
+### Section 4 Review Summary
+
+- **Existing code reused (95% rule):** every new test targets modules that already existed (`engine/*`, `ai_captcha/*`, the twelve Rust crates); no production module was forked or duplicated. The only new source file is `ai_captcha/base_api.py`, which replaces three byte-identical vendor clients with one protocol implementation plus their endpoint declarations.
+- **Defects found and fixed by the new tests:**
+  - `secure_string.TPMKeyStore` called `win32security.CryptProtectData`, which does not exist — the DPAPI backend could never seal a key.
+  - `OpenRouterClient`'s default `X-Title` contained an em dash that is not latin-1 encodable, so every request raised before it left the process.
+  - `app_config` read a settings layer that does not exist (`engine/registry/settings_manager`) and therefore always returned defaults.
+  - `DiscoveryManager.run()` passed a `cache_db` keyword `run_and_validate_cached` never accepted, so every selector-discovery run raised and returned `None`; the bridge now takes an explicit cache path, and both manager SQLite paths close their handle on error instead of leaking it.
+  - `ai_models.rank_models` ordered `gpt-4` ahead of `gpt-4.1`; the Rust engine (canonical) puts the longer version tuple first, so Python now uses the same total order.
+  - `extension_configurator._byok_config` honoured `UC_AI_MODEL`/`UC_AI_BASE_URL` only for the explicitly selected provider while `uc-core::ai` applies them to every provider; aligned.
+  - `stealth_adapter` leaked an event loop and its self-pipe socket pair on every failed driverless launch and on `quit()`; both paths now stop, join and close the loop.
+  - `browser_factory` could drive `pyautogui` address-bar keystrokes into whatever window held OS focus when a headless session stayed on `chrome://`; the visual fallback now runs only for headed sessions, and the launched Chrome `Popen` handle is reaped on quit.
+  - `network_stealth` (and `uc-browser::network`) classified `Amazon.com, Inc.` — AWS itself — as a residential ISP; the datacenter keyword list now covers the hyperscalers and the major VPS/hosting ASNs in both languages.
+  - `profile_editor` shallow-copied its template (leaking one profile's extension pins into every later profile); `apply_setting` mangled bare settings keys into `capture_*` and rejected `telegram_bot_token`; `format_duration` reported `0h` for an instant; `host_from_url` accepted prose and `ftp://`; `PooledConnection::commit` errored in autocommit mode; `build_distribution` (both languages) folded every integer observation into bin 0; the heuristic corpora carried case-duplicate selectors and missed real wording such as "verify you are human".
+- **Verification:** the Python suite is green at **1,319 passed, 80.9% branch coverage** (from 39.0%); the Rust workspace is green under `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace --no-fail-fast` (580 tests); the live Chrome suite launches the installed Chrome 159, navigates, types, prunes tabs and quits cleanly.
+
+---
+
+### Section 5: Rust Coverage Closure — Measured, Then Raised (Completed: 2026-12-22 01:15)
+
+- [x] 5.1 Measured the Rust workspace with `cargo llvm-cov --workspace --summary-only` (previously blocked: the instrumented build needs several GB and C: had 1.3 GB free). Baseline after Section 4: **67.6% line / 68.1% function**.
+- [x] 5.2 Added `crates/uc-math/tests/entropy.rs` (29 tests): AICC/CDE over real files, tree-sitter dependency facts, project scanner on a real fixture tree (ignored directories, CBO/RFC alert gate), Tsallis/Rényi/KL/JS divergences, profile vectorisation, fingerprint verification, Dirichlet updater, stratified reference, two-sided gate, Youden-J and logistic calibration, copula synthesis, Dirichlet priors.
+- [x] 5.3 Added `crates/uc-core/tests/secure_string.rs` (18 tests): fixed-capacity buffer truncation/wipe/clone, DPAPI seal-unseal round trip, reseal, unseal-before-seal, host fingerprint stability, AES-GCM envelope round trip, tamper rejection, legacy plaintext passthrough, RFC 4648 vectors.
+- [x] 5.4 Added `crates/uc-math/tests/tda.rs` (32 tests): Vietoris–Rips persistence, Wasserstein distance, Mapper graphs, TMD, topological targeting, DOM pruning/SimHash/Zhang–Shasha, Fitts gate, diagram summary.
+- [x] 5.5 Added `crates/uc-cli/src/cli_command_tests.rs` (18 tests) and wired it into `main.rs`: config/heuristics/error-detection printing, entropy scan, TDA, fingerprint, persona, crypto encrypt/decrypt/derive, proxy validation, host report, stats, settings show/update round trip, key precedence.
+- [x] 5.6 Fixed the two production defects the new TDA tests exposed (see review summary).
+- [x] 5.7 Re-verified: `cargo fmt --all -- --check` clean, `cargo clippy --workspace --all-targets -- -D warnings` clean, `cargo test --workspace --no-fail-fast` **676 passed / 0 failed** across 34 suites, `cargo llvm-cov` **73.11% line / 73.67% function**.
+
+#### Architectural Integration Diagram — Section 5
+
+```mermaid
+flowchart TB
+  classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+  classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+  classDef fixed fill:#831843,stroke:#f43f5e,color:#fff1f2,stroke-width:2px;
+  classDef verified fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+  subgraph Existing_Modules ["Pre-Existing Modules Under Test (Reused, Not Reinvented)"]
+    ENT["uc-math/src/entropy.rs<br/>structural entropy and telemetry"];
+    TDA["uc-math/src/tda.rs<br/>persistent homology and DOM topology"];
+    SEC["uc-core/src/secure_string.rs<br/>DPAPI sealing and envelopes"];
+    CLI["uc-cli/src/main.rs<br/>command handlers"];
+  end
+  subgraph Added_Tests ["Section 5: New Test Suites"]
+    T1["tests/entropy.rs<br/>29 tests"];
+    T2["tests/tda.rs<br/>32 tests"];
+    T3["tests/secure_string.rs<br/>18 tests"];
+    T4["src/cli_command_tests.rs<br/>18 tests"];
+  end
+  subgraph Defects_Fixed ["Defects Exposed and Fixed"]
+    D1["first_principal_component<br/>nalgebra shape mismatch panicked every Mapper run"];
+    D2["wasserstein_distance<br/>free diagonal projection collapsed distance to zero"];
+  end
+  COV["cargo llvm-cov<br/>67.6 to 73.11 percent line"];
+  GATE["fmt plus clippy plus 676 tests"];
+  T1 -->|"exercises"| ENT;
+  T2 -->|"exercises"| TDA;
+  T3 -->|"exercises"| SEC;
+  T4 -->|"exercises"| CLI;
+  T2 -->|"revealed"| D1;
+  T2 -->|"revealed"| D2;
+  D1 -->|"fixed in"| TDA;
+  D2 -->|"fixed in"| TDA;
+  T1 -->|"measured by"| COV;
+  T2 -->|"measured by"| COV;
+  T3 -->|"measured by"| COV;
+  T4 -->|"measured by"| COV;
+  COV -->|"gated by"| GATE;
+  class ENT,TDA,SEC,CLI existing;
+  class T1,T2,T3,T4 added;
+  class D1,D2 fixed;
+  class COV,GATE verified;
+```
+
+#### Section 5 Review Summary
+
+- **Existing code reused (95% rule):** all four suites target modules that already existed; no production module was forked. `cli_command_tests.rs` follows the existing `cli_helper_tests.rs` pattern (`#[cfg(test)] mod` inside the binary crate) so the handlers are reachable without a new crate.
+- **Defects found and fixed by the new tests:**
+  - `uc-math::tda::first_principal_component` transposed the principal eigenvector into a 1×d row and then called `.dot()` against a d-vector, so `mapper_algorithm` panicked with "Dot product dimensions mismatch" on every point cloud of dimension two or more.
+  - `uc-math::tda::wasserstein_distance` left the off-diagonal cells of both diagonal-projection blocks at zero and charged full persistence instead of half, so a point could project onto the diagonal through another point's slot for free: two unit bars against two 2-unit bars measured 0.0 instead of 2.0.
+- **Coverage movement:** `tda.rs` 62.7% → 97.5%, `entropy.rs` 15.4% → 78.9%, `secure_string.rs` 32.9% → 73.9%, `main.rs` 7.3% → 15.8%, workspace **67.6% → 73.11% line** and **68.1% → 73.67% function**.
+- **Verification:** `cargo fmt --all -- --check` clean, `cargo clippy --workspace --all-targets -- -D warnings` clean, `cargo test --workspace --no-fail-fast` 676 passed / 0 failed across 34 suites, Python unchanged at 1,319 passed.
+
+---
+
+### Section 6: CLI Façade and Rule Executor Coverage (Completed: 2026-12-22 01:36)
+
+- [x] 6.1 Extended `crates/uc-cli/src/cli_command_tests.rs` from 18 to 26 tests: network parameter generation, session registry list/create/cleanup, credential and cookie ingestion, directory scan, extension discovery on an empty root, solver catalogue/status/plan/record/reset, and native config conversion round trip.
+- [x] 6.2 Added `crates/uc-browser/tests/rules.rs` (17 tests) with a recording `AutomationPage` double and a `RuleAi` double: placeholder resolution, lifecycle-hook selection (type, timing block, enabled flag, URL pattern, invalid regex, captured value, condition expression, ordering), action dispatch, disabled-action skipping, intercept block/log modes, custom JS, and the vision abort path.
+- [x] 6.3 Re-verified: `cargo fmt --all -- --check` clean, `cargo clippy --workspace --all-targets -- -D warnings` clean, `cargo test --workspace --no-fail-fast` **701 passed / 0 failed** across 35 suites, `cargo llvm-cov` **74.75% line / 75.29% function**.
+
+#### Section 6 Review Summary
+
+- **Existing code reused (95% rule):** both suites drive existing modules through the seams the code already exposes (`AutomationPage`, `RuleAi`, the CLI handler functions); no production module was forked and no new crate was added.
+- **Coverage movement:** `main.rs` 15.8% → 28.1%, `rules.rs` 58.2% → 63.2%, workspace **73.11% → 74.75% line** and **73.67% → 75.29% function** (baseline 67.6 / 68.1).
+- **No new production defects:** the rule executor and CLI handlers behaved as documented; the only adjustments were to the fixtures (the `logic_js` field is `code`, the vision abort requires `on_response: "Abort if contains"`, and typed text travels through `Input.insertText` rather than a page script).
+- **Remaining gaps:** `uc-cli/main.rs` (2,411 uncovered lines, mostly browser/network commands), `uc-browser/account.rs` (351), `uc-env/solvers.rs` (258), `uc-browser/extension_config.rs` (223).
+
+---
+
+### Section 7: Account Settings Coverage and Handoff Verification (Completed: 2026-12-22 02:05)
+
+- [x] 7.1 Added `crates/uc-browser/tests/account.rs` (9 tests) against the existing `CheckSettings` and account helpers: the reference step-delay formula at 500%, 0% and negative speed, the speed clamp bounds, the delay floor and ceiling, and the settings round trip through the account payload.
+- [x] 7.2 Refactored the delay test to struct-update syntax (`CheckSettings { speed_percentage: 500.0, ..Default::default() }`) after `clippy::field_reassign_with_default` rejected the mutable-reassignment form; the assertions are unchanged.
+- [x] 7.3 Re-ran the full gate on the final tree: `cargo fmt --all -- --check` clean, `cargo clippy --workspace --all-targets -- -D warnings` clean, `cargo test --workspace --no-fail-fast` **710 passed / 0 failed across 36 suites**, `cargo llvm-cov --workspace --summary-only` **74.98% line / 75.42% function**.
+- [x] 7.4 Re-ran the Python suite on the same tree: **1,318 passed, 1 skipped, 0 failed** in 225 s. The single skip is `tests/engine/registry/test_gui_captcha_stats.py:146`, which needs a Tk display and cannot find `init.tcl` in this shell; it is environmental, not a regression.
+
+#### Architectural Integration Diagram — Section 7
+
+```mermaid
+flowchart TB
+  classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+  classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+  classDef gate fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+  subgraph Pre_Existing_Workspace ["Pre-Existing Modules (Reused - Not Reinvented)"]
+  ACC["uc-browser/src/account.rs<br/>CheckSettings and step_delay_ms"];
+  CLI["uc-cli/src/main.rs<br/>Handler functions"];
+  RUL["uc-browser/src/rules.rs<br/>Rule executor"];
+  TDA["uc-math/src/tda.rs<br/>Mapper and Wasserstein"];
+  ENT["uc-math/src/entropy.rs<br/>Entropy estimators"];
+  SEC["uc-core/src/secure_string.rs<br/>Zeroizing wrapper"];
+  end
+  subgraph Added_Section_7 ["Added in Section 7"]
+  A1["tests/account.rs<br/>9 tests on the delay formula and clamps"];
+  A2["Struct-update fixtures<br/>satisfy field_reassign_with_default"];
+  end
+  subgraph Handoff_Gate ["Handoff Gate"]
+  G1["cargo fmt --check"];
+  G2["cargo clippy -D warnings"];
+  G3["cargo test --workspace<br/>710 passed, 0 failed, 36 suites"];
+  G4["cargo llvm-cov<br/>74.98 percent line, 75.42 percent function"];
+  G5["pytest tests<br/>1318 passed, 1 skipped, 0 failed"];
+  end
+  A1 -->|"drives"| ACC;
+  A2 -->|"shapes"| A1;
+  ACC -->|"measured by"| G4;
+  CLI -->|"measured by"| G4;
+  RUL -->|"measured by"| G4;
+  TDA -->|"measured by"| G4;
+  ENT -->|"measured by"| G4;
+  SEC -->|"measured by"| G4;
+  G1 -->|"must pass before"| G3;
+  G2 -->|"must pass before"| G3;
+  G3 -->|"unlocks"| G4;
+  G3 -->|"parallel gate"| G5;
+  class ACC,CLI,RUL,TDA,ENT,SEC existing;
+  class A1,A2 added;
+  class G1,G2,G3,G4,G5 gate;
+```
+
+#### Section 7 Review Summary
+
+- **Existing code reused (95% rule):** the new suite drives `uc-browser::account` through its public surface only; no production module was forked, no new crate, no mock of project code.
+- **Coverage movement:** `account.rs` 64.4% → 70.6%, workspace **74.75% → 74.98% line** and **75.29% → 75.42% function**, against a 67.6 / 68.1 baseline at the start of the audit.
+- **Cumulative audit result:** Rust 676 → **710** tests across 34 → **36** suites, all passing; Python held at **1,318 passed / 1 skipped** with 80.9% branch coverage measured earlier in the session.
+- **Production defects fixed during the audit (both in `uc-math/src/tda.rs`):** `first_principal_component` transposed the eigenvector before `.dot()` and panicked `mapper_algorithm` on any cloud of dimension two or more; `wasserstein_distance` left the diagonal-projection off-diagonals at zero and charged full instead of half persistence, collapsing distinct diagrams to 0.0.
+- **Known remaining gaps for the next pass:** `uc-cli/src/main.rs` (2,411 uncovered lines, browser/network commands left to the live suite), `uc-env/src/solvers.rs` (258), `uc-browser/src/extension_config.rs` (223), `uc-converters/src/serialize.rs` (58.5%), `uc-browser/src/reinstaller.rs` (67.4%), `uc-browser/src/solver_switchboard.rs` (72.7%).
+- **Handoff commands:**
+  - `cd rust && cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace --no-fail-fast`
+  - `cd rust && cargo llvm-cov --workspace --summary-only`
+  - `PYTHONPATH=. .venv/Scripts/python.exe -m pytest tests -q -p no:cacheprovider --cov --cov-report=term`
+- **Working-tree state:** everything above is uncommitted on `main` at `585d49e12`; no commit, branch, push or pull request was made, by instruction.
+
+---
+
+### Section 8: Dispatcher and Error-Module Coverage Closure (Completed: 2026-12-22 18:18)
+
+- [x] 8.1 Added an inline `#[cfg(test)] mod tests` to `crates/uc-captcha/src/dispatcher.rs` (9 tests) reusing the existing `providers::test_support::scripted_server` harness: provider selection for capsolver/2captcha/anticaptcha, the unknown-service fallback (service parses to Capsolver, telemetry name `local`, no client), `from_task_api` naming for all four services, the no-client path returning `None` without recording, one success and one failure each recorded exactly once with the right service entry, `get_dispatcher` for every known service plus the `None`/empty key-list fallbacks, `provider_base_url` for all four services, and the eight CAPTCHA type constants.
+- [x] 8.2 Added `tests/errors.rs` to `uc-core`, `uc-browser`, `uc-env` and `uc-reporting` (21 tests) pinning the operator-facing messages that the reporting layer forwards to Telegram and the terminal, the `io()` path wrapping, the `source()` chains for io/json/zip/rusqlite/reqwest, and `UcError::is_transient_lock`'s locked/busy classification against non-transient database errors and every other variant.
+- [x] 8.3 Re-verified: `cargo fmt --all -- --check` clean, `cargo clippy --workspace --all-targets -- -D warnings` clean, `cargo test --workspace --no-fail-fast` **740 passed / 0 failed across 40 suites**, `cargo llvm-cov --workspace --summary-only` **75.53% line / 76.08% function**.
+
+#### Architectural Integration Diagram — Section 8
+
+```mermaid
+flowchart TB
+  classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+  classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+  classDef gap fill:#831843,stroke:#f43f5e,color:#fff1f2,stroke-width:2px;
+  classDef verified fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+  subgraph Pre_Existing_Workspace ["Pre-Existing Modules (Reused - Not Reinvented)"]
+    DISP["uc-captcha/src/dispatcher.rs<br/>CaptchaDispatcher and get_dispatcher"];
+    PROV["uc-captcha/src/providers.rs<br/>TaskApi and scripted_server harness"];
+    STATS["uc-reporting/src/captcha_stats.rs<br/>CaptchaStatsManager"];
+    ERR["uc-core, uc-browser, uc-env, uc-reporting<br/>error.rs modules"];
+  end
+  subgraph Closed_Gaps ["Gaps Closed in Section 8"]
+    G1["dispatcher.rs<br/>0.00 percent to 97.31 percent"];
+    G2["Four error modules<br/>0.00 percent to 100 percent"];
+  end
+  subgraph Verification ["Verification Gate"]
+    V1["cargo fmt --check"];
+    V2["cargo clippy -D warnings"];
+    V3["cargo test --workspace<br/>740 passed, 0 failed, 40 suites"];
+    V4["cargo llvm-cov<br/>75.53 percent line, 76.08 percent function"];
+  end
+  G1 -->|"drives"| DISP;
+  G1 -->|"reuses"| PROV;
+  G1 -->|"asserts telemetry in"| STATS;
+  G2 -->|"pins messages of"| ERR;
+  DISP -->|"measured by"| V4;
+  ERR -->|"measured by"| V4;
+  V1 -->|"gates"| V3;
+  V2 -->|"gates"| V3;
+  V3 -->|"unlocks"| V4;
+  class DISP,PROV,STATS,ERR existing;
+  class G1,G2 added;
+  class V1,V2,V3,V4 verified;
+```
+
+#### Section 8 Review Summary
+
+- **Existing code reused (95% rule):** the dispatcher suite reuses the `scripted_server` harness and `fast_polling` helper that `providers.rs` already ships, and isolates telemetry through the existing `with_stats` seam with a leaked temp-file manager, so no test touches the shared stats document. No production module was forked and no new crate was added.
+- **Coverage movement:** `dispatcher.rs` 0.00% → 97.31%, the four `error.rs` modules 0.00% → 100%, workspace **74.98% → 75.53% line** and **75.42% → 76.08% function** (baseline 67.6 / 68.1).
+- **What the remaining 7 dispatcher lines are:** the argument lines of two `tracing::error!` calls (tracing evaluates format arguments lazily, so they never register as executed) and the `None` arm of the two `if let Some(stats)` guards, which the public API cannot reach because `with_stats` only ever sets a store. Neither is a behavioural gap.
+- **No production defects found:** the dispatcher and the error modules behaved exactly as documented; the only correction during the pass was to the test expectation for `zip::result::ZipError::FileNotFound`, whose real message is "specified file not found in archive".
+- **Out of scope by project isolation:** the ARTEX README has no `INSERT INTO mcp_servers` (verified across all history), so the claim that it documents one is wrong; correcting that documentation belongs to an ARTEX thread, not this one.

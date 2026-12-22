@@ -107,19 +107,43 @@ pub async fn inject_cookies_json(session: &mut CdpSession, raw: &str) -> Browser
     inject_cookies(session, &cookies).await
 }
 
-/// Organisation markers that identify a datacenter rather than a residence.
+/// Organisation markers that identify a datacenter or hosting network rather
+/// than a residence.
 ///
 /// The reference compares upper-cased substrings, and its `asn` argument is
-/// unused, so only the organisation is inspected here.
-pub const DATACENTER_KEYWORDS: [&str; 8] = [
+/// unused, so only the organisation is inspected here. The list holds vendor
+/// names as they appear in GeoLite2 ASN records — "Amazon.com, Inc." is AWS,
+/// "Cloudflare, Inc." is the edge network — and is kept in sync with
+/// `network_stealth.DATACENTER_KEYWORDS` in the Python tree.
+pub const DATACENTER_KEYWORDS: [&str; 28] = [
+    "AKAMAI",
+    "ALIBABA",
+    "AMAZON",
+    "ANEXIA",
     "AWS",
-    "GOOGLE",
-    "MICROSOFT",
-    "DIGITALOCEAN",
-    "HETZNER",
-    "OVH",
-    "LINODE",
     "AZURE",
+    "CLOUDFLARE",
+    "COLOCROSSING",
+    "CONTABO",
+    "DIGITALOCEAN",
+    "FASTLY",
+    "GOOGLE",
+    "HETZNER",
+    "HOSTINGER",
+    "IONOS",
+    "LEASEWEB",
+    "LINODE",
+    "M247",
+    "MICROSOFT",
+    "NETCUP",
+    "ORACLE",
+    "OVH",
+    "PSYCHZ",
+    "SCALEWAY",
+    "SERVERIUS",
+    "TENCENT",
+    "UPCLOUD",
+    "VULTR",
 ];
 
 /// Default GeoLite2 ASN database path, relative to the working directory.
@@ -649,18 +673,67 @@ mod tests {
     }
 
     #[test]
-    fn residential_heuristic_matches_the_reference_keywords() {
-        assert!(!check_residential_asn("Amazon AWS"));
-        assert!(!check_residential_asn("Google LLC"));
-        assert!(!check_residential_asn("Microsoft Corporation"));
-        assert!(!check_residential_asn("DigitalOcean, LLC"));
-        assert!(!check_residential_asn("Hetzner Online GmbH"));
-        assert!(!check_residential_asn("OVH SAS"));
-        assert!(!check_residential_asn("Linode"));
-        assert!(!check_residential_asn("Microsoft Azure"));
-        assert!(check_residential_asn("Cloudflare, Inc."));
-        assert!(check_residential_asn("Deutsche Telekom AG"));
-        assert!(check_residential_asn(""));
+    fn residential_heuristic_rejects_every_datacenter_vendor() {
+        for organization in [
+            "Amazon AWS",
+            "Amazon.com, Inc.",
+            "Google LLC",
+            "Microsoft Corporation",
+            "Microsoft Azure",
+            "DigitalOcean, LLC",
+            "Hetzner Online GmbH",
+            "OVH SAS",
+            "Linode",
+            "Cloudflare, Inc.",
+            "Akamai Technologies",
+            "Oracle Cloud",
+            "Alibaba (US) Technology Co.",
+            "Tencent Cloud",
+            "Fastly, Inc.",
+            "Contabo GmbH",
+            "Vultr Holdings",
+            "Scaleway SAS",
+            "Leaseweb Netherlands B.V.",
+            "UpCloud Ltd",
+            "Hostinger International",
+            "IONOS SE",
+            "netcup GmbH",
+            "Anexia Internetdienstleistungs GmbH",
+            "ColoCrossing",
+            "Psychz Networks",
+            "M247 Europe SRL",
+            "Serverius B.V.",
+        ] {
+            assert!(
+                !check_residential_asn(organization),
+                "{organization} should be classified as a datacenter"
+            );
+        }
+    }
+
+    #[test]
+    fn residential_heuristic_accepts_consumer_isps() {
+        for organization in [
+            "Deutsche Telekom AG",
+            "KPN B.V.",
+            "Comcast Cable Communications, LLC",
+            "Verizon Business",
+            "Vodafone GmbH",
+            "Ziggo B.V.",
+            "",
+        ] {
+            assert!(
+                check_residential_asn(organization),
+                "{organization} should be classified as residential"
+            );
+        }
+    }
+
+    #[test]
+    fn residential_keyword_list_stays_in_parity_with_the_python_tree() {
+        assert_eq!(DATACENTER_KEYWORDS.len(), 28);
+        assert!(DATACENTER_KEYWORDS.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(DATACENTER_KEYWORDS.iter().all(|keyword| keyword.is_ascii()));
     }
 
     #[test]

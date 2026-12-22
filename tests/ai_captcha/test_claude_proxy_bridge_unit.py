@@ -1,0 +1,230 @@
+"""Coverage for the executable half of ai_captcha.claude_proxy_bridge.
+
+The health probe and the config builder are what the GUI toggle depends on, and
+the Z3 gate is what stops an unverifiable action sequence from being replayed.
+Both are exercised against the live implementations: a local HTTP server for the
+probe, the real SMT verifier for the gate.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from ai_captcha import claude_proxy_bridge as bridge
+
+pytestmark = pytest.mark.network
+
+
+class _HealthServer:
+    def __init__(self, status=200, body=b"ok", delay=0.0):
+        self.status = status
+        self.body = body
+        self.delay = delay
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):  # noqa: N802 - http.server API
+                import time
+
+                if server.delay:
+                    time.sleep(server.delay)
+                self.send_response(server.status)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(server.body)))
+                self.end_headers()
+                self.wfile.write(server.body)
+
+            def log_message(self, *_args):
+                return
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_exc):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=5)
+
+    @property
+    def url(self) -> str:
+        host, port = self.httpd.server_address[:2]
+        return f"http://{host}:{port}"
+
+
+@pytest.fixture()
+def proxy_url(monkeypatch):
+    """Point the module's proxy constants at a live local server."""
+
+    def apply(url):
+        monkeypatch.setattr(bridge, "_PROXY_DEFAULT_URL", url)
+
+    return apply
+
+
+# ── Defaults ────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.unit
+def test_default_model_matches_the_registry_gemini_entry():
+    from extension_configurator import BYOK_PROVIDERS
+
+    assert bridge.provider_static_default("gemini") == BYOK_PROVIDERS["gemini"]["model"]
+    assert bridge._PROXY_DEFAULT_MODEL in {BYOK_PROVIDERS["gemini"]["model"], __import__("os").environ.get("CLAUDE_PROXY_MODEL")}
+
+
+@pytest.mark.unit
+def test_proxy_endpoint_is_the_openai_compatible_path():
+    assert bridge._PROXY_CHAT_ENDPOINT.endswith("/v1/chat/completions")
+    assert bridge._PROXY_CHAT_ENDPOINT.startswith(bridge._PROXY_DEFAULT_URL.rstrip("/"))
+
+
+# ── Health probe ────────────────────────────────────────────────────────────
+
+
+def test_healthy_proxy_is_detected(proxy_url):
+    with _HealthServer(200) as server:
+        proxy_url(server.url)
+        assert bridge.is_proxy_healthy() is True
+
+
+def test_unhealthy_status_is_reported(proxy_url):
+    with _HealthServer(503, b"down") as server:
+        proxy_url(server.url)
+        assert bridge.is_proxy_healthy() is False
+
+
+def test_unreachable_proxy_is_reported(proxy_url):
+    proxy_url("http://127.0.0.1:1")
+    assert bridge.is_proxy_healthy(timeout=1.0) is False
+
+
+# ── Config building ─────────────────────────────────────────────────────────
+
+
+@pytest.mark.unit
+def test_proxy_config_routes_every_workflow_key():
+    config = bridge.build_proxy_config(model="gemini-3.5-flash-lite", base_url="http://127.0.0.1:9000", auth_token="tok")
+
+    assert config["OPENROUTER_API_KEY"] == "tok"
+    assert config["OPENROUTER_API_ENDPOINT"] == "http://127.0.0.1:9000/v1/chat/completions"
+    assert config["AI_VISION_MODEL"] == "gemini-3.5-flash-lite"
+    assert config["AI_AUDIO_MODEL"] == "gemini-3.5-flash-lite"
+    assert config["OPENROUTER_TIMEOUT"] == 60
+    assert config["RETRY_DELAY"] == 3.0
+    assert config["ENABLE_CACHING"] is True
+    assert config["CACHE_TTL"] == 3600
+    assert config["_via_claude_proxy"] is True
+
+
+@pytest.mark.unit
+def test_proxy_config_defaults_come_from_the_module_constants():
+    config = bridge.build_proxy_config()
+
+    assert config["AI_VISION_MODEL"] == bridge._PROXY_DEFAULT_MODEL
+    assert config["OPENROUTER_API_KEY"] == bridge._PROXY_DEFAULT_TOKEN
+    assert config["OPENROUTER_API_ENDPOINT"].startswith(bridge._PROXY_DEFAULT_URL)
+
+
+@pytest.mark.unit
+def test_proxy_config_merges_extra_overrides():
+    config = bridge.build_proxy_config(extra={"CACHE_TTL": 60, "_extra_flag": True})
+
+    assert config["CACHE_TTL"] == 60
+    assert config["_extra_flag"] is True
+    assert config["ENABLE_CACHING"] is True
+
+
+def test_available_proxy_is_returned_when_no_openrouter_keys(proxy_url):
+    with _HealthServer(200) as server:
+        proxy_url(server.url)
+        config = bridge.get_proxy_config_if_available(openrouter_keys=[], force_proxy=False)
+
+    assert config is not None
+    assert config["_via_claude_proxy"] is True
+
+
+def test_proxy_is_returned_when_forced(proxy_url):
+    with _HealthServer(200) as server:
+        proxy_url(server.url)
+        config = bridge.get_proxy_config_if_available(openrouter_keys=["key"], force_proxy=True)
+
+    assert config is not None
+
+
+def test_openrouter_keys_bypass_the_proxy(proxy_url):
+    with _HealthServer(200) as server:
+        proxy_url(server.url)
+        assert bridge.get_proxy_config_if_available(openrouter_keys=["key"], force_proxy=False) is None
+
+
+def test_blank_keys_do_not_count_as_configured(proxy_url):
+    with _HealthServer(200) as server:
+        proxy_url(server.url)
+        assert bridge.get_proxy_config_if_available(openrouter_keys=["  ", ""]) is not None
+
+
+def test_dead_proxy_yields_no_config(proxy_url):
+    proxy_url("http://127.0.0.1:1")
+    assert bridge.get_proxy_config_if_available(openrouter_keys=[], force_proxy=False) is None
+
+
+# ── Z3 verification gate ───────────────────────────────────────────────────
+
+
+@pytest.mark.unit
+def test_benign_action_sequence_passes_the_smt_gate():
+    actions = [{"action": "type", "target": "email", "value": "user@example.com"}]
+
+    assert bridge.verify_llm_action_sequence(actions) is True
+
+
+@pytest.mark.unit
+def test_empty_sequence_passes_the_smt_gate():
+    assert bridge.verify_llm_action_sequence([]) is True
+
+
+@pytest.mark.unit
+def test_interception_returns_the_response_unchanged():
+    payload = {"choices": [{"message": {"content": '{"email_field": "#email"}'}}]}
+
+    assert bridge.intercept_and_verify_response(payload) is payload
+
+
+@pytest.mark.unit
+def test_interception_accepts_a_fenced_action_list():
+    actions = json.dumps([{"action": "click", "target": "submit"}])
+    payload = {"choices": [{"message": {"content": f"```json\n{actions}\n```"}}]}
+
+    assert bridge.intercept_and_verify_response(payload) is payload
+
+
+@pytest.mark.unit
+def test_interception_handles_a_response_without_choices():
+    payload = {"error": "no completions"}
+
+    assert bridge.intercept_and_verify_response(payload) is payload
+
+
+@pytest.mark.unit
+def test_interception_tolerates_unparseable_content():
+    payload = {"choices": [{"message": {"content": "not json"}}]}
+
+    assert bridge.intercept_and_verify_response(payload) is payload
+
+
+@pytest.mark.unit
+def test_interception_extracts_actions_from_named_keys():
+    for key in ("actions", "steps", "sequence", "action_sequence"):
+        content = json.dumps({key: [{"action": "type", "target": "email", "value": "a@b.co"}]})
+        payload = {"choices": [{"message": {"content": content}}]}
+        assert bridge.intercept_and_verify_response(payload) is payload

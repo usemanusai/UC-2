@@ -201,3 +201,197 @@ pub fn provider_base_url(service: CaptchaService) -> Option<&'static str> {
         CaptchaService::Local => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::test_support::{fast_polling, scripted_server};
+    use uc_reporting::CaptchaStatsManager;
+
+    /// A private stats store so a test never touches the shared document.
+    fn isolated_stats(label: &str) -> &'static CaptchaStatsManager {
+        let path =
+            std::env::temp_dir().join(format!("uc-dispatcher-{label}-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        Box::leak(Box::new(CaptchaStatsManager::new(path)))
+    }
+
+    fn params(pairs: &[(&str, Value)]) -> Map<String, Value> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), value.clone()))
+            .collect()
+    }
+
+    fn task_api(base_url: String) -> TaskApi {
+        let (interval, attempts) = fast_polling(4);
+        TaskApi::with_client(reqwest::Client::new(), "key-123", base_url)
+            .with_polling(interval, attempts)
+    }
+
+    #[test]
+    fn known_services_select_their_provider() {
+        for (raw, service, name) in [
+            ("capsolver", CaptchaService::Capsolver, "capsolver"),
+            ("2captcha", CaptchaService::Twocaptcha, "2captcha"),
+            ("anticaptcha", CaptchaService::Anticaptcha, "anticaptcha"),
+        ] {
+            let dispatcher = CaptchaDispatcher::new(raw, "key");
+            assert_eq!(dispatcher.service(), service, "{raw} service");
+            assert_eq!(dispatcher.service_name(), name, "{raw} telemetry name");
+            assert!(dispatcher.has_client(), "{raw} builds a client");
+        }
+    }
+
+    #[test]
+    fn an_unknown_service_keeps_the_parsed_default_without_a_client() {
+        let dispatcher = CaptchaDispatcher::new("mystery", "key");
+        assert_eq!(
+            dispatcher.service(),
+            CaptchaService::Capsolver,
+            "CaptchaService::parse defaults an unknown name to Capsolver"
+        );
+        assert_eq!(dispatcher.service_name(), "local");
+        assert!(!dispatcher.has_client());
+    }
+
+    #[test]
+    fn from_task_api_names_every_service() {
+        for (service, name) in [
+            (CaptchaService::Capsolver, "capsolver"),
+            (CaptchaService::Twocaptcha, "2captcha"),
+            (CaptchaService::Anticaptcha, "anticaptcha"),
+            (CaptchaService::Local, "local"),
+        ] {
+            let dispatcher =
+                CaptchaDispatcher::from_task_api(service, task_api("http://127.0.0.1:1".into()));
+            assert_eq!(dispatcher.service(), service);
+            assert_eq!(dispatcher.service_name(), name);
+            assert!(dispatcher.has_client());
+        }
+    }
+
+    #[tokio::test]
+    async fn solve_without_a_client_returns_none_and_records_nothing() {
+        let stats = isolated_stats("no-client");
+        let dispatcher = CaptchaDispatcher::new("mystery", "key").with_stats(stats);
+
+        assert!(dispatcher.solve(TYPE_RECAPTCHA, Map::new()).await.is_none());
+
+        let recorded = stats.get_stats();
+        assert_eq!(recorded.total_requests, 0);
+        assert_eq!(recorded.successful_solves, 0);
+        assert_eq!(recorded.failed_solves, 0);
+    }
+
+    #[tokio::test]
+    async fn a_successful_solve_is_recorded_once() {
+        let (base_url, captured, handle) = scripted_server(vec![
+            r#"{"errorId":0,"taskId":"task-1"}"#,
+            r#"{"errorId":0,"status":"ready","solution":{"gRecaptchaResponse":"token"}}"#,
+        ])
+        .await;
+        let stats = isolated_stats("success");
+        let dispatcher =
+            CaptchaDispatcher::from_task_api(CaptchaService::Capsolver, task_api(base_url))
+                .with_stats(stats);
+
+        let solution = dispatcher
+            .solve(TYPE_RECAPTCHA, params(&[]))
+            .await
+            .expect("solution");
+        assert_eq!(solution["gRecaptchaResponse"], "token");
+        handle.await.expect("server task");
+
+        let recorded = stats.get_stats();
+        assert_eq!(recorded.total_requests, 1);
+        assert_eq!(recorded.successful_solves, 1);
+        assert_eq!(recorded.failed_solves, 0);
+        let service = recorded
+            .service_stats
+            .get("capsolver")
+            .expect("capsolver entry");
+        assert_eq!(service.requests, 1);
+        assert_eq!(service.successes, 1);
+        assert_eq!(service.failures, 0);
+        assert!(service.total_time >= 0.0);
+
+        let requests = captured.lock().await;
+        assert_eq!(requests.len(), 2, "one createTask and one poll");
+        assert!(requests[0].starts_with("POST /createTask "));
+    }
+
+    #[tokio::test]
+    async fn a_failed_solve_is_recorded_as_a_failure() {
+        let (base_url, _captured, handle) = scripted_server(vec![
+            r#"{"errorId":12,"errorCode":"ERROR_KEY_DENIED","errorDescription":"bad key"}"#,
+        ])
+        .await;
+        let stats = isolated_stats("failure");
+        let dispatcher =
+            CaptchaDispatcher::from_task_api(CaptchaService::Twocaptcha, task_api(base_url))
+                .with_stats(stats);
+
+        assert!(dispatcher.solve(TYPE_HCAPTCHA, Map::new()).await.is_none());
+        handle.await.expect("server task");
+
+        let recorded = stats.get_stats();
+        assert_eq!(recorded.total_requests, 1);
+        assert_eq!(recorded.successful_solves, 0);
+        assert_eq!(recorded.failed_solves, 1);
+        let service = recorded
+            .service_stats
+            .get("2captcha")
+            .expect("2captcha entry");
+        assert_eq!(service.failures, 1);
+        assert_eq!(service.successes, 0);
+    }
+
+    #[test]
+    fn get_dispatcher_resolves_a_client_for_every_known_service() {
+        let keys = vec!["first".to_string(), "second".to_string()];
+        for (raw, service) in [
+            ("capsolver", CaptchaService::Capsolver),
+            ("2captcha", CaptchaService::Twocaptcha),
+            ("anticaptcha", CaptchaService::Anticaptcha),
+        ] {
+            let dispatcher = get_dispatcher(raw, "fallback", Some(&keys), false, false);
+            assert_eq!(dispatcher.service(), service);
+            assert!(dispatcher.has_client());
+        }
+
+        let without_keys = get_dispatcher("capsolver", "fallback", None, true, true);
+        assert!(without_keys.has_client());
+        let with_empty_keys = get_dispatcher("capsolver", "fallback", Some(&[]), false, false);
+        assert!(with_empty_keys.has_client());
+    }
+
+    #[test]
+    fn provider_base_url_maps_every_service() {
+        assert_eq!(
+            provider_base_url(CaptchaService::Capsolver),
+            Some(CAPSOLVER_BASE_URL)
+        );
+        assert_eq!(
+            provider_base_url(CaptchaService::Twocaptcha),
+            Some(TWOCAPTCHA_BASE_URL)
+        );
+        assert_eq!(
+            provider_base_url(CaptchaService::Anticaptcha),
+            Some(ANTICAPTCHA_BASE_URL)
+        );
+        assert_eq!(provider_base_url(CaptchaService::Local), None);
+    }
+
+    #[test]
+    fn captcha_type_constants_match_the_python_catalogue() {
+        assert_eq!(TYPE_6CHAR, "6char_alphanum");
+        assert_eq!(TYPE_TEXT, "text_variable");
+        assert_eq!(TYPE_MATH, "math_captcha");
+        assert_eq!(TYPE_IMG_SELECT, "image_select");
+        assert_eq!(TYPE_AUDIO, "audio_captcha");
+        assert_eq!(TYPE_RECAPTCHA, "recaptcha_v2");
+        assert_eq!(TYPE_HCAPTCHA, "hcaptcha");
+        assert_eq!(TYPE_AUTO, "auto");
+    }
+}
