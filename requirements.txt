@@ -3,6 +3,10 @@ selenium
 webdriver-manager
 undetected-chromedriver
 chromedriver-autoinstaller
+# setuptools: undetected_chromedriver's patcher imports distutils.version, which
+# Python 3.12+ no longer ships; setuptools provides the shim, so without it the
+# import of validator_pro_v2 fails outright on a clean 3.13 interpreter.
+setuptools
 
 # ── HTTP / Networking ─────────────────────────────────────────────────────────
 requests

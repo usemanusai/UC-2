@@ -54,7 +54,23 @@ jobs:
         run: python -m pytest --collect-only -q
 
       - name: Test with coverage
-        run: python -m pytest --cov --cov-report=xml --cov-report=html
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          python -m pytest --cov --cov-report=xml --cov-report=html *> build/pytest.log
+          $code = $LASTEXITCODE
+          Get-Content build/pytest.log -Tail 120
+          exit $code
+
+      # A failed run is otherwise only visible to someone who can read the job
+      # log, so surface the failing cases as annotations on the run and the PR.
+      - name: Annotate failures
+        if: failure()
+        shell: pwsh
+        run: |
+          $failures = Select-String -Path build/pytest.log -Pattern '^(FAILED|ERROR) ' | ForEach-Object { $_.Line }
+          if (-not $failures) { $failures = Get-Content build/pytest.log -Tail 30 }
+          $failures | Select-Object -First 20 | ForEach-Object { Write-Host "::error::$_" }
 
       - name: Publish coverage to the job summary
         if: always()

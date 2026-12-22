@@ -984,7 +984,10 @@ def test_prewarm_falls_back_to_path_when_the_resolver_errors(tmp_path, monkeypat
 
 @pytest.mark.filesystem
 def test_prewarm_rejects_a_resolved_path_that_does_not_exist(tmp_path, monkeypatch):
-    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    # Replace PATH rather than prepend: a host that ships a chromedriver (a CI
+    # runner puts one in C:\SeleniumWebDrivers) would otherwise be found by the
+    # fallback lookup and this case would assert against the host, not the code.
+    monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setitem(
         sys.modules,
         "chromedriver_autoinstaller",
