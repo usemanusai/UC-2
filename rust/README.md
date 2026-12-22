@@ -16,6 +16,8 @@ rust/
 │   ├── uc-env/        locator + engine/utils (Chrome, driver, updaters, prefs)
 │   ├── uc-captcha/    ai_captcha (providers, dispatcher, Claude proxy bridge)
 │   ├── uc-browser/    browser_factory launch kernel (profile, DevTools, pruning)
+│   ├── uc-integrations/ AI chat (OpenRouter + BYOK) and the discovery pipeline
+│   ├── uc-fuzz/       deterministic harnesses shared with the test suite
 │   └── uc-cli/        `uc` binary — replaces the Tkinter dashboard
 └── tools/generate_heuristics.py
 ```
