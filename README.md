@@ -49,6 +49,176 @@ for every Python file, ported or not.
 
 ---
 
+## How it works
+
+The tables above say what exists; this section says how each part decides what
+to do, so a run can be reasoned about rather than guessed at.
+
+### 1. Finding the fields: three tiers
+
+`uc check` never depends on one selector. A field is resolved in order, and the
+first tier that answers wins:
+
+| Tier | Source | What happens |
+|---|---|---|
+| 1 | Explicit selector | `--email-selector` and friends, searched recursively through nested frames |
+| 2 | Heuristic corpus | 510 selectors (212 email, 124 password, 119 submit, 55 next) with multi-language placeholders, `aria-label`s and `data-testid`s; each candidate is checked for displayed, enabled, and correct `type` |
+| 3 | AI discovery | The accessibility tree (or a cleaned HTML fallback) goes to the model, and a validated `DiscoveryResult` comes back |
+
+Tier 2 also carries the error side: 363 multilingual text patterns and 94
+container selectors, which is how "wrong password" is told apart from "wrong
+CAPTCHA" from "account locked". The verdict is cached per URL for
+seven days in `discovery_cache`, so repeated runs of the same site do not pay
+for tier 3 again. `uc discover --no-cache` forces a fresh answer, and
+`uc browser find --field email` exercises tier 2 alone on a live page.
+
+Tier 3 has one acknowledged limit: the HTML fallback caps its payload at 150
+interactive elements to bound token spend, so a very dense single-page app can
+hide a login field beyond that window. The accessibility-tree path has no such
+cap and is preferred; `--html-only` opts into the smaller one.
+
+### 2. Looking like a person
+
+`uc-personas` builds a persona — device class, temperament, profession,
+keystroke dynamics, mouse dynamics, cognitive latencies — anchored to the hour
+of the day, and every interaction is derived from it:
+
+- **Cursor**: cubic Bézier path between the two points with randomized control
+  offsets, sampled with 1–5 ms pauses, plus a 5% misclick-and-correct branch
+  clamped to the viewport. On Windows, `uc browser hid` can inject the same
+  movement through `SendInput` so the events look hardware-level.
+- **Typing**: WPM-derived base delay varied 50–250%, interspersed with
+  200–500 ms cognitive pauses, fBm delay noise, QWERTY-adjacency typos with
+  backspace corrections, and shifted-symbol weighting.
+- **Scrolling**: fBm-modulated increments rather than one jump.
+- **Fingerprint**: a Gaussian-copula sample of screen, hardware, and TLS/TCP/
+  HTTP2 parameters (`uc network params`), consistent across a session.
+
+Every engine takes a seed (`--seed`), so a run can be replayed exactly when
+something goes wrong.
+
+### 3. Isolating an account
+
+With `var_isolation` on, each account gets a profile directory under
+`temp_sessions/` and a debug port picked from 15000–25000 that is neither
+registered nor bindable. Before Chrome starts, a `Preferences` document is
+seeded into the profile so the welcome wizard is skipped and developer mode is
+on; extension IDs are recovered from `_metadata/verified_contents.json` (JWS
+payload, base64url) so scripts can run in cross-origin frames, and the icons are
+pinned. Cookie, proxy, and user-agent injection goes through unpacked extensions
+using `chrome.cookies`, `chrome.proxy`, and `declarativeNetRequest` rather than
+`chrome.debugger`, which would raise the automation infobar.
+
+`uc sessions create|list|cleanup|purge` drives the same registry the daemon
+sweeps, deleting anything older than 3600 seconds. Eco Mode (`var_use_same_session`)
+trades that isolation for speed by reusing one profile and port.
+
+### 4. Getting past the CAPTCHA
+
+There are two independent paths, and they can both be on:
+
+- **Solver extensions**: eight Chrome Web Store solvers held in one catalogue
+  with their real store IDs, capabilities, host scope, credentials, and storage
+  documents. `uc solvers plan` picks one per challenge and host (host-specific
+  first, then priority, gated by capability, credentials, and cooldown);
+  `uc solvers activate` applies that decision to a live Chrome through the CDP
+  `Extensions` domain, unloading the others so exactly one runs. Runtime
+  switching needs Chrome started with `--enable-unsafe-extension-debugging`;
+  without it, the launch-time planner still narrows `--load-extension` to one.
+- **Model-driven solving**: an image goes to a provider API
+  (`uc captcha solve`), the local Claude proxy, or a BYOK vision provider.
+  Solutions are cached so the same challenge is not paid for twice, and every
+  attempt lands in `captcha_stats.json`, which `uc stats` reports.
+
+### 5. Routing the AI calls
+
+Three tiers, tried in order:
+
+1. The local Claude proxy, when enabled — OpenRouter-shaped requests rewritten
+   for the proxy's model, no authorization header.
+2. OpenRouter keys, rotated with backoff on 429/5xx.
+3. The BYOK chain — 23 providers over five wire protocols, resolved from
+   `UC_AI_PROVIDER`/`UC_AI_API_KEY`/`UC_AI_BASE_URL`/`UC_AI_MODEL` or the
+   provider's own variables, refusing to invent a configuration when a required
+   account, project, or region is missing.
+
+A BYOK-only setup therefore needs no OpenRouter account, and
+`uc ai providers` prints the chain in the order it would be tried with keys
+redacted.
+
+### 6. Verifying an action sequence
+
+Before a sequence is executed, or afterwards from a log, `uc verify` evaluates
+the full conjunction of constraints over it: coordinates inside the viewport,
+minimum spacing between actions, a longer gap between clicks on the same target,
+navigation-before-credentials ordering, per-field text within 256 characters,
+combined text within 1024, and field-tag agreement. A failure names the failing
+step indices and the violated constraint (`act_0_text_too_long`,
+`total_text_length`), and the command exits 2 so it composes in scripts.
+
+The Python model encoded those equalities as a Z3 formula and asked the solver
+for satisfiability. The Rust checker evaluates the same conjunction directly and
+reports the same failing steps, which is the information the unsat-core path
+recovered — one fewer dependency, same answers.
+
+### 7. Hardening the machine
+
+`uc browser rotate-hwid` rotates the Windows `MachineGuid` and
+`DigitalProductId` only after taking a vector-clock lease, so parallel workers
+cannot interleave rotations. The synthetic profile is then checked against the
+calibration corpus with a two-sided divergence gate (Youden-J calibrated
+interval); Eco Mode skips the gate deliberately, because rejecting a profile
+would discard the session it belongs to. `uc browser reinstall-portable` wipes
+the fingerprint-bearing trees (`Cache`, `Code Cache`, `IndexedDB`, service
+workers) while keeping configuration.
+
+On the network side, `uc network params` derives the spoofed TLS/TCP/HTTP2
+parameters including JA4 cipher order, and `uc browser stealth` applies the
+runtime patches and reports what the page actually observes.
+
+### 8. Watching and reporting
+
+`uc run` supervises three background services: the cleanup daemon (stale
+sessions and zombie Chrome), the proxy refresh worker (fetching a source URL on
+an interval and swapping the rotator's list atomically), and the tab monitor
+(finding the CDP port by scanning 10000–20000 and logging open tabs every
+500 ms). `uc tab-monitor` runs that last one on its own.
+
+`uc notify message|photo` delivers through Telegram with the reference's
+formatting: large HTML payloads are dropped from messages, and text is clamped
+to 4000 characters below the 4096 API limit.
+
+### 9. Where the numbers come from
+
+The math engines are not decoration — they decide behaviour:
+
+| Engine | Used for |
+|---|---|
+| Structural entropy (AICC, CDE, graph/Laplacian energy) | Ranking a project's coupling and deciding the refactoring verdict in `uc entropy` |
+| Tsallis/Rényi/KL/JS + stratified references | The two-sided divergence gate on synthetic fingerprints |
+| Fractional Langevin + Bubble Entropy | Cursor trajectories that keep the Hurst exponent plausible |
+| EDF scheduler, M/G/1 monitor | Ordering accounts and throttling when the queue saturates |
+| Vector clocks | Lease discipline for registry-wide rotations |
+| Persistence homology, Mapper, Zhang–Shasha | Similarity between DOM states and element trees |
+| Argon2id + AES-256-GCM | Key derivation and envelopes for settings, sessions, archive records |
+
+Figures that pin behaviour: 510 selectors, 363 error patterns, 94 error
+containers, 23 AI providers, 8 solvers, 7-day discovery cache, 6-hour model
+catalogue, 3600-second stale-session age, 256/1024-character text budgets,
+4000-character Telegram clamp.
+
+---
+
+## Settings
+
+Every dashboard setting survived the dashboard; only the widgets did not.
+`uc settings show` prints the document, `uc settings update --key … --value …`
+writes one key while preserving every key the build does not model, and
+[rust/SETTINGS.md](rust/SETTINGS.md) documents all 49 keys with defaults and
+meaning.
+
+---
+
 ## Install
 
 ### Release archive
@@ -295,6 +465,7 @@ or `--root` on the relevant command.
 | [rust/MIGRATION.md](rust/MIGRATION.md) | Every dashboard control mapped to a command, and where behaviour deliberately differs |
 | [rust/PARITY.md](rust/PARITY.md) | Port ledger: module-by-module status, test counts, deviations |
 | [rust/PORT_PLAN.md](rust/PORT_PLAN.md) | Phased work breakdown, epics through acceptance criteria |
+| [rust/SETTINGS.md](rust/SETTINGS.md) | All 49 settings keys with defaults, meaning, and the widget-era keys carried verbatim |
 | [rust/SECURITY.md](rust/SECURITY.md) | What is masked, what is encrypted, filesystem and network boundaries, residual gaps |
 | [rust/README.md](rust/README.md) | Workspace-level build, command details, BYOK and solver internals |
 | [rust/fuzz/README.md](rust/fuzz/README.md) | libFuzzer targets and how to run them |
