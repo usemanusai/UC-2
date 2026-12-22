@@ -1,0 +1,227 @@
+"""Coverage for ai_captcha.captcha_dispatcher.
+
+The dispatcher is the seam between the solve requests the validator issues and
+the vendor clients, and it owns the telemetry that lands in CaptchaStatsManager.
+Tests drive it with a real stats singleton backed by a temporary file.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from ai_captcha import captcha_dispatcher
+from ai_captcha.anticaptcha_api import AntiCaptchaAPI
+from ai_captcha.capsolver_api import CapsolverAPI
+from ai_captcha.captcha_dispatcher import CaptchaDispatcher, get_dispatcher
+from ai_captcha.twocaptcha_api import TwoCaptchaAPI
+from engine.registry import captcha_stats as stats_module
+
+pytestmark = pytest.mark.filesystem
+
+
+@pytest.fixture(autouse=True)
+def _isolate_stats(monkeypatch, tmp_path):
+    """Point the stats singleton at a sandbox file for the duration of a test."""
+    original = stats_module.CaptchaStatsManager._instance
+    stats_module.CaptchaStatsManager._instance = None
+    yield
+    if stats_module.CaptchaStatsManager._instance is not None:
+        stats_module.CaptchaStatsManager._instance._filepath = str(tmp_path / "discarded.json")
+    stats_module.CaptchaStatsManager._instance = original
+
+
+@pytest.fixture()
+def stats(tmp_path):
+    return stats_module.CaptchaStatsManager(str(tmp_path / "captcha_stats.json"))
+
+
+# ── Routing ──────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "service, expected",
+    [
+        ("capsolver", CapsolverAPI),
+        ("2captcha", TwoCaptchaAPI),
+        ("anticaptcha", AntiCaptchaAPI),
+    ],
+)
+def test_service_selection_builds_the_matching_client(service, expected):
+    dispatcher = CaptchaDispatcher(service, "key")
+
+    assert isinstance(dispatcher.api, expected)
+    assert dispatcher.api.api_key == "key"
+    dispatcher.api.close()
+
+
+@pytest.mark.unit
+def test_unknown_service_has_no_client_and_solves_to_none(caplog):
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="ai_captcha.captcha_dispatcher"):
+        dispatcher = CaptchaDispatcher("not-a-service", "key")
+
+    assert dispatcher.api is None
+    assert "Unknown service" in caplog.text
+    assert dispatcher.solve("ImageToTextTask") is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("TYPE_6CHAR", "6char_alphanum"),
+        ("TYPE_TEXT", "text_variable"),
+        ("TYPE_MATH", "math_captcha"),
+        ("TYPE_IMG_SELECT", "image_select"),
+        ("TYPE_AUDIO", "audio_captcha"),
+        ("TYPE_RECAPTCHA", "recaptcha_v2"),
+        ("TYPE_HCAPTCHA", "hcaptcha"),
+        ("TYPE_AUTO", "auto"),
+    ],
+)
+def test_task_type_constants_are_stable(name, value):
+    assert getattr(captcha_dispatcher, name) == value
+
+
+# ── Telemetry ───────────────────────────────────────────────────────────────
+
+
+def test_successful_solve_records_request_and_success(stats):
+    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher.api = _RecordingClient("token")
+
+    assert dispatcher.solve("ImageToTextTask", body="b64") == "token"
+
+    recorded = stats.get_stats()
+    assert recorded["total_requests"] == 1
+    assert recorded["successful_solves"] == 1
+    assert recorded["failed_solves"] == 0
+    service = recorded["service_stats"]["capsolver"]
+    assert service["requests"] == 1
+    assert service["successes"] == 1
+    assert service["failures"] == 0
+    assert service["total_time"] >= 0
+
+
+def test_failed_solve_records_request_and_failure(stats):
+    dispatcher = CaptchaDispatcher("2captcha", "key")
+    dispatcher.api = _RecordingClient(None)
+
+    assert dispatcher.solve("HCaptchaTaskProxyless") is None
+
+    recorded = stats.get_stats()
+    assert recorded["total_requests"] == 1
+    assert recorded["failed_solves"] == 1
+    assert recorded["service_stats"]["2captcha"]["failures"] == 1
+
+
+def test_client_exception_is_contained_and_recorded_as_failure(stats):
+    dispatcher = CaptchaDispatcher("anticaptcha", "key")
+    dispatcher.api = _RecordingClient(raises=RuntimeError("socket closed"))
+
+    assert dispatcher.solve("ImageToTextTask") is None
+
+    recorded = stats.get_stats()
+    assert recorded["failed_solves"] == 1
+    assert recorded["successful_solves"] == 0
+
+
+def test_kwargs_are_forwarded_verbatim():
+    dispatcher = CaptchaDispatcher("capsolver", "key")
+    recorder = _RecordingClient("ok")
+    dispatcher.api = recorder
+
+    dispatcher.solve("ImageToTextTask", body="payload", websiteURL="https://example.com")
+
+    assert recorder.calls == [("ImageToTextTask", {"body": "payload", "websiteURL": "https://example.com"})]
+
+
+def test_stats_are_persisted_to_disk(stats, tmp_path):
+    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher.api = _RecordingClient("token")
+    dispatcher.solve("ImageToTextTask")
+
+    document = json.loads((tmp_path / "captcha_stats.json").read_text(encoding="utf-8"))
+    assert document["service_stats"]["capsolver"]["successes"] == 1
+
+
+def test_missing_stats_layer_does_not_break_solving(monkeypatch):
+    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher.api = _RecordingClient("token")
+    monkeypatch.setattr(dispatcher, "_get_stats", lambda: None)
+
+    assert dispatcher.solve("ImageToTextTask") == "token"
+
+
+def test_stats_failure_is_swallowed(monkeypatch):
+    class ExplodingStats:
+        def record_request(self, service):
+            raise RuntimeError("disk full")
+
+        def record_success(self, service, duration):
+            raise RuntimeError("disk full")
+
+        def record_failure(self, service, duration):
+            raise RuntimeError("disk full")
+
+    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher.api = _RecordingClient("token")
+    monkeypatch.setattr(dispatcher, "_get_stats", lambda: ExplodingStats())
+
+    assert dispatcher.solve("ImageToTextTask") == "token"
+
+
+# ── Factory ─────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.unit
+def test_factory_uses_the_first_key_from_a_list():
+    dispatcher = get_dispatcher(api_keys=["first-key", "second-key"])
+
+    assert isinstance(dispatcher, CaptchaDispatcher)
+    assert dispatcher.api.api_key == "first-key"
+    dispatcher.api.close()
+
+
+@pytest.mark.unit
+def test_factory_prefers_an_explicit_key_over_the_list():
+    dispatcher = get_dispatcher(api_key="explicit", api_keys=["ignored"])
+
+    assert dispatcher.api.api_key == "explicit"
+    dispatcher.api.close()
+
+
+@pytest.mark.unit
+def test_factory_defaults_to_capsolver_with_no_key():
+    dispatcher = get_dispatcher()
+
+    assert dispatcher.service == "capsolver"
+    assert dispatcher.api.api_key == ""
+    dispatcher.api.close()
+
+
+@pytest.mark.unit
+def test_factory_honours_the_requested_service():
+    dispatcher = get_dispatcher(service="2captcha", api_key="k")
+
+    assert isinstance(dispatcher.api, TwoCaptchaAPI)
+    dispatcher.api.close()
+
+
+class _RecordingClient:
+    """Minimal client double used only to observe dispatcher plumbing."""
+
+    def __init__(self, result="token", raises=None):
+        self.result = result
+        self.raises = raises
+        self.calls = []
+
+    def solve(self, task_type, **kwargs):
+        self.calls.append((task_type, kwargs))
+        if self.raises is not None:
+            raise self.raises
+        return self.result

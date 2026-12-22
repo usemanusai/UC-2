@@ -275,18 +275,41 @@ pub fn wasserstein_distance(
     }
 
     let size = n1 + n2;
-    let mut cost = vec![vec![0.0f64; size]; size];
-    for i in 0..n1 {
-        for j in 0..n2 {
-            cost[i][j] =
-                (finite_a[i].0 - finite_b[j].0).abs() + (finite_a[i].1 - finite_b[j].1).abs();
+    // Matching a point to the diagonal costs half its persistence, and every
+    // off-diagonal cell of the two projection blocks is forbidden: leaving them
+    // at zero would let a point "project" onto another point's diagonal slot for
+    // free and collapse the distance to zero.
+    let persistence_a: Vec<f64> = finite_a.iter().map(|(b, d)| (d - b) / 2.0).collect();
+    let persistence_b: Vec<f64> = finite_b.iter().map(|(b, d)| (d - b) / 2.0).collect();
+    let mut largest = 0.0f64;
+    for (index, (birth, death)) in finite_a.iter().enumerate() {
+        for (other_birth, other_death) in &finite_b {
+            largest = largest.max((birth - other_birth).abs() + (death - other_death).abs());
         }
+        largest = largest.max(persistence_a[index]);
     }
-    for i in 0..n1 {
-        cost[i][n2 + i] = finite_a[i].1 - finite_a[i].0;
+    for value in &persistence_b {
+        largest = largest.max(*value);
     }
-    for j in 0..n2 {
-        cost[n1 + j][j] = finite_b[j].1 - finite_b[j].0;
+    let forbidden = largest * (size as f64 + 1.0) + 1.0;
+
+    let mut cost = vec![vec![0.0f64; size]; size];
+    for (index, (birth, death)) in finite_a.iter().enumerate() {
+        let row = &mut cost[index];
+        for (column, (other_birth, other_death)) in finite_b.iter().enumerate() {
+            row[column] = (birth - other_birth).abs() + (death - other_death).abs();
+        }
+        for cell in row.iter_mut().skip(n2) {
+            *cell = forbidden;
+        }
+        row[n2 + index] = persistence_a[index];
+    }
+    for (index, persistence) in persistence_b.iter().enumerate() {
+        let row = &mut cost[n1 + index];
+        for cell in row.iter_mut().take(n1) {
+            *cell = forbidden;
+        }
+        row[index] = *persistence;
     }
 
     hungarian(&cost)
@@ -538,7 +561,7 @@ fn first_principal_component(points: &[Vec<f64>]) -> Vec<f64> {
             best_axis = axis;
         }
     }
-    let direction = eigen.eigenvectors.column(best_axis).transpose();
+    let direction = eigen.eigenvectors.column(best_axis);
     points
         .iter()
         .map(|point| {

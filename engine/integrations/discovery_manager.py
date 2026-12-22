@@ -19,7 +19,7 @@ Architecture
 Constants (environment-overridable)
 ------------------------------------
 - ``ANTHROPIC_BASE_URL``  — default ``http://localhost:8080``
-- ``CLAUDE_PROXY_MODEL``  — default ``gemini-2.0-flash``
+- ``CLAUDE_PROXY_MODEL``  — default: the registry's Gemini model
 - ``ANTHROPIC_AUTH_TOKEN``— default ``test``
 """
 from __future__ import annotations
@@ -32,9 +32,18 @@ from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
+
+def _registry_default_model(provider_id: str) -> str:
+    """Default model for ``provider_id`` from the registry mirror of uc_core::ai."""
+    from engine.utils.ai_models import provider_static_default
+
+    return provider_static_default(provider_id)
+
+
 # ── Proxy defaults ────────────────────────────────────────────────────────────
 _PROXY_DEFAULT_URL   = os.getenv("ANTHROPIC_BASE_URL",   "http://localhost:8080")
-_PROXY_DEFAULT_MODEL = os.getenv("CLAUDE_PROXY_MODEL",   "gemini-2.0-flash")
+# Falls back to the provider registry's Gemini model rather than a frozen id.
+_PROXY_DEFAULT_MODEL = os.getenv("CLAUDE_PROXY_MODEL",   "") or _registry_default_model("gemini")
 _PROXY_DEFAULT_TOKEN = os.getenv("ANTHROPIC_AUTH_TOKEN", "test")
 
 # Path to the discovery results SQLite cache
@@ -118,8 +127,9 @@ class DiscoveryManager:
 
         result_dict = result.model_dump() if hasattr(result, "model_dump") else vars(result)
         self._persist_result(target_url, result_dict)
+        discovered = sorted(key for key, value in result_dict.items() if value not in (None, ""))
         self.log_callback(
-            f"[DiscoveryManager] Discovery complete — confidence: {result_dict.get('confidence', 'N/A')}"
+            f"[DiscoveryManager] Discovery complete — {len(discovered)} field(s): {', '.join(discovered)}"
         )
         return result_dict
 
@@ -130,6 +140,7 @@ class DiscoveryManager:
         """
         if not os.path.exists(self.cache_db):
             return None
+        conn = None
         try:
             conn = sqlite3.connect(self.cache_db)
             conn.row_factory = sqlite3.Row
@@ -140,12 +151,18 @@ class DiscoveryManager:
                 (target_url,),
             )
             row = cur.fetchone()
-            conn.close()
             if row:
                 import json
                 return json.loads(row["result_json"])
         except Exception as exc:
             logger.warning("[DiscoveryManager] Cache read failed: %s", exc)
+        finally:
+            # A schema mismatch or a corrupt row must not leak the handle.
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
         return None
 
     # ── Internal ──────────────────────────────────────────────────────────────
@@ -153,6 +170,7 @@ class DiscoveryManager:
     def _persist_result(self, target_url: str, result_dict: Dict[str, Any]) -> None:
         """Write a successful result to the persistent discovery DB."""
         import json
+        conn = None
         try:
             os.makedirs(os.path.dirname(self.cache_db), exist_ok=True)
             conn = sqlite3.connect(self.cache_db)
@@ -170,6 +188,11 @@ class DiscoveryManager:
                 (target_url, json.dumps(result_dict), time.time()),
             )
             conn.commit()
-            conn.close()
         except Exception as exc:
             logger.warning("[DiscoveryManager] Failed to persist result: %s", exc)
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass

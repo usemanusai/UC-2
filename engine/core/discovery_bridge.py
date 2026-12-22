@@ -31,6 +31,22 @@ from engine.core.discovery_schema import (
 
 logger = logging.getLogger(__name__)
 
+#: OpenRouter chat endpoint. Overridable so an install behind a gateway (or a
+#: test harness) can point the bridge at its own compatible service.
+OPENROUTER_CHAT_ENDPOINT = os.getenv(
+    "UC_OPENROUTER_CHAT_ENDPOINT", "https://openrouter.ai/api/v1/chat/completions"
+)
+
+#: Discovery cache database. Overridable for the same reasons.
+DISCOVERY_CACHE_DB_ENV = "UC_DISCOVERY_CACHE_DB"
+
+
+def _default_openrouter_model() -> str:
+    """OpenRouter model for discovery calls, resolved through the catalogue layer."""
+    from engine.utils.ai_models import default_chat_model
+
+    return default_chat_model("openrouter")
+
 
 # ── AI Query Helper ──────────────────────────────────────────────────────────
 
@@ -60,7 +76,7 @@ def _ask_ai(
 
             headers = {"Content-Type": "application/json"}
             payload = {
-                "model": claude_proxy_model or "gemini-3-flash",
+                "model": claude_proxy_model or _default_openrouter_model(),
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0.1,
             }
@@ -82,7 +98,7 @@ def _ask_ai(
         if not api_key:
             continue
         try:
-            url = "https://openrouter.ai/api/v1/chat/completions"
+            url = OPENROUTER_CHAT_ENDPOINT
             headers = {
                 "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",
@@ -90,8 +106,7 @@ def _ask_ai(
                 "X-Title": "Universal Checker",
             }
             payload = {
-                "model": preferred_model
-                or "google/gemini-2.0-flash-lite-preview-02-05:free",
+                "model": preferred_model or _default_openrouter_model(),
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0.1,
                 "response_format": {"type": "json_object"},
@@ -585,14 +600,26 @@ def _extract_dom_elements(html: str) -> list:
 
 
 def _extract_attr(attrs_str: str, attr_name: str) -> str:
-    """Extract a single HTML attribute value from an attribute string."""
-    # Match attr="value" or attr='value'
-    m = re.search(
-        rf"""{attr_name}\s*=\s*["']([^"']*)["']""",
-        attrs_str,
-        re.IGNORECASE,
+    """
+    Extract a single HTML attribute value from an attribute string.
+
+    Handles the three forms HTML permits: ``attr="value"``, ``attr='value'`` and
+    the unquoted ``attr=value`` (common in minified markup and hand-written
+    templates), and tolerates ``attr`` given without a value at all.
+    """
+    pattern = (
+        "(?<![A-Za-z0-9_-])"
+        + re.escape(attr_name)
+        + r"\s*=\s*"
+        + r'(?:"([^"]*)"|\'([^\']*)\'|([^\s"\'=<>]+))'
     )
-    return m.group(1) if m else ""
+    m = re.search(pattern, attrs_str, re.IGNORECASE)
+    if not m:
+        return ""
+    for group in m.groups():
+        if group is not None:
+            return group
+    return ""
 
 
 # ── Discovery Prompt ─────────────────────────────────────────────────────────
@@ -872,18 +899,20 @@ def run_and_validate_cached(
     use_custom_user_agents: bool = False,
     custom_user_agents_file: str = "",
     fields_sequence: Optional[List[dict]] = None,
+    cache_db: Optional[str] = None,
 ) -> DiscoveryResult:
     """
     Wrapper around ``run_and_validate`` with optional SQLite caching.
 
     If ``use_database`` is True and a valid cached result exists for
     ``target_url`` (less than 7 days old), it is returned immediately
-    without making any AI calls.
+    without making any AI calls. ``cache_db`` overrides the cache location for
+    this call only.
     """
     # Try loading from cache first
     if use_database:
         try:
-            cached = _load_from_cache(target_url)
+            cached = _load_from_cache(target_url, db_path=cache_db)
             if cached is not None:
                 if log_callback:
                     log_callback(
@@ -913,7 +942,7 @@ def run_and_validate_cached(
     # Save to cache
     if use_database:
         try:
-            _save_to_cache(target_url, result)
+            _save_to_cache(target_url, result, db_path=cache_db)
             if log_callback:
                 log_callback("[Bridge] Discovery result cached to database.")
         except Exception as e:
@@ -925,8 +954,25 @@ def run_and_validate_cached(
 # ── SQLite Cache ─────────────────────────────────────────────────────────────
 
 
-def _get_cache_db_path() -> str:
-    """Return the path to the discovery cache database."""
+def _get_cache_db_path(db_path: Optional[str] = None) -> str:
+    """Return the path to the discovery cache database.
+
+    An explicit ``db_path`` wins over ``UC_DISCOVERY_CACHE_DB``, which wins over
+    the registry default. Callers that own their own database (`DiscoveryManager`)
+    pass the path explicitly rather than mutating the process environment.
+    """
+    explicit = (db_path or "").strip()
+    if explicit:
+        parent = os.path.dirname(os.path.abspath(explicit))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        return explicit
+    override = (os.environ.get(DISCOVERY_CACHE_DB_ENV) or "").strip()
+    if override:
+        parent = os.path.dirname(os.path.abspath(override))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        return override
     base_dir = os.path.dirname(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     )
@@ -947,9 +993,11 @@ def _ensure_cache_table(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def _load_from_cache(target_url: str) -> Optional[DiscoveryResult]:
+def _load_from_cache(
+    target_url: str, db_path: Optional[str] = None
+) -> Optional[DiscoveryResult]:
     """Load a cached discovery result if it exists and is less than 7 days old."""
-    db_path = _get_cache_db_path()
+    db_path = _get_cache_db_path(db_path)
     if not os.path.isfile(db_path):
         return None
 
@@ -984,9 +1032,10 @@ def _load_from_cache(target_url: str) -> Optional[DiscoveryResult]:
 def _save_to_cache(
     target_url: Union[str, Dict[str, DiscoveryResult]],
     result: Optional[DiscoveryResult] = None,
+    db_path: Optional[str] = None,
 ) -> None:
     """Save one or more discovery results to the SQLite cache."""
-    db_path = _get_cache_db_path()
+    db_path = _get_cache_db_path(db_path)
     conn = sqlite3.connect(db_path, timeout=5)
     try:
         _ensure_cache_table(conn)

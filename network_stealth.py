@@ -31,6 +31,42 @@ HTTP2_SETTINGS = {
     "MAX_FRAME_SIZE": 16384,
     "MAX_HEADER_LIST_SIZE": 262144
 }
+# Organisation markers that identify a datacenter or hosting network rather than
+# a residence. The GeoLite2 organisation strings are matched as upper-cased
+# substrings, so the list holds vendor names as they appear in ASN records:
+# "Amazon.com, Inc." is AWS, "Cloudflare, Inc." is the edge network, and so on.
+# Kept byte-for-byte in sync with `uc-browser::network::DATACENTER_KEYWORDS`.
+DATACENTER_KEYWORDS = (
+    "AKAMAI",
+    "ALIBABA",
+    "AMAZON",
+    "ANEXIA",
+    "AWS",
+    "AZURE",
+    "CLOUDFLARE",
+    "COLOCROSSING",
+    "CONTABO",
+    "DIGITALOCEAN",
+    "FASTLY",
+    "GOOGLE",
+    "HETZNER",
+    "HOSTINGER",
+    "IONOS",
+    "LEASEWEB",
+    "LINODE",
+    "M247",
+    "MICROSOFT",
+    "NETCUP",
+    "ORACLE",
+    "OVH",
+    "PSYCHZ",
+    "SCALEWAY",
+    "SERVERIUS",
+    "TENCENT",
+    "UPCLOUD",
+    "VULTR",
+)
+
 HTTP2_WINDOW_UPDATE_DELTA = 15663105
 
 def get_spoofed_network_parameters() -> Dict[str, Any]:
@@ -243,12 +279,8 @@ class NetworkStealth:
 
     def _check_residential_asn(self, asn: str, org: str) -> bool:
         """Heuristic to detect residential ISPs based on organization names."""
-        datacenter_keywords = ('AWS', 'Google', 'Microsoft', 'DigitalOcean', 'Hetzner', 'OVH', 'Linode', 'Azure')
         org_upper = org.upper()
-        for kw in datacenter_keywords:
-            if kw.upper() in org_upper:
-                return False
-        return True
+        return not any(keyword in org_upper for keyword in DATACENTER_KEYWORDS)
 
     async def get_next_proxy(self) -> Optional[str]:
         """

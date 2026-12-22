@@ -118,3 +118,9 @@ tests/logs.txt
 temp_test_profile/
 
 
+
+# ── Coverage and runtime telemetry state ────────────────────────────────────
+.coverage
+coverage.xml
+htmlcov/
+engine/registry/configs/captcha_stats.json

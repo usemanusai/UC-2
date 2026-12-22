@@ -469,6 +469,30 @@ class ProxyRotator:
 import re as _re_module  # ensure re is available at module level for ProxyRotator
 
 
+# ── Live model resolution (see engine.utils.ai_models) ───────────────────────
+# The catalogue is the single source of truth for model ids; hard-coding one in
+# a widget default or picker list pins a model the engine has already retired.
+
+def _catalogue_default_model(provider_id: str = "openrouter") -> str:
+    """Model the GUI starts on: explicit setting, fresh catalogue, then registry."""
+    try:
+        from engine.utils.ai_models import default_chat_model
+        return default_chat_model(provider_id)
+    except Exception as exc:
+        print(f"[WARN] Model catalogue unavailable ({exc}); using the provider's registry default.")
+        return ""
+
+
+def _catalogue_model_choices(provider_id: str = "openrouter", limit: int = 8, blank: bool = True) -> list:
+    """Picker values for a provider, ranked from the live catalogue."""
+    try:
+        from engine.utils.ai_models import suggested_models
+        choices = suggested_models(provider_id, limit=limit)
+    except Exception:
+        choices = []
+    return ([""] + choices) if blank else choices
+
+
 window = tk.Tk()
 # CRITICAL: Hide the window immediately. Without this, window.state("zoomed") at
 # line ~4584 shows a black frozen maximized window for ~5 seconds while the
@@ -522,7 +546,7 @@ var_hwid_spoof = tk.BooleanVar(value=True)
 var_developer_mode = tk.BooleanVar(value=True)  # Auto-enable Chrome Developer Mode for extensions
 var_rektcaptcha_enabled = tk.BooleanVar(value=True)  # rektCaptcha auto-solver (ON by default)
 var_openrouter_keys = tk.StringVar(value="")
-var_openrouter_model = tk.StringVar(value="google/gemini-2.0-flash-lite-preview-02-05:free")
+var_openrouter_model = tk.StringVar(value=_catalogue_default_model("openrouter"))
 
 # ── Claude proxy fallback (antigravity-claude-proxy) ─────────────────────────
 # When enabled, the discovery pipeline tries the Claude proxy if OpenRouter fails.
@@ -6010,16 +6034,7 @@ def open_workflow_builder(existing_rule=None):
     tk.Label(r_ai5, text="Model Override:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=11, anchor="w").pack(side="left")
     combo_ai_model = ttk.Combobox(
         r_ai5, textvariable=vars_actions["ai_input_model"],
-        values=[
-            "",
-            "google/gemini-2.5-flash:free",
-            "google/gemini-2.5-pro",
-            "anthropic/claude-sonnet-4-5",
-            "anthropic/claude-sonnet-4-5:thinking",
-            "openai/gpt-4o-mini",
-            "meta-llama/llama-3.3-70b-instruct:free",
-            "mistralai/mistral-nemo:free",
-        ],
+        values=_catalogue_model_choices("openrouter", limit=8),
         width=36
     )
     combo_ai_model.pack(side="left", padx=2)
@@ -6105,14 +6120,7 @@ def open_workflow_builder(existing_rule=None):
     tk.Label(r_vis5, text="Vision Model:", fg=colors["fg_sub"], bg=colors["bg"], font=("Inter", 8), width=12, anchor="w").pack(side="left")
     combo_vis_model = ttk.Combobox(
         r_vis5, textvariable=vars_actions["vision_act_model"],
-        values=[
-            "google/gemini-2.5-flash:free",
-            "google/gemini-2.5-pro",
-            "anthropic/claude-sonnet-4-5",
-            "openai/gpt-4o",
-            "openai/gpt-4o-mini",
-            "meta-llama/llama-3.2-11b-vision-instruct:free",
-        ],
+        values=_catalogue_model_choices("openrouter", limit=8, blank=False),
         width=34
     )
     combo_vis_model.pack(side="left", padx=2)
@@ -6890,7 +6898,7 @@ def _global_ask_ai_agent(prompt):
             
             headers = {"Content-Type": "application/json"}
             payload = {
-                "model": claude_proxy_model_val or "claude-3-5-sonnet",
+                "model": claude_proxy_model_val or _catalogue_default_model("gemini"),
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0.1
             }
@@ -6920,7 +6928,7 @@ def _global_ask_ai_agent(prompt):
         or_key = var_openrouter_keys.get().strip() if var_openrouter_keys else ''
         api_keys = [or_key] if or_key else [os.getenv('OPENROUTER_API_KEY', '')]
         
-    preferred_model = var_openrouter_model.get().strip() if var_openrouter_model else "google/gemini-2.0-flash-lite-preview-02-05:free"
+    preferred_model = (var_openrouter_model.get().strip() if var_openrouter_model else "") or _catalogue_default_model("openrouter")
     
     errors = []
     for api_key in api_keys:
@@ -6935,7 +6943,7 @@ def _global_ask_ai_agent(prompt):
                 "X-Title": "Universal Checker"
             }
             payload = {
-                "model": preferred_model or "anthropic/claude-3.5-sonnet",
+                "model": preferred_model or _catalogue_default_model("openrouter"),
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0.1,
                 "response_format": {"type": "json_object"}
@@ -10406,7 +10414,7 @@ def reset_to_default():
 
     # Reset Advanced Stealth Settings
     var_openrouter_keys.set("")
-    var_openrouter_model.set("gpt-3.5-turbo")
+    var_openrouter_model.set(_catalogue_default_model("openrouter"))
     var_proxy_list_path.set("")
     var_cookie_list_path.set("")
     var_isolation.set(True)
@@ -11129,12 +11137,11 @@ def load_settings():
 
         # Advanced Stealth Settings
         var_openrouter_keys.set(settings.get('var_openrouter_keys', ''))
-        # Use the current priority default free model, not gpt-3.5-turbo which is paid
-        var_openrouter_model.set(settings.get('var_openrouter_model', 'google/gemini-2.0-flash-lite-preview-02-05:free'))
+        var_openrouter_model.set(settings.get('var_openrouter_model', '') or _catalogue_default_model('openrouter'))
         # Claude proxy fallback
         var_claude_proxy_enabled.set(settings.get('var_claude_proxy_enabled', False))
         var_claude_proxy_url.set(settings.get('var_claude_proxy_url', 'http://localhost:8080'))
-        _saved_model = settings.get('var_claude_proxy_model', 'gemini-3-flash')
+        _saved_model = settings.get('var_claude_proxy_model', '') or _catalogue_default_model('gemini')
         # Migrate: strip the legacy [1m] suffix that was never a valid model ID
         if '[' in _saved_model:
             _saved_model = _saved_model.split('[')[0]
@@ -11462,7 +11469,7 @@ def handle_auto_discovery():
                 
                 headers = {"Content-Type": "application/json"}
                 payload = {
-                    "model": claude_proxy_model_val or "claude-3-5-sonnet",
+                    "model": claude_proxy_model_val or _catalogue_default_model("gemini"),
                     "messages": [{"role": "user", "content": prompt}],
                     "temperature": 0.1
                 }
@@ -11490,7 +11497,7 @@ def handle_auto_discovery():
                     "X-Title": "Universal Checker"
                 }
                 payload = {
-                    "model": preferred_model or "anthropic/claude-3.5-sonnet",
+                    "model": preferred_model or _catalogue_default_model("openrouter"),
                     "messages": [{"role": "user", "content": prompt}],
                     "temperature": 0.1,
                     "response_format": {"type": "json_object"}
@@ -13670,7 +13677,7 @@ ttk.Label(frame_stealth, text="AI Vision Model:").grid(
 )
 combo_openrouter_model = ttk.Combobox(frame_stealth, width=47, textvariable=var_openrouter_model)
 combo_openrouter_model.grid(column=1, row=6, padx=10, pady=10, sticky="ew")
-CreateToolTip(combo_openrouter_model, "Free model name like 'google/gemini-2.0-flash-lite-preview-02-05:free'")
+CreateToolTip(combo_openrouter_model, "Model id from the live catalogue; leave blank to use the engine's default")
 
 # ── Claude proxy fallback widgets ─────────────────────────────────────────────
 _claude_frame = ttk.LabelFrame(frame_stealth, text="Claude Proxy Fallback (antigravity-claude-proxy)")

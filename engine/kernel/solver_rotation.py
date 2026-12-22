@@ -44,6 +44,9 @@ CAPABILITY_FOR_KIND = {
     "numeric_text": "numeric_text",
     "slider": "slider",
     "site_login": "site_autofill",
+    # Detection-only extensions answer to their own task kind; without this
+    # mapping the `include_detection_only` policy could never take effect.
+    "detection": "detection",
 }
 
 SECRET_ENV = {

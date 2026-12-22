@@ -24,6 +24,7 @@ Run it directly to refresh or inspect from the Python side::
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import time
@@ -137,6 +138,26 @@ def make_entry(model_id: str, created: Optional[int] = None) -> dict:
     }
 
 
+def _compare_entries(left: dict, right: dict) -> int:
+    """Total order of `uc_core::ai_catalog::rank_models`.
+
+    Newer version tuple first, then the longer id (a more specific variant), then
+    the id itself. Comparing the tuples directly — rather than negated keys —
+    keeps ``[4, 1]`` ahead of ``[4]`` exactly as the Rust `Vec<u32>` ordering does.
+    """
+    left_version = version_tuple(left.get("id", ""))
+    right_version = version_tuple(right.get("id", ""))
+    if left_version != right_version:
+        return -1 if left_version > right_version else 1
+    left_id = left.get("id", "")
+    right_id = right.get("id", "")
+    if len(left_id) != len(right_id):
+        return -1 if len(left_id) > len(right_id) else 1
+    if left_id != right_id:
+        return -1 if left_id < right_id else 1
+    return 0
+
+
 def rank_models(models: Iterable[dict], vision_required: bool = False) -> list:
     """Rank entries best-first with the same total order the Rust engine uses."""
     candidates = [
@@ -145,14 +166,7 @@ def rank_models(models: Iterable[dict], vision_required: bool = False) -> list:
         if is_chat_model(entry.get("id", ""))
         and (not vision_required or entry.get("vision", False))
     ]
-    candidates.sort(
-        key=lambda entry: (
-            # Higher version first, longer id first on a tie, then the id itself.
-            tuple(-part for part in version_tuple(entry.get("id", ""))),
-            -len(entry.get("id", "")),
-            entry.get("id", ""),
-        )
-    )
+    candidates.sort(key=functools.cmp_to_key(_compare_entries))
     return candidates
 
 
@@ -240,6 +254,79 @@ def resolve_model(
         if picked:
             return picked, SOURCE_DISCOVERED
     return static_default, SOURCE_DEFAULT
+
+
+def provider_static_default(provider_id: str) -> str:
+    """
+    Static default model for ``provider_id``.
+
+    The table lives in ``extension_configurator.BYOK_PROVIDERS``, which is
+    generated from the Rust registry (``uc_core::ai``); reading it here keeps a
+    single Python source of truth instead of restating model ids at each call
+    site, where they drift from the engine.
+    """
+    try:
+        from extension_configurator import BYOK_PROVIDERS
+    except ImportError:  # pragma: no cover - the module ships with the app
+        return ""
+    provider = BYOK_PROVIDERS.get(provider_id) or {}
+    return str(provider.get("model") or "")
+
+
+def default_chat_model(
+    provider_id: str = "openrouter",
+    *,
+    configured_model: str = "",
+    catalog: Optional[dict] = None,
+    vision_required: bool = True,
+    now: Optional[int] = None,
+) -> str:
+    """
+    Model a Python caller should use for ``provider_id``.
+
+    Applies the same precedence as :func:`resolve_model` — explicit setting,
+    then a fresh catalogue entry, then the registry's static default — so the
+    dashboard never pins a model the engine has already retired.
+    """
+    model, _source = resolve_model(
+        provider_id,
+        configured_model=configured_model,
+        static_default=provider_static_default(provider_id),
+        catalog=catalog,
+        vision_required=vision_required,
+        now=now,
+    )
+    return model
+
+
+def suggested_models(
+    provider_id: str = "openrouter",
+    limit: int = 8,
+    *,
+    catalog: Optional[dict] = None,
+    vision_required: Optional[bool] = None,
+    now: Optional[int] = None,
+    ttl: int = DEFAULT_TTL_SECONDS,
+) -> list:
+    """
+    Ranked model ids to offer in a picker for ``provider_id``.
+
+    A picker must never advertise a retired id, so the list comes from the fresh
+    catalogue entry; when no fresh entry exists it falls back to the provider's
+    registry default rather than to a frozen list of names.
+    """
+    catalog = load_catalog() if catalog is None else catalog
+    entry = entry_for(catalog, provider_id)
+    choices: list = []
+    if is_fresh(entry, now, ttl):
+        models = entry.get("models", [])
+        if vision_required is not None:
+            models = [model for model in models if bool(model.get("vision", False)) == vision_required]
+        choices = [model["id"] for model in rank_models(models, vision_required=bool(vision_required))[:limit]]
+    if not choices:
+        fallback = provider_static_default(provider_id)
+        choices = [fallback] if fallback else []
+    return choices
 
 
 def models_url(protocol: str, base_url: str, api_key: str) -> str:

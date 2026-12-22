@@ -440,7 +440,11 @@ _ERROR_TEXT_PATTERNS = {
         "account not found", "user not found", "email not found",
         "no account found", "doesn't exist", "does not exist",
         "not recognized", "unrecognized",
-        "password is incorrect", "username is incorrect",
+        "password is incorrect",
+        "password you entered",
+        "username you entered",
+        "we couldn't find",
+        "we could not find", "username is incorrect",
         "password doesn't match", "password does not match",
         "the email and password", "email or password",
         "username or password", "login or password",
@@ -609,6 +613,9 @@ _ERROR_TEXT_PATTERNS = {
         "robot verification", "bot verification",
         "human verification", "are you a robot",
         "prove you are human", "prove you're human",
+        "verify you are human", "confirm you are human",
+        "check the box", "not a robot",
+        "solve the challenge", "complete the challenge",
         "recaptcha", "reCAPTCHA", "ReCAPTCHA",
         "hcaptcha", "hCaptcha",
         "turnstile",
@@ -723,3 +730,29 @@ _ERROR_CSS_SELECTORS = {
         "div[role='alert']",
     ],
 }
+
+
+# ── Corpus normalisation ─────────────────────────────────────────────────────
+# Both matchers compare case-insensitively (Python: ``pattern.lower() in
+# text.lower()``; Rust: ``lowered.contains(candidate.to_lowercase())``), so a
+# case variant is dead weight in every probe pass and an exact repeat is pure
+# duplication. Ordering is preserved: earlier entries are the more specific
+# selectors and stay first.
+
+def _dedupe_case_insensitive(values):
+    """Return ``values`` with case-insensitive duplicates removed, order kept."""
+    seen = set()
+    unique = []
+    for value in values:
+        key = value.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(value)
+    return unique
+
+
+for _corpus in (_HEURISTIC_SELECTORS, _ERROR_TEXT_PATTERNS, _ERROR_CSS_SELECTORS):
+    for _kind, _entries in list(_corpus.items()):
+        _corpus[_kind] = _dedupe_case_insensitive(_entries)
+del _corpus, _kind, _entries

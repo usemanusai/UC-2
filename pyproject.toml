@@ -8,3 +8,78 @@ extraPaths = ["."]
 typeCheckingMode = "basic"
 reportMissingModuleSource = "none"
 reportMissingImports = "warning"
+
+[tool.pytest.ini_options]
+# The suite is rooted at `tests/`; every module under `engine/`, `ai_captcha/`
+# and the top-level scripts has its cases mirrored there by path.
+minversion = "9.0"
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = [
+    "-ra",
+    "--strict-markers",
+    "--strict-config",
+    "--timeout=300",
+]
+timeout_method = "thread"
+markers = [
+    "unit: no filesystem, network or browser contact",
+    "filesystem: writes into a tmp_path sandbox",
+    "network: speaks to a local socket or a stubbed HTTP transport",
+    "browser: needs a real Chrome/ChromeDriver pair on the host",
+    "windows: needs the Win32 API surface (ctypes/win32security)",
+    "slow: dominated by seeding, KDF rounds or large-corpus generation",
+]
+filterwarnings = [
+    "error::DeprecationWarning:engine.*",
+    "error::DeprecationWarning:ai_captcha.*",
+    "error::PendingDeprecationWarning",
+    "error::ResourceWarning",
+    "default::pydantic.PydanticDeprecatedSince20",
+]
+
+[tool.coverage.run]
+branch = true
+parallel = true
+source = [
+    "engine",
+    "ai_captcha",
+    "locator",
+    "main_interface",
+    "human_jitter",
+    "network_stealth",
+    "session_isolation",
+    "extension_configurator",
+    "browser_reinstaller",
+    "tab_monitor",
+    "auto_click",
+    "export_architecture",
+    "build_rust_dom",
+    "run_entropy_check",
+]
+omit = [
+    "*/__init__.py",
+    "tests/*",
+    "engine/tests/*",
+    "rust/*",
+    "scratch/*",
+]
+
+[tool.coverage.report]
+precision = 1
+show_missing = true
+skip_covered = true
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
+    "raise NotImplementedError",
+    "except ImportError:",
+    "@abstractmethod",
+]
+
+[tool.coverage.html]
+directory = "build/coverage-html"
+
+[tool.coverage.xml]
+output = "build/coverage.xml"

@@ -7,15 +7,23 @@ chromedriver-autoinstaller
 # ── HTTP / Networking ─────────────────────────────────────────────────────────
 requests
 httpx
+# h2: HTTP/2 framing for network_stealth.apply_network_stealth (ALPN h2 profile).
+h2
+# websocket-client: raw CDP sockets used by engine.kernel.selector_discoverer.
+websocket-client
 
 # ── GUI & Interaction ─────────────────────────────────────────────────────────
 colorama
 pyautogui
+# pygetwindow: window focus/geometry probing behind auto_click and tab_monitor.
+pygetwindow; sys_platform == 'win32'
 Pillow
 tkinter-tooltip
 
 # ── Async ─────────────────────────────────────────────────────────────────────
 nest-asyncio
+# aiosqlite: async connection pool in engine.core.db_pool.
+aiosqlite
 
 # ── Scientific / AI stack ─────────────────────────────────────────────────────
 numpy
@@ -28,6 +36,21 @@ gudhi
 cryptography
 argon2-cffi
 z3-solver
+
+# ── Data validation & packaging ───────────────────────────────────────────────
+# pydantic: strict LLM-output boundary in engine.core.discovery_schema.
+pydantic>=2
+# packaging: PEP 440 version comparison in engine.kernel.browser_factory
+# (distutils.version was removed in Python 3.12).
+packaging
+
+# ── Host / process introspection ──────────────────────────────────────────────
+# psutil: process and browser reaping in engine.core.cleanup_daemon.
+psutil
+
+# ── GeoIP ─────────────────────────────────────────────────────────────────────
+# geoip2: MaxMind database reader for network_stealth timezone/locale matching.
+geoip2
 
 # ── Windows-only ─────────────────────────────────────────────────────────────
 pywin32; sys_platform == 'win32'

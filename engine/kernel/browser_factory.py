@@ -1088,6 +1088,14 @@ def _launch_chrome_with_timeout(fresh_options, headless, use_subprocess, version
                             except Exception as ke:
                                 _print_log(f"Error terminating Chrome process tree: {ke}", "WARNING")
 
+                            # 1b. Reap the Popen handle. `taskkill` terminates the
+                            # process but only `wait` collects it, otherwise the
+                            # handle (and its pipe) lives until the interpreter exits.
+                            try:
+                                _chrome_proc.wait(timeout=10)
+                            except Exception:
+                                pass
+
                             # 2. Force-kill any lingering background processes bound to this profile directory
                             if _user_data_dir:
                                 _kill_profile_proc(_user_data_dir)
@@ -1216,29 +1224,37 @@ def _launch_chrome_with_timeout(fresh_options, headless, use_subprocess, version
                                 pass
                         
                         # Level 3: VISUAL FALLBACK (PyAutoGUI)
-                        # If after 5 seconds we aren't where we want to be, type it in manually
-                        time.sleep(5)
-                        try:
-                            current_url = driver.current_url
-                            if "chrome://" in current_url or "duckduckgo" in current_url or "about:blank" in current_url:
-                                logger.info(f"[BrowserFactory] Browser stuck on {current_url}. Activating Visual Injection!")
-                                # Bring window to front
-                                driver.maximize_window()
-                                time.sleep(1)
-                                try:
-                                    import pyautogui
-                                    # Control+L (Focus address bar)
-                                    pyautogui.hotkey('ctrl', 'l')
-                                    time.sleep(0.5)
-                                    # Type URL and press Enter
-                                    pyautogui.typewrite(start_url)
-                                    pyautogui.press('enter')
-                                    logger.info(f"[BrowserFactory] Visual injection completed.")
-                                    time.sleep(3)
-                                except Exception as pye:
-                                    logger.warning(f"[BrowserFactory] pyautogui visual injection skipped: {pye}")
-                        except Exception as ve:
-                             logger.warning(f"[BrowserFactory] Visual injection skipped: {ve}")
+                        # Only a headed browser owns a real window with an address
+                        # bar; typing into the OS in headless mode would send the
+                        # keystrokes to whatever window happens to be focused.
+                        if headless:
+                            logger.info(
+                                "[BrowserFactory] Headless session - skipping visual address-bar injection."
+                            )
+                        else:
+                            # If after 5 seconds we aren't where we want to be, type it in manually
+                            time.sleep(5)
+                            try:
+                                current_url = driver.current_url
+                                if "chrome://" in current_url or "duckduckgo" in current_url or "about:blank" in current_url:
+                                    logger.info(f"[BrowserFactory] Browser stuck on {current_url}. Activating Visual Injection!")
+                                    # Bring window to front
+                                    driver.maximize_window()
+                                    time.sleep(1)
+                                    try:
+                                        import pyautogui
+                                        # Control+L (Focus address bar)
+                                        pyautogui.hotkey('ctrl', 'l')
+                                        time.sleep(0.5)
+                                        # Type URL and press Enter
+                                        pyautogui.typewrite(start_url)
+                                        pyautogui.press('enter')
+                                        logger.info(f"[BrowserFactory] Visual injection completed.")
+                                        time.sleep(3)
+                                    except Exception as pye:
+                                        logger.warning(f"[BrowserFactory] pyautogui visual injection skipped: {pye}")
+                            except Exception as ve:
+                                 logger.warning(f"[BrowserFactory] Visual injection skipped: {ve}")
 
                     # ── SECOND-PASS TAB PRUNING ────────────────────────────────
                     # Extension welcome pages load ASYNCHRONOUSLY during Chrome

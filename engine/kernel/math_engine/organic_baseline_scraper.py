@@ -102,10 +102,21 @@ def _build_distribution(values: List[float], n_bins: int = _N_BINS) -> np.ndarra
     if not values:
         return np.ones(n_bins, dtype=np.float64) / n_bins
 
+    magnitudes = np.abs(np.asarray(list(values), dtype=np.float64))
+    peak = float(magnitudes.max())
+    if not np.isfinite(peak) or peak <= 0.0:
+        # Every observation is zero: a single occupied bin carries no ordering
+        # information, so a uniform reference is the honest answer.
+        return np.ones(n_bins, dtype=np.float64) / n_bins
+
+    # Scale each observation into its proportional bin. A modulo projection
+    # would fold every value above one bin width into bin 0 (integer inputs such
+    # as the content-type hash land there for every sample), which destroys the
+    # distribution instead of describing it.
     arr = np.zeros(n_bins, dtype=np.float64)
-    for v in values:
-        key = int(abs(v) * 1000) % n_bins
-        arr[key] += 1.0
+    indices = np.minimum((magnitudes / peak * (n_bins - 1)).astype(int), n_bins - 1)
+    for index in indices:
+        arr[index] += 1.0
 
     total = arr.sum()
     if total == 0:

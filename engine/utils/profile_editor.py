@@ -14,6 +14,7 @@ This module operates entirely on the filesystem — no running Chrome required.
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -88,17 +89,19 @@ class ProfileEditor:
         Returns ``True`` on success, ``False`` on failure.
         """
         default_dir = self.profile_dir / "Default"
-        default_dir.mkdir(parents=True, exist_ok=True)
         prefs_path = default_dir / "Preferences"
 
-        prefs = dict(_BASE_PREFS)
+        # Deep copy: the module template is shared, so a shallow copy would let
+        # one profile's pin lists leak into every later profile.
+        prefs = copy.deepcopy(_BASE_PREFS)
 
         # Merge in extension toolbar pins
         if self.extension_ids:
-            prefs["extensions"]["pinned_extensions"] = self.extension_ids
-            prefs["extensions"]["toolbar"] = self.extension_ids
+            prefs["extensions"]["pinned_extensions"] = list(self.extension_ids)
+            prefs["extensions"]["toolbar"] = list(self.extension_ids)
 
         try:
+            default_dir.mkdir(parents=True, exist_ok=True)
             # Atomic write: write to temp then rename
             tmp_path = prefs_path.with_suffix(".tmp")
             tmp_path.write_text(json.dumps(prefs, indent=2), encoding="utf-8")

@@ -1,27 +1,15 @@
-import requests
-import time
+"""
+ai_captcha/twocaptcha_api.py
+=========================
+2Captcha client. The protocol loop lives in :mod:`ai_captcha.base_api`; this
+module fixes the service endpoint and the public class name.
+"""
+from __future__ import annotations
 
-class TwoCaptchaAPI:
-    def __init__(self, api_key):
-        self.api_key = api_key
-        self.base_url = "https://api.2captcha.com"
+from .base_api import BaseCaptchaAPI
 
-    def solve(self, task_type, **kwargs):
-        payload = {
-            "clientKey": self.api_key,
-            "task": {
-                "type": task_type,
-                **kwargs
-            }
-        }
-        res = requests.post(f"{self.base_url}/createTask", json=payload).json()
-        if res.get("errorId") != 0:
-            return None
 
-        task_id = res.get("taskId")
-        for _ in range(30):
-            time.sleep(2)
-            res = requests.post(f"{self.base_url}/getTaskResult", json={"clientKey": self.api_key, "taskId": task_id}).json()
-            if res.get("status") == "ready":
-                return res.get("solution")
-        return None
+class TwoCaptchaAPI(BaseCaptchaAPI):
+    """2Captcha JSON API client."""
+
+    base_url = "https://api.2captcha.com"

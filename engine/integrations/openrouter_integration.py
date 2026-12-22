@@ -23,11 +23,15 @@ from typing import Any, Dict, List, Optional
 
 import requests
 
+from engine.utils.ai_models import provider_static_default
+
 logger = logging.getLogger(__name__)
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 _OPENROUTER_BASE = "https://openrouter.ai/api/v1/chat/completions"
-_DEFAULT_MODEL = "google/gemini-2.0-flash-lite:free"
+# Resolved from the provider table mirrored from the Rust registry, so this
+# client cannot pin a model the engine has already retired.
+_DEFAULT_MODEL = provider_static_default("openrouter")
 _DEFAULT_TIMEOUT = 60
 _MAX_RETRIES = 3
 _RETRY_BASE_DELAY = 2.0  # seconds; exponential backoff applied
@@ -59,7 +63,7 @@ class OpenRouterClient:
         default_model: str = _DEFAULT_MODEL,
         timeout: int = _DEFAULT_TIMEOUT,
         site_url: str = "https://github.com/usemanusai/UC-2",
-        site_name: str = "UC — Undetected Checker",
+        site_name: str = "UC - Undetected Checker",
     ):
         self._keys = [k.strip() for k in api_keys if k and k.strip()]
         self._key_index = 0
@@ -104,12 +108,7 @@ class OpenRouterClient:
                     "temperature": temperature,
                     "response_format": {"type": "json_object"},
                 }
-                headers = {
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                    "HTTP-Referer": self.site_url,
-                    "X-Title": self.site_name,
-                }
+                headers = self._headers(api_key)
                 resp = requests.post(
                     _OPENROUTER_BASE,
                     json=payload,
@@ -173,12 +172,7 @@ class OpenRouterClient:
                     "messages": [{"role": "user", "content": prompt}],
                     "temperature": temperature,
                 }
-                headers = {
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                    "HTTP-Referer": self.site_url,
-                    "X-Title": self.site_name,
-                }
+                headers = self._headers(api_key)
                 resp = requests.post(
                     _OPENROUTER_BASE,
                     json=payload,
@@ -200,6 +194,20 @@ class OpenRouterClient:
 
         raise RuntimeError(f"[OpenRouter] All attempts failed. Last error: {last_error}")
 
+    def _headers(self, api_key: str) -> Dict[str, str]:
+        """
+        Build the request headers.
+
+        HTTP header values are latin-1 on the wire, so a non-ASCII site title
+        would otherwise raise inside ``requests`` for every call.
+        """
+        return {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": _latin1_safe(self.site_url),
+            "X-Title": _latin1_safe(self.site_name),
+        }
+
     # ── Key rotation ──────────────────────────────────────────────────────────
 
     def _current_key(self) -> str:
@@ -215,6 +223,16 @@ class OpenRouterClient:
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _latin1_safe(value: str) -> str:
+    """Return ``value`` representable in a latin-1 HTTP header."""
+    text = str(value)
+    try:
+        text.encode("latin-1")
+        return text
+    except UnicodeEncodeError:
+        return text.encode("latin-1", "replace").decode("latin-1")
+
 
 def _parse_json_content(content: str) -> Dict[str, Any]:
     """Strip markdown fences and parse JSON from LLM response content."""

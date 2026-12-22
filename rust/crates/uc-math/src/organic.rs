@@ -97,19 +97,39 @@ fn content_type_prefix_hash(content_type: &str) -> u64 {
 }
 
 /// Discretise positive values into a normalised distribution.
+///
+/// Each observation lands in the bin its magnitude occupies relative to the
+/// largest observation. A modulo projection would fold every value wider than
+/// one bin into bin 0 — integer inputs such as the content-type hash land there
+/// for every sample — which destroys the distribution instead of describing it.
+/// This mirrors `engine.kernel.math_engine.organic_baseline_scraper`.
 pub fn build_distribution(values: &[f64], n_bins: usize) -> Vec<f64> {
     let bins = n_bins.max(1);
+    let uniform = vec![1.0 / bins as f64; bins];
     if values.is_empty() {
-        return vec![1.0 / bins as f64; bins];
+        return uniform;
     }
+    let magnitudes: Vec<f64> = values
+        .iter()
+        .map(|value| value.abs())
+        .filter(|value| value.is_finite())
+        .collect();
+    if magnitudes.is_empty() {
+        return uniform;
+    }
+    let peak = magnitudes.iter().copied().fold(0.0_f64, f64::max);
+    if peak <= 0.0 {
+        return uniform;
+    }
+    let span = (bins - 1) as f64;
     let mut counts = vec![0.0; bins];
-    for value in values {
-        let key = (value.abs() * 1000.0) as usize % bins;
-        counts[key] += 1.0;
+    for magnitude in magnitudes {
+        let index = ((magnitude / peak) * span) as usize;
+        counts[index.min(bins - 1)] += 1.0;
     }
     let total: f64 = counts.iter().sum();
     if total == 0.0 {
-        return vec![1.0 / bins as f64; bins];
+        return uniform;
     }
     counts.iter().map(|count| count / total).collect()
 }

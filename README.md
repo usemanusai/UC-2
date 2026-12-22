@@ -874,12 +874,19 @@ Documentation:
 - [`rust/PARITY.md`](rust/PARITY.md) — verified module ledger, tests, deliberate
   deviations, and the remaining port surface.
 
-`cargo test` runs 155 tests covering the numerical engines, the corpus, proxy
+`cargo test` runs 580 tests covering the numerical engines, the corpus, proxy
 validation, event delivery, discovery validation, secure buffers, every
 configuration conversion direction, CAPTCHA clients, persona generation,
 Chrome discovery and driver pinning, profile/session isolation, and live Chrome
 launch, CDP navigation, field resolution, typing, pointer paths, and scrolling
-(browser tests skip when Chrome is absent).
+(browser tests skip when Chrome is absent). The command façade's settings-key
+contract, table rendering, duration formatting, and URL splitting are covered in
+`rust/crates/uc-cli/src/cli_helper_tests.rs`; the SQLite pool and its synchronous
+shim in `rust/crates/uc-core/tests/db_pool.rs`; the organic-baseline probes and
+the EDF scheduler in `rust/crates/uc-math/tests/`.
+
+Measure coverage with `cargo llvm-cov --workspace` (install once with
+`cargo install cargo-llvm-cov`).
 
 ---
 
@@ -887,9 +894,12 @@ launch, CDP navigation, field resolution, typing, pointer paths, and scrolling
 
 - **Architecture:** New core logic and class-based architecture should be placed within the `engine/` directory structure (e.g., `engine/kernel/` and `engine/core/`). AI agent configurations and journals (such as the Palette UX agent prompt) are stored in the `.Jules/` directory at the project root.
 - **Testing:**
-  - The project supports pytest and standard unittest for testing. Test files can be located alongside the modules they test (e.g., `test_*.py`) and can be executed using `pytest .`, `pytest <path_to_test>`, or `python -m unittest discover`. Prefix test commands with `PYTHONPATH=.` if internal module resolution fails.
-  - Test cases are structured using the standard `unittest` framework (e.g., `unittest.TestCase`, `unittest.mock`) and are executed using the `pytest` runner.
-  - When mocking module-level imports in tests (e.g., to stub unavailable packages like `undetected_chromedriver`), use `unittest.mock.patch.dict('sys.modules', ...)` combined with `importlib.reload()` within a pytest fixture to prevent global test state pollution.
+  - Every Python test lives under `tests/`, mirroring the module path it covers (`tests/engine/kernel/test_secure_string.py` covers `engine/kernel/secure_string.py`). Run the suite from the repository root with `python -m pytest`; `pyproject.toml` sets `testpaths`, `pythonpath`, the 300 s per-test timeout, and the marker vocabulary, so no environment prefix is needed.
+  - Install the toolchain once with `python -m pip install -r requirements-dev.txt` (pytest 9, pytest-cov, pytest-timeout, pytest-xdist, hypothesis, pyright) on top of `requirements.txt`.
+  - Markers: `unit` (no I/O), `filesystem` (writes into `tmp_path`), `network` (real local sockets), `browser` (needs Chrome), `windows` (Win32 API), `slow`. Select with `pytest -m unit`, deselect with `pytest -m "not browser"`.
+  - Coverage: `python -m pytest --cov` uses the branch settings in `pyproject.toml`; the HTML report lands in `build/coverage-html`, the XML in `build/coverage.xml`.
+  - Tests exercise the production path against real local services — a `ThreadingHTTPServer` speaking the vendor's protocol, a real SQLite file, a real zip archive — rather than stubbing the code under test. When a third-party binary is genuinely absent (Chrome, ChromeDriver), the test asserts the documented failure contract instead of skipping silently.
+  - When a module imports a package that may legitimately be missing (for example `undetected_chromedriver` on a Python without a matching build), guard the import and assert the guarded behaviour; use `unittest.mock.patch.dict('sys.modules', ...)` with `importlib.reload()` in a fixture only for that third-party boundary, never for project code.
 - **Formatting:** The project uses `black` for Python code formatting, and `flake8` or `pylint` for code quality linting.
 - **Schemas:** The Python codebase uses Pydantic (supporting both V1 and V2) for schema validation. It includes dictionary-based fallback logic for environments without Pydantic, and tests should be written to account for both scenarios.
 - **Definition of Done:** A feature is only considered complete or 'shipped' when it is fully tested (via pytest), integrated into the UI or workflow (e.g., `validator_pro_v2.py`), and has accompanying documentation updates in the `README.md`.

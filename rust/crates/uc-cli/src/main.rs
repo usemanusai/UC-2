@@ -1776,22 +1776,19 @@ fn settings_origin_name(origin: uc_core::SettingsOrigin) -> &'static str {
 }
 
 fn apply_setting(settings: &mut uc_core::GuiSettings, key: &str, value: &str) -> Result<String> {
-    let name = match key {
-        k if k.starts_with("var_") || k.starts_with("entry_") || k.starts_with("capture_") => {
-            k.to_string()
-        }
-        k => format!("var_{k}"),
-    };
-    let alias = match key {
-        "telegram_bot_token" => "capture_telegram_bot_token",
-        "telegram_chat_id" => "capture_telegram_chat_id",
-        other => other,
-    };
-    let name = if name == format!("var_{alias}") {
-        format!("capture_{alias}")
-    } else {
-        name
-    };
+    // Already-qualified keys are used verbatim; a bare key is qualified here.
+    // The two Telegram credentials live under `capture_` in the settings
+    // document, so they are the only bare keys that do not become `var_`.
+    let name =
+        if key.starts_with("var_") || key.starts_with("entry_") || key.starts_with("capture_") {
+            key.to_string()
+        } else {
+            match key {
+                "telegram_bot_token" => "capture_telegram_bot_token".to_string(),
+                "telegram_chat_id" => "capture_telegram_chat_id".to_string(),
+                other => format!("var_{other}"),
+            }
+        };
 
     let flag = || -> Result<bool> {
         Ok(matches!(
@@ -2798,7 +2795,11 @@ fn column(text: &str, width: usize) -> String {
 
 fn format_duration(duration: std::time::Duration) -> String {
     let seconds = duration.as_secs();
-    if seconds.is_multiple_of(3600) {
+    // Zero is technically a multiple of every unit; reporting "0h" for a
+    // sub-second run would misrepresent it.
+    if seconds == 0 {
+        format!("{seconds}s")
+    } else if seconds.is_multiple_of(3600) {
         format!("{}h", seconds / 3600)
     } else if seconds.is_multiple_of(60) {
         format!("{}m", seconds / 60)
@@ -4496,10 +4497,17 @@ impl AccountRunner for ChromeRunner {
 /// Host component of a URL without pulling in a URL parser.
 fn host_from_url(url: &str) -> Option<String> {
     let trimmed = url.trim();
-    let without_scheme = trimmed
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(trimmed);
+    let (scheme, without_scheme) = match trimmed.split_once("://") {
+        Some((scheme, rest)) => (Some(scheme.to_ascii_lowercase()), rest),
+        None => (None, trimmed),
+    };
+    // The checker only handles browser URLs, so another scheme is a mismatch
+    // rather than a host to target.
+    if let Some(scheme) = scheme {
+        if scheme != "http" && scheme != "https" {
+            return None;
+        }
+    }
     let authority = without_scheme.split('/').next()?.trim();
     let authority = authority.rsplit('@').next()?.trim();
     let host = if let Some(bracketed) = authority.strip_prefix('[') {
@@ -4507,7 +4515,11 @@ fn host_from_url(url: &str) -> Option<String> {
     } else {
         authority.split(':').next()?.trim()
     };
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+    // Prose ("not a url") must not be mistaken for a host.
+    if host.is_empty() || host.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(host.to_ascii_lowercase())
 }
 
 /// Path component of a URL, defaulting to `/`.
@@ -5843,3 +5855,9 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod cli_helper_tests;
+
+#[cfg(test)]
+mod cli_command_tests;

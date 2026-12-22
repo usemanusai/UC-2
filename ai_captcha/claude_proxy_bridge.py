@@ -15,11 +15,15 @@ import os
 import json
 from typing import Optional, Dict, Any, List
 
+from engine.utils.ai_models import provider_static_default
+
 logger = logging.getLogger(__name__)
 
 # ── Proxy defaults (match discovery_manager.py constants) ────────────────────
 _PROXY_DEFAULT_URL   = os.getenv("ANTHROPIC_BASE_URL",  "http://localhost:8080")
-_PROXY_DEFAULT_MODEL = os.getenv("CLAUDE_PROXY_MODEL",  "gemini-3-flash")
+# The proxy exposes the provider registry's Gemini model unless the operator
+# pins one through CLAUDE_PROXY_MODEL.
+_PROXY_DEFAULT_MODEL = os.getenv("CLAUDE_PROXY_MODEL",  "") or provider_static_default("gemini")
 _PROXY_DEFAULT_TOKEN = os.getenv("ANTHROPIC_AUTH_TOKEN", "test")
 
 # OpenAI-compatible chat completions endpoint exposed by the proxy

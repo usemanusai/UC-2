@@ -142,7 +142,7 @@ class TPMKeyStore:
 
     Strategy (descending preference):
     1. Windows TPM 2.0 via pm2-pytss if available and a TPM chip is present.
-    2. Windows DPAPI (win32security.CryptProtectData) — seals key material to
+    2. Windows DPAPI (win32crypt.CryptProtectData) — seals key material to
     the current Windows user account via the OS credential store.
     3. AES-256-GCM envelope encryption with an ephemeral session key held in a
     locked mmap region (page-locked, never swapped to disk on most OSes).
@@ -167,8 +167,14 @@ class TPMKeyStore:
     def _detect_backend(self) -> str:
         if sys.platform == "win32":
             try:
-                import win32security  # noqa: F401
-                return "dpapi"
+                # DPAPI lives in win32crypt (win32security exposes no
+                # CryptProtectData); probe the symbol so a pywin32 build
+                # without it falls through to the AES-GCM backend instead of
+                # selecting a backend that cannot seal.
+                import win32crypt
+
+                if hasattr(win32crypt, "CryptProtectData") and hasattr(win32crypt, "CryptUnprotectData"):
+                    return "dpapi"
             except ImportError:
                 pass
         try:
@@ -210,19 +216,33 @@ class TPMKeyStore:
     # DPAPI backend (Windows only)
     # ------------------------------------------------------------------
 
+    # CRYPTPROTECT_UI_FORBIDDEN — pywin32 does not export the constant.
+    _DPAPI_UI_FORBIDDEN = 0x1
+
     def _seal_dpapi(self, key: bytes) -> None:
-        import win32security
-        self._dpapi_blob = win32security.CryptProtectData(
-            key, "uc_session_key", None, None, None,
-            win32security.CRYPTPROTECT_UI_FORBIDDEN,
+        import win32crypt
+
+        self._dpapi_blob = win32crypt.CryptProtectData(
+            key,
+            "uc_session_key",
+            None,
+            None,
+            None,
+            self._DPAPI_UI_FORBIDDEN,
         )
 
     def _unseal_dpapi(self) -> bytes:
         if not self._dpapi_blob:
             return b""
-        import win32security
-        plaintext, _ = win32security.CryptUnprotectData(
-            self._dpapi_blob, win32security.CRYPTPROTECT_UI_FORBIDDEN,
+        import win32crypt
+
+        # CryptUnprotectData returns (description, plaintext).
+        _description, plaintext = win32crypt.CryptUnprotectData(
+            self._dpapi_blob,
+            None,
+            None,
+            None,
+            self._DPAPI_UI_FORBIDDEN,
         )
         return bytes(plaintext)
 

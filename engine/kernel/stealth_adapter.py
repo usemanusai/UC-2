@@ -120,6 +120,27 @@ def _get_or_create_event_loop() -> asyncio.AbstractEventLoop:
         return loop
 
 
+def _stop_background_loop(loop: asyncio.AbstractEventLoop, thread: threading.Thread) -> None:
+    """
+    Stop a background event loop and release its resources.
+
+    `loop.stop()` alone leaves the Proactor/Selector self-pipe socket pair open
+    for the lifetime of the process, so a failed launch or a closed session used
+    to leak two descriptors. The loop is therefore joined and closed once its
+    thread has exited.
+    """
+    try:
+        loop.call_soon_threadsafe(loop.stop)
+    except Exception:
+        pass
+    try:
+        thread.join(timeout=5)
+        if not thread.is_alive() and not loop.is_closed():
+            loop.close()
+    except Exception:
+        pass
+
+
 class _DummyProcessHandle:
     """Minimal stub so external code that checks chrome_proc.pid doesn't crash."""
     pid = -1
@@ -215,10 +236,7 @@ class DriverlessChromeWrapper:
         except Exception:
             pass
         finally:
-            try:
-                self._loop.call_soon_threadsafe(self._loop.stop)
-            except Exception:
-                pass
+            _stop_background_loop(self._loop, self._thread)
 
     # ------------------------------------------------------------------
     # Properties that validator_pro_v2.py reads directly
@@ -406,18 +424,18 @@ def create_driverless_chrome(
         future.result(timeout=45)
     except Exception as wait_exc:
         _print_log(f"Driverless launch timed out or failed: {wait_exc}", "ERROR")
-        bg_loop.call_soon_threadsafe(bg_loop.stop)
+        _stop_background_loop(bg_loop, bg_thread)
         return None
 
     if _result["error"]:
         _print_log(f"Driverless Chrome error: {_result['error']}", "ERROR")
-        bg_loop.call_soon_threadsafe(bg_loop.stop)
+        _stop_background_loop(bg_loop, bg_thread)
         return None
 
     inner = _result["driver"]
     if not inner:
         _print_log("Driverless Chrome returned no driver object.", "ERROR")
-        bg_loop.call_soon_threadsafe(bg_loop.stop)
+        _stop_background_loop(bg_loop, bg_thread)
         return None
 
     _print_log("selenium-driverless Chrome launched successfully (CDP-native mode).")
