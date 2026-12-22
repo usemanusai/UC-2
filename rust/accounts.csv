@@ -1,0 +1,6 @@
+email,password,checked,cookie_path,credential_token
+a@example.com,SuperSecret1,0,,a0726e9424d6e2552a517be5a5c3ef2c90ae73a4cb185acd8c2210b669ea7c67
+b@example.com,SuperSecret2,0,,e936c8d4ff03991217b31089d6a312ee0565719f33af806440e6354babad6b4e
+c@example.com,SuperSecret3,0,,cb4bad935043b36f88470e1a7b7cc09e27ed9e7699244a350b9eb10c38f951c7
+d@example.com,SuperSecret4,0,,50b79ae8473bbcb9e0b642e8ca950dd4dbb84d57f56e4ba22dd733a553cf8f86
+e@example.com,SuperSecret5,0,,815929be9e05d8bcb1849d7d9f589784888b8f093cd76854754bfedcc67c835b
