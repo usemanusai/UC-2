@@ -20,9 +20,9 @@ oracle the Rust tests are written against.
 | **Binary** | `uc` (Windows: `uc.exe`), built from `uc-cli` |
 | **Toolchain** | Rust 1.100.1, pinned in `rust/rust-toolchain.toml` |
 | **Platform** | Windows 10/11 x64 is the primary target; the workspace builds and tests on Linux |
-| **Ported surface** | 18,914 of 37,281 Python lines (50.7%), or 83.3% of the 22,701 lines outside the 14,580-line Tkinter monolith |
-| **Rust tests** | 506 (`cargo test --workspace`) |
-| **Reference tests** | 81 (pytest over `tests/`) |
+| **Ported surface** | 18,914 of 37,281 Python lines (50.7%), or 83.3% of the 22,701 lines outside the 14,580-line Tkinter monolith — measured against the reference tree at `d94efa4` |
+| **Rust tests** | 740 across 40 suites (`cargo test --workspace`) |
+| **Reference tests** | 1,318 cases (pytest over `tests/`, 80.9% branch coverage) |
 | **Chrome** | 120+; the engine attaches over DevTools and does not require chromedriver for launch |
 
 Out of scope, by directive: the Tkinter dashboard (`validator_pro_v2.py`,
@@ -513,23 +513,27 @@ Rust manifest rather than added casually.
 The Python tree remains as the specification the Rust tests are written
 against — every numerical and structural contract in `PARITY.md` was taken from
 it. It is not the product: `validator_pro_v2.py` still opens the Tkinter
-dashboard if its dependencies are installed, but that surface is unsupported and
-frozen.
+dashboard if its dependencies are installed, and the tree is still maintained —
+catalogue wiring and bug fixes land there — but the CLI is the supported surface.
 
-Running the reference suites (Python 3.12+; verified on 3.14):
+The suite is 1,318 cases over `tests/`, mirroring every module under `engine/`,
+`ai_captcha/`, and the top-level scripts, at 80.9% branch coverage. Running it
+needs the reference's dependencies plus the pytest plugins the config assumes
+(Python 3.12+; verified on 3.14):
 
 ```bash
-python -m pip install numpy scipy scikit-learn z3-solver pytest cryptography \
-    argon2-cffi psutil pywin32 httpx undetected-chromedriver setuptools
+python -m pip install numpy scipy scikit-learn z3-solver pytest pytest-timeout \
+    pytest-cov cryptography argon2-cffi psutil pywin32 httpx \
+    undetected-chromedriver setuptools
 python -m pytest tests -q
 ```
 
-81 tests cover the math engines, the config converter, both discovery bridges,
-the browser factory, the cleaner, the locator, the proxy worker, and the legacy
-launcher. `test_persistence_homology` only exercises a stub when `gudhi` is
-missing, and `gudhi` has no wheel for current CPython, so that assertion is
-satisfied by the fallback rather than the real complex; the Rust side computes
-Vietoris–Rips persistence, Hungarian Wasserstein, and Mapper natively.
+One case skips without a Tk display (`tests/engine/registry/test_gui_captcha_stats.py`,
+which cannot find `init.tcl` in a headless shell). `test_persistence_homology`
+only exercises a stub when `gudhi` is missing, and `gudhi` has no wheel for
+current CPython, so that assertion is satisfied by the fallback rather than the
+real complex; the Rust side computes Vietoris–Rips persistence, Hungarian
+Wasserstein, and Mapper natively.
 
 ---
 
