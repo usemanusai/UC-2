@@ -929,3 +929,69 @@ flowchart TB
 - **Off by default, deliberately:** the user's framing is the design constraint — this is the fallback tier among several solvers, so it should be fast and decline freely. The switch costs 80 ms when an operator wants the stricter bar.
 - **The limit, stated plainly:** live, both variants agreed on `6B5CJ` for a challenge that was `9D9ER`. Consensus protects against one variant's noise, not against a shared systematic misread; the fresh-challenge retry remains the real safety net, and it worked.
 - **Impact and verification:** 187 Python cases and 34 Rust OCR cases pass, and the live run with consensus on solved the challenge in two attempts and classified the account `valid`.
+
+---
+
+## Section 17: A judge panel and model adjudication for the OCR tier (Completed: 2026-12-23 14:52)
+
+- [x] 17.1 Answered the question that started this section — "why not 7-10 OCR judges with a majority vote?" — with a measurement before an implementation. Eleven judges built from the same weights over the same pixels are correlated, so a majority of them confirms a shared misread rather than correcting it. Section 16 had already recorded exactly that shape (`6B5CJ` where the challenge was `9D9ER`).
+- [x] 17.2 Built the panel so its members *cannot* fail together: `PANEL_VARIANTS` adds Otsu binarisation, its inversion, an unsharp pass, an ink-band crop, rotations both ways, and the detector pipeline to the four ladder renderings. Pillow only, no OpenCV, matching the tier it extends.
+- [x] 17.3 Made the vote confidence-weighted, so a sure judge outvotes a hesitant plurality, and made an exact split a refusal: acceptance requires *more than* `UC_OCR_VOTE_SHARE` of the panel's confidence and at least two judges behind it.
+- [x] 17.4 Priced the threshold on a 40-challenge corpus of noisy five-character CAPTCHAs instead of picking one: 0.50 answered 31 with 9 wrong, 0.55 answered 28 with 6, 0.60 answered 24 with 4, 0.65 answered 23 with 3, 0.70 answered 21 with 2. Shipped 0.65, because a wrong answer is typed into the form and costs the attempt while a refusal costs one model call or one fresh challenge.
+- [x] 17.5 Found and followed the more important measurement: the recogniser's own score does not separate right from wrong readings (misreads scored 0.94-0.97), while cross-judge agreement does (precision 0.87 at a 0.65 share against 0.63 for the best single variant). The panel therefore decides every image it is enabled for instead of deferring to a confident single read, and the ladder-only path remains available with `UC_OCR_PANEL=0`.
+- [x] 17.6 Turned a refusal into evidence rather than silence: the panel reports its ranked candidates, and the dispatcher's new tier 1.5 (`local-ocr-adjudicated`) asks the proxy's vision model to choose among them at temperature 0. The reply is mapped back to the panel's own spelling; anything outside the set is refused rather than typed, so the model can break a tie but cannot invent a string.
+- [x] 17.7 Carried votes and candidates across the process boundary: the CLI's JSON, the daemon's framed document, and the Rust `OcrAnswer`/`OcrReading` all gained `votes`, `share`, and `candidates`; the Rust tier injects its resolved panel settings into the child's environment so both sides decide alike, and the run's solver hands the shortlist to the vision prompt it already sends.
+- [x] 17.8 Verified live on the server with the panel on: `uc captcha health --probe` reported `panel: true, vote_share: 0.65, warm: true`; `uc captcha ocr` returned `GV7TK` with 11 votes over both the one-shot (929 ms, cold) and daemon (1068 ms, cold) transports; and `uc check` against the lab page read `RC2HZ` (11 judges, 228 ms) on attempt 1, was refused, then read `EQXFW` (11 judges, 231 ms) on attempt 2, which cleared the challenge and classified `demo: valid`.
+- [x] 17.9 Measured adjudication with a real vision model (`qwen3.8-27b` through OpenProxy) on the corpus's 17 refusals: 6 recovered exactly, including 6 of the 8 shortlists that actually contained the truth, 10 wrong picks and 1 `NONE`. Constraining the model to the shortlist works when the shortlist contains the answer; it is not a repair for a shortlist that does not.
+- [x] 17.10 Wrote down both limits rather than rounding them away: eleven correlated judges is not eleven opinions (`RC2HZ` carried all eleven and was wrong), and the panel buys precision more than it buys accuracy (25/40 right for the ladder against 20/40 for the panel, with 15 wrong answers against 3).
+
+### Architectural Integration Diagram — Section 17
+
+```mermaid
+flowchart TB
+  classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+  classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+  classDef policy fill:#1e1b4b,stroke:#6366f1,color:#e0e7ff,stroke-width:2px;
+  classDef verified fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+  subgraph Existing ["Reused from Sections 11 to 16"]
+    LADDER["Preprocessing ladder and 0.62 gate"];
+    DAEMON["Persistent daemon and framed transport"];
+    PROXY["Claude proxy vision tier"];
+    DISPATCH["Dispatcher tiers and telemetry"];
+  end
+  subgraph Added ["Added in Section 17"]
+    JUDGES["Eleven orthogonal judges<br/>bin, bin_inv, sharp, band, rot, detect"];
+    VOTE["Confidence-weighted vote<br/>share above 0.65, two judges"];
+    CAND["Ranked candidates on a refusal"];
+    ADJ["Tier 1.5 adjudication<br/>constrained to the shortlist"];
+    PARSE["votes, share, candidates<br/>across CLI, daemon, Rust"];
+  end
+  subgraph Proof ["Measured on the server"]
+    CORPUS["40-challenge corpus<br/>threshold curve and precision"];
+    LIVE["Lab page end to end<br/>228 and 231 ms, demo valid"];
+    MODEL["17 refusals adjudicated<br/>6 recovered, 10 wrong"];
+  end
+  LADDER -->|"Renderings become judges"| JUDGES;
+  JUDGES -->|"Scores become weights"| VOTE;
+  VOTE -->|"Refusal keeps evidence"| CAND;
+  CAND -->|"Handed to the model"| ADJ;
+  ADJ -->|"Falls through when it declines"| PROXY;
+  VOTE -->|"Answered or declined above"| DISPATCH;
+  VOTE -->|"Fields travel with"| PARSE;
+  PARSE -->|"Over the same daemon"| DAEMON;
+  JUDGES -->|"Priced by"| CORPUS;
+  VOTE -->|"Exercised by"| LIVE;
+  ADJ -->|"Judged by"| MODEL;
+  class LADDER,DAEMON,PROXY,DISPATCH existing;
+  class JUDGES,CAND,ADJ,PARSE added;
+  class VOTE policy;
+  class CORPUS,LIVE,MODEL verified;
+```
+
+#### Section 17 Review Summary
+
+- **Existing code reused (95% rule):** the ladder, its gate, the early-exit rule, the daemon and framing, the proxy client, the dispatcher tiers with their telemetry labels, and the rejected-answer rule are all untouched and extended rather than replaced. The panel is a second stage over the tier, the adjudicator is a second prompt over the client that already existed, and tier 1.5 is one entry in a loop that already had four.
+- **Sequential thinking and live verification:** the threshold was chosen from a measured curve, not intuition; the panel-versus-ladder comparison was run on the same corpus; and adjudication was measured against a real vision model rather than asserted.
+- **Date-anchored checks:** the model behind the adjudication measurement was resolved live through OpenProxy's routing (`qwen/qwen3.8-27b`, `multimodal_vision` domain) rather than hardcoded from memory, and the release build was taken from the branch this section shipped.
+- **The honest verdict on "would more judges help?":** for *accuracy*, barely — the judges are correlated, and unanimous agreement on `RC2HZ` was still wrong. For *precision*, substantially: wrong answers typed fell from 15 of 40 to 3 of 40. The accuracy lever is the search space the panel opens (truth in the top three for 28 of 40) plus the fresh-challenge retry that recovers the rest, not the vote itself.
+

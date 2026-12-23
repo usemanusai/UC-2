@@ -470,9 +470,6 @@ impl CommandOcrBackend {
         }
         if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
             let text = value.get("text").and_then(Value::as_str).unwrap_or("");
-            if text.is_empty() {
-                return None;
-            }
             let score = value.get("score").and_then(Value::as_f64).unwrap_or(1.0);
             let agreement = value
                 .get("agreement")
@@ -485,7 +482,7 @@ impl CommandOcrBackend {
                 .unwrap_or(agreement as u64)
                 .max(1) as u32;
             let share = value.get("share").and_then(Value::as_f64).unwrap_or(1.0);
-            let candidates = value
+            let candidates: Vec<String> = value
                 .get("candidates")
                 .and_then(Value::as_array)
                 .map(|items| {
@@ -506,6 +503,12 @@ impl CommandOcrBackend {
                         .collect()
                 })
                 .unwrap_or_default();
+            // A refusal still carries the panel's shortlist, which is the whole
+            // point of reporting it: the caller can hand those strings to a model
+            // instead of asking it to read the image blind.
+            if text.is_empty() && candidates.is_empty() {
+                return None;
+            }
             return Some(OcrAnswer {
                 text: text.to_string(),
                 score,
@@ -1499,6 +1502,34 @@ time.sleep(30)
         assert_eq!(parsed.votes, 3);
         assert_eq!(parsed.share, 0.74);
         assert_eq!(parsed.candidates, vec!["K7XQ2", "6B5CJ", "W4nQ7"]);
+    }
+
+    #[test]
+    fn a_refusal_travels_with_its_candidates() {
+        let parsed = CommandOcrBackend::parse(
+            r#"{"text":null,"reason":"below gate","share":0.42,"candidates":[{"text":"K7XQ2","votes":2},{"text":"6B5CJ","votes":1}]}"#,
+        )
+        .expect("a refusal that still carries evidence");
+
+        assert!(parsed.text.is_empty());
+        assert_eq!(parsed.candidates, vec!["K7XQ2", "6B5CJ"]);
+    }
+
+    #[test]
+    fn the_tier_surfaces_a_refusals_candidates() {
+        let tier = panel_tier(OcrAnswer {
+            text: String::new(),
+            score: 0.0,
+            agreement: 1,
+            votes: 1,
+            share: 0.42,
+            candidates: vec!["K7XQ2".to_string(), "6B5CJ".to_string()],
+        });
+
+        let (answer, candidates) = tier.read_with_candidates(b"png", &[]);
+
+        assert!(answer.is_none());
+        assert_eq!(candidates, vec!["K7XQ2", "6B5CJ"]);
     }
 
     #[test]

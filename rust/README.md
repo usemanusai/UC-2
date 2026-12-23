@@ -116,7 +116,7 @@ html_extraction`.
 | `uc persona [--seed N] [--hour H] [--personality ID] [--list] [--json]` | Circadian persona from the 200-entry personality catalogue, with keystroke, mouse, and latency parameters |
 | `uc chrome [--json]` | Chrome/ChromeDriver discovery, versions, and profile directory |
 | `uc captcha solve --task-type … [--params p.json]` | Create and poll a provider task; telemetry lands in `uc stats` |
-| `uc captcha health [--url …] [--json]` | Claude proxy health probe and resulting solver config |
+| `uc captcha health [--url …] [--json]` | Claude proxy health probe, local OCR configuration (panel, vote share, transport), and `--probe` to start the tier |
 | `uc driver update [--chrome PATH] [--force]` | Download and pin the chromedriver matching the installed Chrome |
 | `uc driver prewarm [--json]` | Resolve and cache the chromedriver path once behind a 30 s deadline |
 | `uc update check [--apply] [--json]` | GitHub release check, optional download and unpack over the install root |

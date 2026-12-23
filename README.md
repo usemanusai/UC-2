@@ -131,7 +131,8 @@ There are two independent paths, and they can both be on:
   switching needs Chrome started with `--enable-unsafe-extension-debugging`;
   without it, the launch-time planner still narrows `--load-extension` to one.
 - **Model-driven solving**: an image is read by the local RapidOCR CPU tier
-  first, then by the local Claude proxy, then by a provider API
+  first, then its judge panel's shortlist is handed to the local Claude proxy to
+  adjudicate, then the proxy reads the image blind, then a provider API
   (`uc captcha solve`) or a BYOK vision provider. Solutions are cached so the
   same challenge is not paid for twice, and every attempt lands in
   `captcha_stats.json`, which `uc stats` reports.
@@ -175,6 +176,9 @@ is an environment variable:
 | `UC_OCR_EARLY_EXIT_SCORE` | `0.90` | stop the preprocessing ladder at this score |
 | `UC_OCR_MODEL_TYPE` | — | `lite` selects RapidOCRLite's bundled weights |
 | `UC_OCR_CONSENSUS` | off | `1` accepts an answer only when two variants agree |
+| `UC_OCR_PANEL` | **on** | votes the eleven-judge panel; `0` keeps the ladder alone |
+| `UC_OCR_VOTE_SHARE` | `0.65` | share of the panel's confidence the answer must exceed |
+| `UC_OCR_MIN_PANEL_VOTES` | `2` | judges that must back the answer |
 | `UC_OCR_PERSISTENT` | on | `0` runs one OCR process per image instead of a daemon |
 | `UC_OCR_DAEMON_COMMAND` | `python -m ai_captcha.ocr_daemon --stdio` | the persistent command |
 | `UC_OCR_COMMAND` | `python -m ai_captcha.ocr_cli --stdin --json` | the one-shot command |
@@ -200,14 +204,82 @@ ends, which kills the child. The Python validator does the same thing
 in-process: `check_accounts_logic` warms the singleton engine on a background
 thread at the start of a run.
 
+#### The judge panel
+
+One recogniser means one failure mode: the ladder's variants share the same
+weights and the same pixels, so they agree on the same misread. The panel
+(`UC_OCR_PANEL`, on by default) replaces that guess with an electorate of eleven
+judges, chosen so they *cannot* fail together:
+
+| Judge | What it sees differently |
+|---|---|
+| `raw`, `gray`, `x2`, `gray_x2` | the ladder's four renderings |
+| `bin`, `bin_inv` | Otsu-binarised, and inverted |
+| `sharp` | unsharp-masked and doubled |
+| `band` | cropped to the ink's bounding box and doubled |
+| `rot_neg`, `rot_pos` | rotated 6 degrees either way, which breaks stroke alignment |
+| `detect` | the detector-plus-recogniser pipeline instead of full-image recognition |
+
+Judges vote with their own reported confidence, so a sure judge outvotes a
+hesitant plurality. An answer is accepted only when the leading text holds *more
+than* `UC_OCR_VOTE_SHARE` (default `0.65`) of the panel's confidence and at least
+two judges back it; an exact split is a refusal, not a coin flip.
+
+The threshold comes from measurement, not taste. On a 40-challenge corpus of
+noisy five-character CAPTCHAs (heavy noise, arcs, rotated glyphs, blur) the panel
+priced out like this:
+
+| Vote share | Answered | Right | Wrong |
+|---|---|---|---|
+| 0.50 | 31/40 | 22 | 9 |
+| 0.55 | 28/40 | 22 | 6 |
+| 0.60 | 24/40 | 20 | 4 |
+| **0.65** | **23/40** | **20** | **3** |
+| 0.70 | 21/40 | 19 | 2 |
+
+`0.65` is the shipped point: a wrong answer is typed into the form and costs the
+attempt, while a refusal costs one model call or one fresh challenge. Against the
+ladder alone on the same corpus - 25/40 right, 15 wrong typed, precision 0.63 -
+the panel trades 5 correct answers for 12 fewer wrong ones, at precision 0.87.
+
+Two honest limits, both measured:
+
+- **The judges are correlated.** On easy images ten or eleven of them agree, and
+  on systematic misreads they agree on the *wrong* string. Live, the first attempt
+  of a run read `RC2HZ` with all eleven judges behind it, and it was wrong. Eleven
+  votes is not eleven independent opinions.
+- **The recogniser's own score does not separate right from wrong readings.**
+  Misreads scored 0.94-0.97 on the corpus, which is why the panel decides every
+  image it is enabled for instead of deferring to a confident single read.
+
+When the panel refuses, it reports the candidates behind the refusal. The
+dispatcher turns those into an **adjudication** tier: the proxy's vision model is
+asked to choose one of the strings the OCR engine already produced, at
+temperature 0, and its reply is mapped back to the panel's spelling - a reply
+naming anything else is refused rather than typed. That is the cheap half of a
+vision call, spent only on hard images, and it cannot invent a string.
+
+Measured with `qwen3.8-27b` on the 17 refusals from that corpus: the model
+recovered the truth in 6 of them, including 6 of the 8 shortlists that actually
+contained it, and typed a wrong answer 10 times. Constraining the model works
+when the shortlist contains the answer; it is not a fix for a shortlist that
+does not. The tier's real safety net is therefore still the fresh-challenge
+retry, which is what recovered the live run.
+
 `uc captcha health --probe` starts the tier and reports `warm` or `cold`, which
 is the fastest way to tell a missing package from a broken command line. Every
-tier records its own attempts, so `uc stats` shows how often `local-ocr` answered
-and how often it deferred to the proxy.
+tier records its own attempts, so `uc stats` shows how often `local-ocr` answered,
+how often `local-ocr-adjudicated` settled a refusal from the panel's shortlist,
+and how often the run deferred to the proxy.
 
 Measured with RapidOCRLite 5.0.0a18: the warmup costs 2.0 s once, then every
 image — including the first CAPTCHA of the run — reads in 20–25 ms. Six images
-cost 1.87 s persistent against 9.16 s one-shot (1.3–2.0 s per image).
+cost 1.87 s persistent against 9.16 s one-shot (1.3-2.0 s per image).
+
+The panel costs more, and only where it is spent: eleven judges over one warm
+daemon read a lab-page CAPTCHA in 228-231 ms on the server, against ~20 ms for
+the ladder alone. That is still an order of magnitude below a vision call, and it
+is what buys the precision above.
 
 `UC_OCR_PERSISTENT=0` falls back to one process per image and runs
 `UC_OCR_COMMAND`, the simpler one-shot contract (image on stdin, answer on
