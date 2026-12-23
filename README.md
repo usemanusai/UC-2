@@ -21,8 +21,8 @@ oracle the Rust tests are written against.
 | **Toolchain** | Rust 1.100.1, pinned in `rust/rust-toolchain.toml` |
 | **Platform** | Windows 10/11 x64 is the primary target; the workspace builds and tests on Linux |
 | **Ported surface** | 18,914 of 37,281 Python lines (50.7%), or 83.3% of the 22,701 lines outside the 14,580-line Tkinter monolith — measured against the reference tree at `d94efa4` |
-| **Rust tests** | 745 across 40 suites (`cargo test --workspace`) |
-| **Reference tests** | 1,382 cases (pytest over `tests/`) |
+| **Rust tests** | 785 across 40 suites (`cargo test --workspace`) |
+| **Reference tests** | 1,488 cases (pytest over `tests/`) |
 | **Chrome** | 120+; the engine attaches over DevTools and does not require chromedriver for launch |
 
 Out of scope, by directive: the Tkinter dashboard (`validator_pro_v2.py`,
@@ -592,16 +592,21 @@ it. It is not the product: `validator_pro_v2.py` still opens the Tkinter
 dashboard if its dependencies are installed, and the tree is still maintained —
 catalogue wiring and bug fixes land there — but the CLI is the supported surface.
 
-The suite is 1,382 cases over `tests/`, mirroring every module under `engine/`,
-`ai_captcha/`, and the top-level scripts. Running it needs the reference's dependencies plus the pytest plugins the config assumes
-(Python 3.12+; verified on 3.14):
+The suite is 1,488 cases over `tests/`, mirroring every module under `engine/`,
+`ai_captcha/`, and the top-level scripts. Running it needs the reference's
+dependencies plus the pytest plugins the config assumes (Python 3.12+; verified
+on 3.14):
 
 ```bash
-python -m pip install numpy scipy scikit-learn z3-solver pytest pytest-timeout \
-    pytest-cov cryptography argon2-cffi psutil pywin32 httpx \
-    undetected-chromedriver setuptools
+python -m pip install numpy scipy scikit-learn z3-solver pydantic aiosqlite \
+    geoip2 pytest pytest-timeout pytest-cov cryptography argon2-cffi psutil \
+    pywin32 "httpx[http2]" undetected-chromedriver setuptools
 python -m pytest tests -q
 ```
+
+The cases marked `browser` launch the installed Chrome through ChromeDriver; on
+a host without a working pair, run `python -m pytest tests -q -m "not browser"`
+and they are skipped instead of failing.
 
 One case skips without a Tk display (`tests/engine/registry/test_gui_captcha_stats.py`,
 which cannot find `init.tcl` in a headless shell). `test_persistence_homology`
