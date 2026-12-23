@@ -214,6 +214,12 @@ enum Command {
         /// Local hour (0-23) driving circadian alertness; defaults to now.
         #[arg(long)]
         hour: Option<u32>,
+        /// Personality id from the catalogue; see --list.
+        #[arg(long)]
+        personality: Option<String>,
+        /// List the personality catalogue instead of generating one.
+        #[arg(long)]
+        list: bool,
         /// Emit JSON instead of a summary.
         #[arg(long)]
         json: bool,
@@ -1266,7 +1272,13 @@ fn run() -> Result<()> {
             json,
         } => export_table(db, table, format, output, json),
         Command::Settings { action } => settings(action),
-        Command::Persona { seed, hour, json } => persona(seed, hour, json),
+        Command::Persona {
+            seed,
+            hour,
+            personality,
+            list,
+            json,
+        } => persona(seed, hour, personality, list, json),
         Command::Network { action } => network(action),
         Command::Sessions { action } => sessions(action),
         Command::Extensions {
@@ -1934,17 +1946,49 @@ fn export_csv(db: PathBuf, table: String, output: PathBuf) -> Result<()> {
     }
 }
 
-fn persona(seed: Option<u64>, hour: Option<u32>, json: bool) -> Result<()> {
-    let persona = match (seed, hour) {
-        (Some(seed), Some(hour)) => StealthPersonaGenerator::generate_seeded(seed, hour),
-        (Some(seed), None) => StealthPersonaGenerator::generate_seeded_now(seed),
-        (None, Some(hour)) => StealthPersonaGenerator::generate_for_hour(hour),
-        (None, None) => StealthPersonaGenerator::generate(),
-    };
+fn persona(
+    seed: Option<u64>,
+    hour: Option<u32>,
+    personality: Option<String>,
+    list: bool,
+    json: bool,
+) -> Result<()> {
+    if list {
+        return persona_catalogue(json);
+    }
+    let persona = match (seed, hour, personality.as_deref()) {
+        (Some(seed), Some(hour), Some(id)) => {
+            StealthPersonaGenerator::generate_seeded_with_personality(seed, hour, id)
+        }
+        (Some(seed), None, Some(id)) => {
+            StealthPersonaGenerator::generate_seeded_now_with_personality(seed, id)
+        }
+        (None, Some(hour), Some(id)) => {
+            StealthPersonaGenerator::generate_for_hour_with_personality(hour, id)
+        }
+        (None, None, Some(id)) => StealthPersonaGenerator::generate_with_personality(id),
+        (Some(seed), Some(hour), None) => {
+            Some(StealthPersonaGenerator::generate_seeded(seed, hour))
+        }
+        (Some(seed), None, None) => Some(StealthPersonaGenerator::generate_seeded_now(seed)),
+        (None, Some(hour), None) => Some(StealthPersonaGenerator::generate_for_hour(hour)),
+        (None, None, None) => Some(StealthPersonaGenerator::generate()),
+    }
+    .ok_or_else(|| {
+        anyhow::anyhow!(
+            "unknown personality id: {} (run 'uc persona --list' for the catalogue)",
+            personality.as_deref().unwrap_or_default()
+        )
+    })?;
     if json {
         println!("{}", serde_json::to_string_pretty(&persona)?);
         return Ok(());
     }
+    println!(
+        "personality              : {} ({})",
+        persona.personality.label, persona.personality.id
+    );
+    println!("habit                    : {}", persona.personality.habit);
     println!("name                     : {}", persona.name);
     println!("type                     : {}", persona.temperament);
     println!("wpm                      : {}", persona.wpm);
@@ -2000,6 +2044,24 @@ fn persona(seed: Option<u64>, hour: Option<u32>, json: bool) -> Result<()> {
         persona.cognitive_latencies.post_completion_pause
     );
     println!("backstory                : {}", persona.backstory);
+    Ok(())
+}
+
+fn persona_catalogue(json: bool) -> Result<()> {
+    let catalogue = StealthPersonaGenerator::personalities();
+    if json {
+        println!("{}", serde_json::to_string_pretty(catalogue)?);
+        return Ok(());
+    }
+    println!("{:<34} {:<30} {:<20} device", "id", "label", "temperament");
+    for entry in catalogue {
+        println!(
+            "{:<34} {:<30} {:<20} {}",
+            entry.id, entry.label, entry.temperament, entry.device
+        );
+    }
+    println!();
+    println!("{} personalities", catalogue.len());
     Ok(())
 }
 

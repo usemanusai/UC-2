@@ -113,7 +113,7 @@ html_extraction`.
 | `uc convert cfg.loli --to native` | Configuration translation across native, `.loli`, `.svb`, `.opk` |
 | `uc stats [--path stats.json] [--json] [--reset]` | CAPTCHA solver counters by service (dashboard replacement) |
 | `uc export-csv results.sqlite hits out.csv` | SQLite table to CSV with the Python exporter's byte format |
-| `uc persona [--seed N] [--hour H] [--json]` | Circadian persona with keystroke, mouse, and latency parameters |
+| `uc persona [--seed N] [--hour H] [--personality ID] [--list] [--json]` | Circadian persona from the 200-entry personality catalogue, with keystroke, mouse, and latency parameters |
 | `uc chrome [--json]` | Chrome/ChromeDriver discovery, versions, and profile directory |
 | `uc captcha solve --task-type … [--params p.json]` | Create and poll a provider task; telemetry lands in `uc stats` |
 | `uc captcha health [--url …] [--json]` | Claude proxy health probe and resulting solver config |
