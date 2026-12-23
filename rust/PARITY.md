@@ -88,10 +88,10 @@ the Tkinter surface, or scripts that were never part of the engine.
 | `background services` (`check_accounts_logic` daemons, GUI threads) | `uc-browser::daemon` | `uc run` supervises the three services the GUI used to own: the cleanup daemon (sweep interval and stale age, with the session and zombie-Chrome passes), the proxy source worker (URL refresh interval and rotation mode), and the CDP tab monitor, all stoppable from a stop flag or a bounded duration and summarised as sweeps, sessions removed, processes terminated, proxies loaded and monitor polls |
 | `tab_monitor.py` | `uc-browser::tab_monitor` | The reference's candidate list (`15117`, then `9222`–`9230`) probed with a 100 ms connect timeout and confirmed through `/json/version` reporting a `Chrom*` browser string, then the chunked brute-force scan of 10 000–20 000 in blocks of 500 with a 20 ms probe timeout and a discovered port cached at the front of the candidate list; `/json` page targets filtered by `type == "page"`; the 0.5 s loop that rediscovers every 20 iterations or after a lost port, logs `[HH:MM:SS.mmm] PORT=n TABS=n` with each tab as an 8-character id and 120-character URL, and drops the port when `/json` fails so the next iteration rescans. `uc tab-monitor` runs it, with `--polls` for a bounded run and `--port` to pin a port |
 
-Tests: 788 across 40 suites (196 browser, 129 core, 111 math, 85 env,
-75 captcha, 66 CLI, 59 integrations, 30 reporting, 13 converters, 11 personas,
+Tests: 805 across 40 suites (196 browser, 129 core, 111 math, 91 captcha,
+85 env, 67 CLI, 59 integrations, 30 reporting, 13 converters, 11 personas,
 8 kernel, 5 fuzz); the Python parity layer adds its own under `tests/`,
-1,496 cases over the whole reference tree.
+1,611 cases over the whole reference tree.
 `cargo test` is green, as are `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings`.
 
