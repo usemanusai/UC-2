@@ -100,6 +100,7 @@ ENV_PANEL = "UC_OCR_PANEL"
 ENV_VOTE_SHARE = "UC_OCR_VOTE_SHARE"
 ENV_MIN_PANEL_VOTES = "UC_OCR_MIN_PANEL_VOTES"
 ENV_VERIFY = "UC_OCR_VERIFY"
+ENV_VERIFY_SHARE = "UC_OCR_VERIFY_SHARE"
 
 #: Defaults, matching the module docstring.
 DEFAULT_MIN_CONFIDENCE = 0.62
@@ -125,6 +126,9 @@ DEFAULT_VERIFY = False
 #: The shipped tier confirms every answer it is about to type, because the cost
 #: of a wrong answer is an attempt and the cost of a cross-check is half a second.
 DEFAULT_SHIPPED_VERIFY = True
+#: The confirming panel is held to a stricter bar than the deciding one: agreeing
+#: to type is worth more than agreeing to consider.
+DEFAULT_VERIFY_SHARE = 0.9
 
 #: Variant ladder, in the order it is tried. ``raw`` wins most of the time and
 #: is the cheapest, so it goes first; the rest only run when it is unconvincing.
@@ -477,6 +481,7 @@ class LocalOcrEngine:
         vote_share: Optional[float] = None,
         min_panel_votes: Optional[int] = None,
         verify: Optional[bool] = None,
+        verify_share: Optional[float] = None,
         variants: Sequence[str] = VARIANTS,
         panel_variants: Sequence[str] = PANEL_VARIANTS,
         verify_variants: Sequence[str] = VERIFY_VARIANTS,
@@ -523,6 +528,11 @@ class LocalOcrEngine:
             else int(_env_float(ENV_MIN_PANEL_VOTES, float(DEFAULT_MIN_PANEL_VOTES)))
         )
         self.verify = verify if verify is not None else _env_flag(ENV_VERIFY, DEFAULT_VERIFY)
+        self.verify_share = (
+            verify_share
+            if verify_share is not None
+            else _env_float(ENV_VERIFY_SHARE, DEFAULT_VERIFY_SHARE)
+        )
         self.variants = tuple(variants)
         self.panel_variants = tuple(panel_variants)
         self.verify_variants = tuple(verify_variants)
@@ -771,12 +781,14 @@ class LocalOcrEngine:
         image_bytes: bytes,
         *,
         variants: Optional[Sequence[str]] = None,
+        share: Optional[float] = None,
     ) -> PanelOutcome:
         """
         Run a judge panel over one image and apply the vote policy.
 
         ``variants`` selects which judges run — the panel by default, the
-        cross-check's set when the caller is confirming a reading.
+        cross-check's set when the caller is confirming a reading — and ``share``
+        overrides the confidence share that run must clear.
 
         Unlike :meth:`read` this always spends the panel, so a caller that wants
         the evidence — the dispatcher handing candidates to the model, the CLI
@@ -806,13 +818,14 @@ class LocalOcrEngine:
             return PanelOutcome(reading=None, votes=tuple(votes))
 
         winner = candidates[0]
-        share = winner.weight / total if total > 0 else 0.0
+        required = self.vote_share if share is None else share
+        achieved = winner.weight / total if total > 0 else 0.0
         ranked = candidates[:MAX_CANDIDATES]
         outcome = PanelOutcome(
             reading=None,
             votes=tuple(votes),
             candidates=ranked,
-            share=share,
+            share=achieved,
         )
 
         if winner.votes < self.min_panel_votes:
@@ -823,12 +836,12 @@ class LocalOcrEngine:
                 [candidate.text for candidate in ranked],
             )
             return outcome
-        if share <= self.vote_share:
+        if achieved <= required:
             logger.info(
                 "[LocalOCR] vote too flat for %r (share %.2f <= %.2f, candidates %s); deferring",
                 winner.text,
-                share,
-                self.vote_share,
+                achieved,
+                required,
                 [candidate.text for candidate in ranked],
             )
             return outcome
@@ -850,7 +863,7 @@ class LocalOcrEngine:
             elapsed_ms=(time.monotonic() - started) * 1000.0,
             agreement=winner.votes,
             votes=winner.votes,
-            share=share,
+            share=achieved,
             candidates=ranked,
         )
         logger.info(
@@ -860,7 +873,7 @@ class LocalOcrEngine:
             reading.share,
             reading.elapsed_ms,
         )
-        return PanelOutcome(reading=reading, votes=tuple(votes), candidates=ranked, share=share)
+        return PanelOutcome(reading=reading, votes=tuple(votes), candidates=ranked, share=achieved)
 
     def decide(self, image_bytes: bytes) -> PanelOutcome:
         """
@@ -888,7 +901,11 @@ class LocalOcrEngine:
         # Nothing is typed on one panel's word alone. The cross-check sees the
         # image through renderings the panel never uses, so a shared blind spot
         # has to be shared twice before it reaches the form.
-        second = self.analyse(image_bytes, variants=self.verify_variants)
+        second = self.analyse(
+            image_bytes,
+            variants=self.verify_variants,
+            share=self.verify_share,
+        )
         confirmed = (
             second.reading is not None and second.reading.text == outcome.reading.text
         )
@@ -1087,6 +1104,7 @@ def describe() -> Dict[str, Any]:
         "min_panel_votes": engine.min_panel_votes,
         "panel_variants": list(engine.panel_variants),
         "verify": engine.verify,
+        "verify_share": engine.verify_share,
         "verify_variants": list(engine.verify_variants),
         "build_error": engine.build_error,
     }
