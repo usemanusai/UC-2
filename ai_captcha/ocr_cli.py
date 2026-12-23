@@ -33,6 +33,7 @@ from .ocr_engine import (
     describe,
     normalize_captcha_text,
     shipped_panel,
+    shipped_verify,
 )
 
 
@@ -103,6 +104,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="judges that must back the answer (default 2)",
     )
     parser.add_argument(
+        "--verify",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="confirm the answer with a second, differently rendered panel (default on)",
+    )
+    parser.add_argument(
         "--describe",
         action="store_true",
         help="print the tier's configuration and availability, then exit",
@@ -139,6 +146,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         min_confidence=args.min_confidence,
         early_exit_score=args.early_exit_score,
         panel=args.panel if args.panel is not None else shipped_panel(),
+        verify=args.verify if args.verify is not None else shipped_verify(),
         vote_share=args.vote_share,
         min_panel_votes=args.min_panel_votes,
     )

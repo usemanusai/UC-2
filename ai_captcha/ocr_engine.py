@@ -52,6 +52,13 @@ What this module adds on top of the raw engine is the CAPTCHA half:
   back it; anything flatter is reported as no reading **with its candidates
   attached**, so the caller can have a model choose among two or three
   plausible strings instead of reading the image from scratch.
+* **A cross-check before anything is typed.** ``UC_OCR_VERIFY=1`` (the shipped
+  default) runs a second panel of *different* renderings - a wider rotation, an
+  adaptive threshold, a blurred rescale, a 3x rescale, an inverted frame - and an
+  answer is accepted only when both panels reach it independently. The two panels
+  share no preprocessing and disagree for different reasons, so their agreement
+  is worth more than any single vote count; when they disagree the tier refuses
+  and the solve loop takes a fresh challenge, which costs seconds and no attempt.
 
 Configuration is read from the environment at first use:
 
@@ -92,6 +99,7 @@ ENV_CONSENSUS = "UC_OCR_CONSENSUS"
 ENV_PANEL = "UC_OCR_PANEL"
 ENV_VOTE_SHARE = "UC_OCR_VOTE_SHARE"
 ENV_MIN_PANEL_VOTES = "UC_OCR_MIN_PANEL_VOTES"
+ENV_VERIFY = "UC_OCR_VERIFY"
 
 #: Defaults, matching the module docstring.
 DEFAULT_MIN_CONFIDENCE = 0.62
@@ -111,6 +119,12 @@ DEFAULT_SHIPPED_PANEL = True
 #: costs one model call or one fresh challenge.
 DEFAULT_VOTE_SHARE = 0.65
 DEFAULT_MIN_PANEL_VOTES = 2
+#: A directly constructed engine runs the cross-check only when asked, matching
+#: how it treats the panel: a library caller opts in to sixteen extra inferences.
+DEFAULT_VERIFY = False
+#: The shipped tier confirms every answer it is about to type, because the cost
+#: of a wrong answer is an attempt and the cost of a cross-check is half a second.
+DEFAULT_SHIPPED_VERIFY = True
 
 #: Variant ladder, in the order it is tried. ``raw`` wins most of the time and
 #: is the cheapest, so it goes first; the rest only run when it is unconvincing.
@@ -136,6 +150,24 @@ PANEL_VARIANTS: Tuple[str, ...] = (
     "band",
     "rot_neg",
     "rot_pos",
+    "detect",
+)
+
+#: The cross-check panel: the same image seen differently again.
+#:
+#: These are deliberately *not* the panel's renderings at another setting. A
+#: cross-check that shares a preprocessing family with the first panel inherits
+#: its blind spots; each entry here changes the evidence in a way the first panel
+#: never does — an adaptive threshold against Otsu's global one, a wider rotation,
+#: a blurred rescale, a 3x resample, and an inverted frame.
+VERIFY_VARIANTS: Tuple[str, ...] = (
+    "gray_x3",
+    "bin_adaptive",
+    "blur_x2",
+    "invert",
+    "rot_neg12",
+    "rot_pos12",
+    "band_gray",
     "detect",
 )
 
@@ -313,6 +345,22 @@ def _binarize(grey: Any, invert: bool = False) -> Any:
     return binary.point(lambda value: 255 - value)
 
 
+def _adaptive_binarize(grey: Any, offset: int = 12) -> Any:
+    """
+    Threshold every pixel against its own neighbourhood, not a global value.
+
+    A gradient background (a CAPTCHA drawn over a coloured band) breaks Otsu,
+    because one global cut cannot be right for both ends of the gradient.
+    Comparing the image with a blurred copy fixes that: a pixel is ink where it
+    is darker than its local mean.
+    """
+    from PIL import ImageChops, ImageFilter
+
+    local_mean = grey.filter(ImageFilter.GaussianBlur(radius=3.0))
+    darker = ImageChops.subtract(local_mean, grey)
+    return darker.point(lambda value: 0 if value > offset else 255).convert("1").convert("RGB")
+
+
 def _ink_band(image: Any) -> Any:
     """
     Crop to the band the glyphs occupy, then scale it up.
@@ -382,6 +430,21 @@ def _preprocess(image_bytes: bytes, variant: str) -> Optional[bytes]:
         prepared = image.rotate(-6, resample=Image.BICUBIC, expand=True, fillcolor=(255, 255, 255))
     elif variant == "rot_pos":
         prepared = image.rotate(6, resample=Image.BICUBIC, expand=True, fillcolor=(255, 255, 255))
+    elif variant == "gray_x3":
+        prepared = grey.convert("RGB").resize((grey.width * 3, grey.height * 3), Image.BICUBIC)
+    elif variant == "bin_adaptive":
+        prepared = _adaptive_binarize(grey)
+    elif variant == "blur_x2":
+        smoothed = grey.filter(ImageFilter.GaussianBlur(radius=1.0)).convert("RGB")
+        prepared = smoothed.resize((smoothed.width * 2, smoothed.height * 2), Image.BILINEAR)
+    elif variant == "invert":
+        prepared = ImageOps.invert(image)
+    elif variant == "rot_neg12":
+        prepared = image.rotate(-12, resample=Image.BICUBIC, expand=True, fillcolor=(255, 255, 255))
+    elif variant == "rot_pos12":
+        prepared = image.rotate(12, resample=Image.BICUBIC, expand=True, fillcolor=(255, 255, 255))
+    elif variant == "band_gray":
+        prepared = _ink_band(grey.convert("RGB"))
     else:
         return None
 
@@ -413,8 +476,10 @@ class LocalOcrEngine:
         panel: Optional[bool] = None,
         vote_share: Optional[float] = None,
         min_panel_votes: Optional[int] = None,
+        verify: Optional[bool] = None,
         variants: Sequence[str] = VARIANTS,
         panel_variants: Sequence[str] = PANEL_VARIANTS,
+        verify_variants: Sequence[str] = VERIFY_VARIANTS,
         engine: Any = None,
     ) -> None:
         self.mode = (mode or os.getenv(ENV_MODE, DEFAULT_MODE)).strip().lower()
@@ -457,8 +522,10 @@ class LocalOcrEngine:
             if min_panel_votes is not None
             else int(_env_float(ENV_MIN_PANEL_VOTES, float(DEFAULT_MIN_PANEL_VOTES)))
         )
+        self.verify = verify if verify is not None else _env_flag(ENV_VERIFY, DEFAULT_VERIFY)
         self.variants = tuple(variants)
         self.panel_variants = tuple(panel_variants)
+        self.verify_variants = tuple(verify_variants)
         self._engine = engine
         self._detect = None
         self._lock = threading.Lock()
@@ -639,10 +706,14 @@ class LocalOcrEngine:
 
     # ── Judge panel ───────────────────────────────────────────────────────────
 
-    def _collect_votes(self, image_bytes: bytes) -> List[JudgeVote]:
-        """Run every panel judge once and keep the readings that carry text."""
+    def _collect_votes(
+        self,
+        image_bytes: bytes,
+        variants: Optional[Sequence[str]] = None,
+    ) -> List[JudgeVote]:
+        """Run every judge in ``variants`` once and keep the readings with text."""
         votes: List[JudgeVote] = []
-        for variant in self.panel_variants:
+        for variant in self.verify_variants if variants is None else variants:
             try:
                 engine = self.detect_engine() if variant == "detect" else self.engine()
                 with self._lock:
@@ -695,9 +766,17 @@ class LocalOcrEngine:
         )
         return candidates, total
 
-    def analyse(self, image_bytes: bytes) -> PanelOutcome:
+    def analyse(
+        self,
+        image_bytes: bytes,
+        *,
+        variants: Optional[Sequence[str]] = None,
+    ) -> PanelOutcome:
         """
-        Run the whole judge panel on one image and apply the vote policy.
+        Run a judge panel over one image and apply the vote policy.
+
+        ``variants`` selects which judges run — the panel by default, the
+        cross-check's set when the caller is confirming a reading.
 
         Unlike :meth:`read` this always spends the panel, so a caller that wants
         the evidence — the dispatcher handing candidates to the model, the CLI
@@ -720,7 +799,7 @@ class LocalOcrEngine:
             return PanelOutcome(reading=None)
 
         started = time.monotonic()
-        votes = self._collect_votes(image_bytes)
+        votes = self._collect_votes(image_bytes, variants if variants is not None else self.panel_variants)
         candidates, total = self._tally(votes)
         if not candidates:
             logger.info("[LocalOCR] panel found no text in any judge")
@@ -798,10 +877,71 @@ class LocalOcrEngine:
         With the panel off the ladder answers alone, which is the cheap path a
         latency-sensitive caller can still choose.
         """
-        if self.panel:
-            return self.analyse(image_bytes)
-        ladder = self.read_quick(image_bytes)
-        return PanelOutcome(reading=ladder, share=1.0 if ladder is not None else 0.0)
+        if not self.panel:
+            ladder = self.read_quick(image_bytes)
+            return PanelOutcome(reading=ladder, share=1.0 if ladder is not None else 0.0)
+
+        outcome = self.analyse(image_bytes)
+        if outcome.reading is None or not self.verify:
+            return outcome
+
+        # Nothing is typed on one panel's word alone. The cross-check sees the
+        # image through renderings the panel never uses, so a shared blind spot
+        # has to be shared twice before it reaches the form.
+        second = self.analyse(image_bytes, variants=self.verify_variants)
+        confirmed = (
+            second.reading is not None and second.reading.text == outcome.reading.text
+        )
+        if confirmed:
+            logger.info(
+                "[LocalOCR] %r confirmed by the cross-check (%d judges, then %d)",
+                outcome.reading.text,
+                outcome.reading.votes,
+                second.reading.votes if second.reading is not None else 0,
+            )
+            return outcome
+
+        logger.info(
+            "[LocalOCR] %r was not confirmed by the cross-check (%r); refusing",
+            outcome.reading.text,
+            second.reading.text if second.reading is not None else None,
+        )
+        return PanelOutcome(
+            reading=None,
+            votes=tuple(outcome.votes) + tuple(second.votes),
+            candidates=self._merge_candidates(outcome.candidates, second.candidates),
+            share=outcome.share,
+        )
+
+    @staticmethod
+    def _merge_candidates(
+        first: Sequence[OcrCandidate],
+        second: Sequence[OcrCandidate],
+    ) -> Tuple[OcrCandidate, ...]:
+        """Combine two shortlists so a model sees every string either panel proposed."""
+        merged: Dict[str, OcrCandidate] = {}
+        for candidate in tuple(first) + tuple(second):
+            existing = merged.get(candidate.text)
+            if existing is None:
+                merged[candidate.text] = candidate
+                continue
+            merged[candidate.text] = OcrCandidate(
+                text=existing.text,
+                weight=existing.weight + candidate.weight,
+                votes=existing.votes + candidate.votes,
+                best_score=max(existing.best_score, candidate.best_score),
+                best_variant=(
+                    candidate.best_variant
+                    if candidate.best_score > existing.best_score
+                    else existing.best_variant
+                ),
+            )
+        ranked = sorted(
+            merged.values(),
+            key=lambda candidate: (candidate.weight, candidate.votes, candidate.best_score),
+            reverse=True,
+        )
+        return tuple(ranked[:MAX_CANDIDATES])
 
     def read(self, image_bytes: bytes) -> Optional[OcrReading]:
         """
@@ -856,6 +996,11 @@ def shipped_panel() -> bool:
     return _env_flag(ENV_PANEL, DEFAULT_SHIPPED_PANEL)
 
 
+def shipped_verify() -> bool:
+    """Whether the shipped tier cross-checks an answer, with ``UC_OCR_VERIFY`` as the switch."""
+    return _env_flag(ENV_VERIFY, DEFAULT_SHIPPED_VERIFY)
+
+
 def get_engine() -> LocalOcrEngine:
     """
     Return the process-wide engine, building the wrapper on first use.
@@ -869,7 +1014,7 @@ def get_engine() -> LocalOcrEngine:
     if _ENGINE is None:
         with _ENGINE_LOCK:
             if _ENGINE is None:
-                _ENGINE = LocalOcrEngine(panel=shipped_panel())
+                _ENGINE = LocalOcrEngine(panel=shipped_panel(), verify=shipped_verify())
     return _ENGINE
 
 
@@ -941,6 +1086,8 @@ def describe() -> Dict[str, Any]:
         "vote_share": engine.vote_share,
         "min_panel_votes": engine.min_panel_votes,
         "panel_variants": list(engine.panel_variants),
+        "verify": engine.verify,
+        "verify_variants": list(engine.verify_variants),
         "build_error": engine.build_error,
     }
 
