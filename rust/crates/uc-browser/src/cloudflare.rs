@@ -387,6 +387,93 @@ async fn has_turnstile_iframe<P: AutomationPage>(page: &mut P) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether the page holds a Turnstile widget, including one rendered inside a
+/// closed shadow root that the page's own DOM cannot see.
+async fn turnstile_present<P: AutomationPage>(page: &mut P) -> bool {
+    has_turnstile_iframe(page).await || turnstile_rect_via_ax(page).await.is_some()
+}
+
+/// The Turnstile iframe's viewport rectangle, read through the accessibility
+/// tree.
+///
+/// A managed challenge renders the widget inside a closed shadow root, where
+/// `node.shadowRoot` is null and `IFRAME_RECT_SCRIPT` cannot see it. The
+/// accessibility tree still lists the iframe as an `Iframe` node carrying a
+/// `backendDOMNodeId`, and `DOM.getBoxModel` resolves that id to the widget's
+/// rectangle. The DOM agent is switched off again before returning so it does
+/// not stay attached to the page.
+async fn turnstile_rect_via_ax<P: AutomationPage>(page: &mut P) -> Option<(f64, f64, f64, f64)> {
+    let tree = page
+        .cdp("Accessibility.getFullAXTree", json!({}))
+        .await
+        .ok()?;
+    let nodes = tree.get("nodes").and_then(Value::as_array)?;
+    let mut best: Option<(f64, f64, f64, f64, f64)> = None;
+    for node in nodes {
+        let role = node
+            .pointer("/role/value")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if role != "Iframe" {
+            continue;
+        }
+        let name = node
+            .pointer("/name/value")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_lowercase();
+        if !name.contains("cloudflare") && !name.contains("challenge") {
+            continue;
+        }
+        let Some(backend) = node.get("backendDOMNodeId").and_then(Value::as_i64) else {
+            continue;
+        };
+        let Ok(model) = page
+            .cdp("DOM.getBoxModel", json!({"backendNodeId": backend}))
+            .await
+        else {
+            continue;
+        };
+        let Some((left, right, top, bottom)) = quad_bounds(&model) else {
+            continue;
+        };
+        let area = (right - left) * (bottom - top);
+        if best
+            .map(|(largest, _, _, _, _)| area > largest)
+            .unwrap_or(true)
+        {
+            best = Some((area, left, right, top, bottom));
+        }
+    }
+    if best.is_some() {
+        let _ = page.cdp("DOM.disable", json!({})).await;
+    }
+    best.map(|(_, left, right, top, bottom)| (left, top, right - left, bottom - top))
+}
+
+/// Bounding box of a `DOM.getBoxModel` content quad.
+fn quad_bounds(model: &Value) -> Option<(f64, f64, f64, f64)> {
+    let quad = model.pointer("/model/content")?.as_array()?;
+    let xs: Vec<f64> = quad.iter().step_by(2).filter_map(Value::as_f64).collect();
+    let ys: Vec<f64> = quad
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .filter_map(Value::as_f64)
+        .collect();
+    if xs.len() < 4 || ys.len() < 4 {
+        return None;
+    }
+    let left = xs.iter().cloned().fold(f64::INFINITY, f64::min);
+    let right = xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let top = ys.iter().cloned().fold(f64::INFINITY, f64::min);
+    let bottom = ys.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some((left, right, top, bottom))
+}
+
 async fn checkbox_checked<P: AutomationPage>(page: &mut P) -> bool {
     page.js(CHECKBOX_CHECKED_SCRIPT)
         .await
@@ -473,13 +560,24 @@ async fn click_in_frame<P: AutomationPage>(page: &mut P) -> bool {
 
 /// Click at page coordinates with the DevTools mouse events.
 async fn click_at<P: AutomationPage>(page: &mut P, x: f64, y: f64) {
-    let _ = page
-        .cdp(
-            "Input.dispatchMouseEvent",
-            json!({"type": "mouseMoved", "x": x, "y": y}),
-        )
-        .await;
-    page.pause(100).await;
+    // Approach the target along a short path: the widget ignores a bare
+    // press/release with no pointer trail.
+    let start_x = (x - 180.0).max(0.0);
+    let start_y = (y + 120.0).min(900.0);
+    let steps = 24;
+    for step in 1..=steps {
+        let t = step as f64 / steps as f64;
+        let px = start_x + (x - start_x) * t;
+        let py = start_y + (y - start_y) * t;
+        let _ = page
+            .cdp(
+                "Input.dispatchMouseEvent",
+                json!({"type": "mouseMoved", "x": px, "y": py, "button": "none"}),
+            )
+            .await;
+        page.pause(4).await;
+    }
+    page.pause(120).await;
     let _ = page
         .cdp(
             "Input.dispatchMouseEvent",
@@ -509,13 +607,26 @@ async fn click_at<P: AutomationPage>(page: &mut P, x: f64, y: f64) {
 
 async fn click_at_iframe_offset<P: AutomationPage>(page: &mut P) -> bool {
     let rect = match page.js(IFRAME_RECT_SCRIPT).await {
-        Ok(Value::Object(rect)) => rect,
-        _ => return false,
+        Ok(Value::Object(rect)) => {
+            let left = rect.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+            let top = rect.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+            let width = rect.get("width").and_then(Value::as_f64).unwrap_or(0.0);
+            let height = rect.get("height").and_then(Value::as_f64).unwrap_or(0.0);
+            Some((left, top, width, height))
+        }
+        _ => turnstile_rect_via_ax(page).await,
     };
-    let left = rect.get("x").and_then(Value::as_f64).unwrap_or(0.0);
-    let top = rect.get("y").and_then(Value::as_f64).unwrap_or(0.0);
-    let height = rect.get("height").and_then(Value::as_f64).unwrap_or(0.0);
-    let click_x = left + CLICK_X_OFFSET;
+    let Some((left, top, width, height)) = rect else {
+        return false;
+    };
+    if width <= 0.0 || height <= 0.0 {
+        return false;
+    }
+    tracing::info!(
+        "[CloudflareSolver] [INFO] Turnstile rect: left={left} top={top} width={width} height={height}"
+    );
+    // The checkbox sits at the left edge of the widget, vertically centred.
+    let click_x = left + (width * 0.06).clamp(6.0, 20.0);
     let click_y = top + height / 2.0;
     tracing::info!("[CloudflareSolver] [INFO] CDP Click at coordinates: ({click_x}, {click_y})");
     click_at(page, click_x, click_y).await;
@@ -530,7 +641,7 @@ pub async fn solve_turnstile<P: AutomationPage>(
     let attempts = options.max_attempts.max(1);
     for attempt in 1..=attempts {
         tracing::info!("[CloudflareSolver] [INFO] Turnstile solve attempt {attempt}/{attempts}...");
-        if !has_turnstile_iframe(page).await {
+        if !turnstile_present(page).await {
             tracing::warn!("[CloudflareSolver] [WARNING] Turnstile iframe not found.");
             page.pause(options.attempt_delay.as_millis() as u64).await;
             continue;
@@ -550,7 +661,7 @@ pub async fn solve_turnstile<P: AutomationPage>(
             page.pause(options.settle_delay.as_millis() as u64).await;
         }
 
-        if !has_turnstile_iframe(page).await {
+        if !turnstile_present(page).await {
             tracing::info!("[CloudflareSolver] [INFO] Turnstile challenge resolved successfully!");
             return SolveOutcome::Solved { attempts: attempt };
         }
@@ -580,7 +691,7 @@ pub async fn solve_interstitial<P: AutomationPage>(
         tracing::info!(
             "[CloudflareSolver] [INFO] Interstitial solve attempt {attempt}/{attempts}..."
         );
-        if has_turnstile_iframe(page).await {
+        if turnstile_present(page).await {
             tracing::info!(
                 "[CloudflareSolver] [INFO] Turnstile iframe found inside Interstitial. Solving Turnstile first..."
             );
@@ -763,7 +874,8 @@ mod tests {
                 "Runtime.evaluate",
                 "Page.getFrameTree",
                 "Page.createIsolatedWorld",
-                "Runtime.evaluate"
+                "Runtime.evaluate",
+                "Accessibility.getFullAXTree"
             ]
         );
         let (_, patch) = &page.cdp_calls()[0];
@@ -805,12 +917,23 @@ mod tests {
             .filter(|(method, _)| method == "Input.dispatchMouseEvent")
             .map(|(_, params)| params)
             .collect();
-        assert_eq!(mouse.len(), 3);
-        assert_eq!(mouse[0]["type"], json!("mouseMoved"));
-        assert_eq!(mouse[1]["type"], json!("mousePressed"));
-        assert_eq!(mouse[1]["x"], json!(135.0));
-        assert_eq!(mouse[1]["y"], json!(232.5));
-        assert_eq!(mouse[2]["type"], json!("mouseReleased"));
+        let moves = mouse
+            .iter()
+            .filter(|params| params["type"] == json!("mouseMoved"))
+            .count();
+        assert!(moves > 1, "the click approaches along a pointer trail");
+        let pressed = mouse
+            .iter()
+            .find(|params| params["type"] == json!("mousePressed"))
+            .expect("mousePressed");
+        assert_eq!(pressed["x"], json!(118.0));
+        assert_eq!(pressed["y"], json!(232.5));
+        let released = mouse
+            .iter()
+            .find(|params| params["type"] == json!("mouseReleased"))
+            .expect("mouseReleased");
+        assert_eq!(released["x"], json!(118.0));
+        assert_eq!(released["y"], json!(232.5));
     }
 
     #[tokio::test]
