@@ -54,6 +54,8 @@
 //! | `UC_OCR_EARLY_EXIT_SCORE` | reported for parity; the child applies it |
 //! | `UC_OCR_MODE` | `line` (default) or `detect`, passed to the child |
 //! | `UC_OCR_CONSENSUS` | `1` requires two variants to agree (default off) |
+//! | `UC_OCR_PANEL` | `1` votes a judge panel when the ladder hesitates (default on) |
+//! | `UC_OCR_VOTE_SHARE` | confidence share the leading text needs (default `0.5`) |
 
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -79,6 +81,10 @@ pub const ENV_EARLY_EXIT_SCORE: &str = "UC_OCR_EARLY_EXIT_SCORE";
 pub const ENV_MODE: &str = "UC_OCR_MODE";
 /// Environment switch that requires two variants to agree.
 pub const ENV_CONSENSUS: &str = "UC_OCR_CONSENSUS";
+/// Environment switch that votes a judge panel when the ladder hesitates.
+pub const ENV_PANEL: &str = "UC_OCR_PANEL";
+/// Environment switch for the panel's confidence share.
+pub const ENV_VOTE_SHARE: &str = "UC_OCR_VOTE_SHARE";
 
 /// Gate below which a reading is treated as no reading.
 pub const DEFAULT_MIN_CONFIDENCE: f64 = 0.62;
@@ -94,6 +100,13 @@ pub const DEFAULT_DAEMON_COMMAND: &str = "python -m ai_captcha.ocr_daemon --stdi
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// How long a child may run before it is killed and the tier declines.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+/// The shipped tier votes a judge panel: accuracy first, and only on images the
+/// cheap ladder could not put 0.90 on.
+pub const DEFAULT_PANEL: bool = true;
+/// Share of the panel's confidence the leading text must exceed.
+pub const DEFAULT_VOTE_SHARE: f64 = 0.5;
+/// How many candidates travel back with a reading.
+pub const MAX_CANDIDATES: usize = 3;
 
 /// Reduce engine output to the characters a CAPTCHA answer can contain.
 ///
@@ -114,6 +127,12 @@ pub struct OcrAnswer {
     pub score: f64,
     /// How many variants produced this answer (2 when consensus confirmed it).
     pub agreement: u32,
+    /// Judges that backed this answer; `1` outside the panel.
+    pub votes: u32,
+    /// Share of the panel's confidence behind it, `0.0..=1.0`.
+    pub share: f64,
+    /// The panel's other candidates, best first, excluding the answer.
+    pub candidates: Vec<String>,
 }
 
 impl OcrAnswer {
@@ -123,6 +142,9 @@ impl OcrAnswer {
             text: text.into(),
             score,
             agreement: 1,
+            votes: 1,
+            share: 1.0,
+            candidates: Vec::new(),
         }
     }
 }
@@ -142,19 +164,33 @@ pub struct OcrReading {
     pub elapsed_ms: f64,
     /// How many variants produced this answer (2 when consensus confirmed it).
     pub agreement: u32,
+    /// Judges that backed this answer; `1` outside the panel.
+    pub votes: u32,
+    /// Share of the panel's confidence behind it, `0.0..=1.0`.
+    pub share: f64,
+    /// The panel's other candidates, best first, excluding the answer.
+    pub candidates: Vec<String>,
 }
 
 impl OcrReading {
     /// The reading as the JSON document `uc captcha ocr --json` prints.
     pub fn to_json(&self) -> Value {
-        serde_json::json!({
+        let mut document = serde_json::json!({
             "text": self.text,
             "score": (self.score * 10_000.0).round() / 10_000.0,
             "variant": self.variant,
             "mode": self.mode,
             "elapsed_ms": (self.elapsed_ms * 10.0).round() / 10.0,
             "agreement": self.agreement,
-        })
+        });
+        if self.votes != 1 {
+            document["votes"] = serde_json::json!(self.votes);
+        }
+        if !self.candidates.is_empty() {
+            document["share"] = serde_json::json!((self.share * 1_000.0).round() / 1_000.0);
+            document["candidates"] = serde_json::json!(self.candidates);
+        }
+        document
     }
 }
 
@@ -180,6 +216,14 @@ pub struct OcrConfig {
     /// Applied inside the child, which owns the preprocessing ladder; carried
     /// here so `uc captcha health` can report what the run will do.
     pub consensus: bool,
+    /// Whether the child votes its judge panel when the ladder hesitates.
+    ///
+    /// The tier's accuracy lever: a panel of orthogonal judges replaces the
+    /// cheap ladder's read on any image it is unsure of. Injected into the
+    /// child's environment so the child decides the way this configuration says.
+    pub panel: bool,
+    /// Confidence share the panel's leading text must exceed to be accepted.
+    pub vote_share: f64,
 }
 
 impl Default for OcrConfig {
@@ -193,6 +237,8 @@ impl Default for OcrConfig {
             daemon_command: DEFAULT_DAEMON_COMMAND.to_string(),
             persistent: true,
             consensus: false,
+            panel: DEFAULT_PANEL,
+            vote_share: DEFAULT_VOTE_SHARE,
         }
     }
 }
@@ -240,6 +286,14 @@ impl OcrConfig {
             ),
             Err(_) => defaults.consensus,
         };
+        let panel = match std::env::var(ENV_PANEL) {
+            Ok(raw) => !matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            ),
+            Err(_) => defaults.panel,
+        };
+        let vote_share = env_f64(ENV_VOTE_SHARE).unwrap_or(defaults.vote_share);
         OcrConfig {
             enabled,
             mode,
@@ -249,6 +303,20 @@ impl OcrConfig {
             daemon_command,
             persistent,
             consensus,
+            panel,
+            vote_share,
+        }
+    }
+
+    /// The environment the tier injects into its child.
+    ///
+    /// The child owns the panel, and it must not decide differently from the
+    /// tier that spawned it — so the resolved settings are passed explicitly
+    /// rather than left to whatever the ambient environment happens to say.
+    pub fn child_settings(&self) -> ChildSettings {
+        ChildSettings {
+            panel: self.panel,
+            vote_share: self.vote_share,
         }
     }
 
@@ -326,11 +394,42 @@ pub fn split_command(command: &str) -> Vec<String> {
     arguments
 }
 
+/// Environment the tier injects into its OCR child.
+///
+/// The child owns the judge panel, so the tier passes its resolved settings
+/// explicitly: a run must not decide two different ways depending on what
+/// happens to be in the ambient environment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChildSettings {
+    /// Whether the child votes its judge panel.
+    pub panel: bool,
+    /// Confidence share the panel's leading text must exceed.
+    pub vote_share: f64,
+}
+
+impl Default for ChildSettings {
+    fn default() -> Self {
+        ChildSettings {
+            panel: DEFAULT_PANEL,
+            vote_share: DEFAULT_VOTE_SHARE,
+        }
+    }
+}
+
+impl ChildSettings {
+    /// Apply these settings to a command that is about to be spawned.
+    pub fn apply(&self, command: &mut Command) {
+        command.env(ENV_PANEL, if self.panel { "1" } else { "0" });
+        command.env(ENV_VOTE_SHARE, self.vote_share.to_string());
+    }
+}
+
 /// Backend that runs an external OCR command over stdin/stdout.
 #[derive(Debug, Clone)]
 pub struct CommandOcrBackend {
     command: String,
     timeout: Duration,
+    settings: ChildSettings,
 }
 
 impl CommandOcrBackend {
@@ -339,7 +438,14 @@ impl CommandOcrBackend {
         CommandOcrBackend {
             command: command.into(),
             timeout: DEFAULT_TIMEOUT,
+            settings: ChildSettings::default(),
         }
+    }
+
+    /// Pass the tier's panel settings into the child's environment.
+    pub fn with_settings(mut self, settings: ChildSettings) -> Self {
+        self.settings = settings;
+        self
     }
 
     /// Override how long the child may run.
@@ -370,10 +476,40 @@ impl CommandOcrBackend {
                 .and_then(Value::as_u64)
                 .unwrap_or(1)
                 .max(1) as u32;
+            let votes = value
+                .get("votes")
+                .and_then(Value::as_u64)
+                .unwrap_or(agreement as u64)
+                .max(1) as u32;
+            let share = value.get("share").and_then(Value::as_f64).unwrap_or(1.0);
+            let candidates = value
+                .get("candidates")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| match item {
+                            // Both shapes are accepted: the child prints objects
+                            // with their evidence, and a foreign CLI may print
+                            // plain strings.
+                            Value::String(text) => Some(text.clone()),
+                            other => other
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                        })
+                        .filter(|text| !text.trim().is_empty())
+                        .take(MAX_CANDIDATES)
+                        .collect()
+                })
+                .unwrap_or_default();
             return Some(OcrAnswer {
                 text: text.to_string(),
                 score,
                 agreement,
+                votes,
+                share,
+                candidates,
             });
         }
         let line = trimmed.lines().next().unwrap_or("").trim();
@@ -389,13 +525,14 @@ impl OcrBackend for CommandOcrBackend {
     fn read(&self, image: &[u8]) -> Option<OcrAnswer> {
         let mut parts = split_command(&self.command).into_iter();
         let program = parts.next()?;
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(parts)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
+            .stderr(Stdio::null());
+        self.settings.apply(&mut command);
+        let mut child = command.spawn().ok()?;
 
         if let Some(mut stdin) = child.stdin.take() {
             if stdin.write_all(image).is_err() {
@@ -444,16 +581,17 @@ struct Session {
 
 impl Session {
     /// Spawn `command` and start the reader thread that decodes its frames.
-    fn spawn(command: &str) -> Option<Session> {
+    fn spawn(command: &str, settings: ChildSettings) -> Option<Session> {
         let mut parts = split_command(command).into_iter();
         let program = parts.next()?;
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(parts)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
+            .stderr(Stdio::null());
+        settings.apply(&mut command);
+        let mut child = command.spawn().ok()?;
         let stdin = child.stdin.take()?;
         let stdout = child.stdout.take()?;
         let (sender, responses) = mpsc::channel();
@@ -506,6 +644,7 @@ fn read_frames(mut stdout: ChildStdout, sender: mpsc::Sender<String>) {
 pub struct StdioOcrBackend {
     command: String,
     timeout: Duration,
+    settings: ChildSettings,
     session: Mutex<Option<Session>>,
 }
 
@@ -515,8 +654,15 @@ impl StdioOcrBackend {
         StdioOcrBackend {
             command: command.into(),
             timeout: DEFAULT_TIMEOUT,
+            settings: ChildSettings::default(),
             session: Mutex::new(None),
         }
+    }
+
+    /// Pass the tier's panel settings into the child's environment.
+    pub fn with_settings(mut self, settings: ChildSettings) -> Self {
+        self.settings = settings;
+        self
     }
 
     /// Override how long one round trip may take.
@@ -567,7 +713,7 @@ impl StdioOcrBackend {
             return false;
         };
         if guard.is_none() {
-            *guard = Session::spawn(&self.command);
+            *guard = Session::spawn(&self.command, self.settings);
         }
         let Some(session) = guard.as_mut() else {
             return false;
@@ -615,7 +761,7 @@ impl OcrBackend for StdioOcrBackend {
         // a second full timeout would stall the solve loop.
         for _attempt in 0..2 {
             if guard.is_none() {
-                *guard = Some(Session::spawn(&self.command)?);
+                *guard = Some(Session::spawn(&self.command, self.settings)?);
             }
             let session = guard.as_mut()?;
 
@@ -682,10 +828,11 @@ impl LocalOcrTier {
     /// back to one process per image.
     pub fn from_env() -> Self {
         let config = OcrConfig::from_env();
+        let settings = config.child_settings();
         let backend: Box<dyn OcrBackend> = if config.persistent {
-            Box::new(StdioOcrBackend::new(config.daemon_command.clone()))
+            Box::new(StdioOcrBackend::new(config.daemon_command.clone()).with_settings(settings))
         } else {
-            Box::new(CommandOcrBackend::new(config.command.clone()))
+            Box::new(CommandOcrBackend::new(config.command.clone()).with_settings(settings))
         };
         LocalOcrTier { config, backend }
     }
@@ -724,58 +871,98 @@ impl LocalOcrTier {
         warm
     }
 
-    /// Read one image, applying normalisation and the confidence gate.
-    ///
-    /// `None` means "no reading": the caller should use the next tier.
-    pub fn read(&self, image: &[u8]) -> Option<OcrReading> {
+    /// Ask the child once, without applying any gate.
+    fn answer(&self, image: &[u8]) -> Option<OcrAnswer> {
         if !self.config.enabled || image.is_empty() {
             return None;
         }
+        self.backend.read(image)
+    }
+
+    /// Read one image, applying normalisation, the gate, and the rejected list.
+    ///
+    /// The pair is the whole point: the reading when the tier has one, and the
+    /// panel's shortlist either way. A caller that declines can hand those
+    /// candidates to a model instead of asking it to read the image blind, and
+    /// the shortlist is already free of anything the form refused.
+    pub fn inspect(&self, image: &[u8], previous: &[String]) -> (Option<OcrReading>, Vec<String>) {
+        let rejected: Vec<String> = previous
+            .iter()
+            .map(|answer| normalize_captcha_text(answer).to_lowercase())
+            .collect();
         let started = Instant::now();
-        let answer = self.backend.read(image)?;
+        let Some(answer) = self.answer(image) else {
+            return (None, Vec::new());
+        };
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+        let mut candidates: Vec<String> = answer
+            .candidates
+            .iter()
+            .map(|candidate| normalize_captcha_text(candidate))
+            .filter(|candidate| !candidate.is_empty())
+            .filter(|candidate| !rejected.contains(&candidate.to_lowercase()))
+            .collect();
+        candidates.dedup();
+
         let text = normalize_captcha_text(&answer.text);
         if text.is_empty() {
-            return None;
+            return (None, candidates);
         }
-        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        candidates.retain(|candidate| candidate.to_lowercase() != text.to_lowercase());
+        if rejected.contains(&text.to_lowercase()) {
+            tracing::info!("[LocalOCR] {text:?} was already rejected; escalating");
+            return (None, candidates);
+        }
         if answer.score < self.config.min_confidence {
             tracing::info!(
-                "[LocalOCR] {text:?} scored {:.2} below the {:.2} gate; deferring",
+                "[LocalOCR] {text:?} scored {:.2} below the {:.2} gate; deferring with {} candidate(s)",
                 answer.score,
-                self.config.min_confidence
+                self.config.min_confidence,
+                candidates.len()
             );
-            return None;
+            return (None, candidates);
         }
         tracing::info!(
-            "[LocalOCR] {text:?} (score {:.2}, agreement {}, {elapsed_ms:.0} ms)",
+            "[LocalOCR] {text:?} (score {:.2}, {} judge(s), {} variant(s), {elapsed_ms:.0} ms)",
             answer.score,
+            answer.votes,
             answer.agreement
         );
-        Some(OcrReading {
+        let reading = OcrReading {
             text,
             score: answer.score,
             variant: "command".to_string(),
             mode: self.config.mode.clone(),
             elapsed_ms,
             agreement: answer.agreement,
-        })
+            votes: answer.votes,
+            share: answer.share,
+            candidates: candidates.clone(),
+        };
+        (Some(reading), candidates)
+    }
+
+    /// Read one image, applying normalisation and the confidence gate.
+    ///
+    /// `None` means "no reading": the caller should use the next tier.
+    pub fn read(&self, image: &[u8]) -> Option<OcrReading> {
+        self.inspect(image, &[]).0
+    }
+
+    /// Read one image and report both the answer and the panel's shortlist.
+    pub fn read_with_candidates(
+        &self,
+        image: &[u8],
+        previous: &[String],
+    ) -> (Option<String>, Vec<String>) {
+        let (reading, candidates) = self.inspect(image, previous);
+        (reading.map(|reading| reading.text), candidates)
     }
 
     /// Read one image, skipping answers the form already rejected.
     pub fn read_text(&self, image: &[u8], previous: &[String]) -> Option<String> {
-        let reading = self.read(image)?;
-        let rejected: Vec<String> = previous
-            .iter()
-            .map(|answer| normalize_captcha_text(answer).to_lowercase())
-            .collect();
-        if rejected.contains(&reading.text.to_lowercase()) {
-            tracing::info!(
-                "[LocalOCR] {:?} was already rejected; escalating",
-                reading.text
-            );
-            return None;
-        }
-        Some(reading.text)
+        self.read_with_candidates(image, previous).0
     }
 }
 
@@ -815,6 +1002,37 @@ mod tests {
 
     fn tier(answer: Option<(&str, f64)>) -> LocalOcrTier {
         LocalOcrTier::with_backend(OcrConfig::default(), Box::new(FixedBackend::new(answer)))
+    }
+
+    /// A backend that answers with a whole panel reading, candidates included.
+    struct PanelBackend(OcrAnswer);
+
+    impl OcrBackend for PanelBackend {
+        fn read(&self, _image: &[u8]) -> Option<OcrAnswer> {
+            Some(self.0.clone())
+        }
+    }
+
+    fn panel_tier(answer: OcrAnswer) -> LocalOcrTier {
+        LocalOcrTier::with_backend(OcrConfig::default(), Box::new(PanelBackend(answer)))
+    }
+
+    /// A panel answer: the text, its score, and the judges behind it.
+    fn panel_answer(
+        text: &str,
+        score: f64,
+        votes: u32,
+        share: f64,
+        candidates: &[&str],
+    ) -> OcrAnswer {
+        OcrAnswer {
+            text: text.to_string(),
+            score,
+            agreement: votes,
+            votes,
+            share,
+            candidates: candidates.iter().map(|text| text.to_string()).collect(),
+        }
     }
 
     #[test]
@@ -1173,10 +1391,163 @@ time.sleep(30)
             mode: "line".to_string(),
             elapsed_ms: 31.25,
             agreement: 1,
+            votes: 1,
+            share: 1.0,
+            candidates: Vec::new(),
         };
         let document = reading.to_json();
         assert_eq!(document["text"], "K7XQ2");
         assert_eq!(document["score"], 0.9123);
         assert_eq!(document["elapsed_ms"], 31.3);
+        // A plain ladder reading prints exactly the keys it always did.
+        assert!(document.get("votes").is_none());
+        assert!(document.get("candidates").is_none());
+        assert!(document.get("share").is_none());
+    }
+
+    #[test]
+    fn a_panel_reading_serialises_its_votes_and_candidates() {
+        let reading = OcrReading {
+            text: "K7XQ2".to_string(),
+            score: 0.93,
+            variant: "bin".to_string(),
+            mode: "line".to_string(),
+            elapsed_ms: 82.0,
+            agreement: 3,
+            votes: 3,
+            share: 0.7421,
+            candidates: vec!["6B5CJ".to_string(), "W4nQ7".to_string()],
+        };
+        let document = reading.to_json();
+
+        assert_eq!(document["votes"], 3);
+        assert_eq!(document["share"], 0.742);
+        assert_eq!(document["candidates"][0], "6B5CJ");
+    }
+
+    #[test]
+    fn the_panel_is_on_by_default_and_the_share_is_the_documented_one() {
+        let config = OcrConfig::default();
+
+        assert!(config.panel);
+        assert_eq!(config.vote_share, DEFAULT_VOTE_SHARE);
+        assert!(config.child_settings().panel);
+    }
+
+    #[test]
+    fn the_panel_switches_are_read_from_the_environment() {
+        std::env::set_var(ENV_PANEL, "0");
+        std::env::set_var(ENV_VOTE_SHARE, "0.6");
+        let off = OcrConfig::from_env();
+        assert!(!off.panel);
+        assert_eq!(off.vote_share, 0.6);
+
+        std::env::set_var(ENV_PANEL, "1");
+        assert!(OcrConfig::from_env().panel);
+
+        std::env::remove_var(ENV_PANEL);
+        std::env::remove_var(ENV_VOTE_SHARE);
+        assert!(
+            OcrConfig::from_env().panel,
+            "unset keeps the shipped default"
+        );
+    }
+
+    #[test]
+    fn a_bad_share_keeps_the_default() {
+        std::env::set_var(ENV_VOTE_SHARE, "half");
+        assert_eq!(OcrConfig::from_env().vote_share, DEFAULT_VOTE_SHARE);
+        std::env::remove_var(ENV_VOTE_SHARE);
+    }
+
+    #[test]
+    fn the_child_settings_reach_the_spawned_environment() {
+        let settings = ChildSettings {
+            panel: false,
+            vote_share: 0.6,
+        };
+        let mut command = Command::new("ocr");
+        settings.apply(&mut command);
+        let environment: Vec<(String, Option<String>)> = command
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+
+        assert!(environment
+            .iter()
+            .any(|(key, value)| key == ENV_PANEL && value.as_deref() == Some("0")));
+        assert!(environment
+            .iter()
+            .any(|(key, value)| key == ENV_VOTE_SHARE && value.as_deref() == Some("0.6")));
+    }
+
+    #[test]
+    fn votes_and_candidates_survive_the_transport() {
+        let parsed = CommandOcrBackend::parse(
+            r#"{"text":"K7XQ2","score":0.93,"agreement":3,"votes":3,"share":0.74,"candidates":[{"text":"K7XQ2","votes":3},{"text":"6B5CJ","votes":1},{"text":"W4nQ7","votes":1}]}"#,
+        )
+        .expect("a panel reading");
+
+        assert_eq!(parsed.votes, 3);
+        assert_eq!(parsed.share, 0.74);
+        assert_eq!(parsed.candidates, vec!["K7XQ2", "6B5CJ", "W4nQ7"]);
+    }
+
+    #[test]
+    fn a_plain_string_candidate_is_accepted_too() {
+        let parsed =
+            CommandOcrBackend::parse(r#"{"text":"K7XQ2","score":0.9,"candidates":["6B5CJ"]}"#)
+                .expect("a reading");
+
+        assert_eq!(parsed.candidates, vec!["6B5CJ"]);
+        assert_eq!(parsed.votes, 1, "votes default to the agreement count");
+    }
+
+    #[test]
+    fn the_candidate_list_is_capped() {
+        let parsed = CommandOcrBackend::parse(
+            r#"{"text":"K7XQ2","score":0.9,"candidates":["a","b","c","d","e"]}"#,
+        )
+        .expect("a reading");
+
+        assert_eq!(parsed.candidates.len(), MAX_CANDIDATES);
+    }
+
+    #[test]
+    fn a_gated_reading_still_reports_its_candidates() {
+        let tier = panel_tier(panel_answer("K7XQ2", 0.40, 2, 0.55, &["K7XQ2", "6B5CJ"]));
+
+        let (answer, candidates) = tier.read_with_candidates(b"png", &[]);
+
+        assert!(answer.is_none(), "below the gate");
+        assert_eq!(candidates, vec!["6B5CJ"], "the answer itself is not a hint");
+    }
+
+    #[test]
+    fn rejected_answers_leave_both_halves_of_the_pair() {
+        let tier = panel_tier(panel_answer("K7XQ2", 0.40, 2, 0.55, &["K7XQ2", "6B5CJ"]));
+
+        let (answer, candidates) = tier.read_with_candidates(b"png", &["k7xq2".to_string()]);
+
+        assert!(answer.is_none());
+        assert_eq!(candidates, vec!["6B5CJ"]);
+    }
+
+    #[test]
+    fn an_accepted_reading_carries_its_votes_and_no_self_candidate() {
+        let tier = panel_tier(panel_answer("K7XQ2", 0.93, 3, 0.74, &["K7XQ2"]));
+
+        let (answer, candidates) = tier.read_with_candidates(b"png", &[]);
+        let reading = tier.read(b"png").expect("an answer");
+
+        assert_eq!(answer.as_deref(), Some("K7XQ2"));
+        assert!(candidates.is_empty());
+        assert_eq!(reading.votes, 3);
+        assert_eq!(reading.share, 0.74);
     }
 }

@@ -10,6 +10,7 @@ whether the tier works on this machine.
 
     python -m ai_captcha.ocr_cli captcha.png
     python -m ai_captcha.ocr_cli captcha.png --json --previous K7XQ2,a9Bd4
+    python -m ai_captcha.ocr_cli captcha.png --json --no-panel
     python -m ai_captcha.ocr_cli --describe
 
 Exit codes: ``0`` an answer was printed, ``1`` no answer cleared the gate,
@@ -21,15 +22,17 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from typing import List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence
 
 from .ocr_engine import (
     DEFAULT_EARLY_EXIT_SCORE,
     DEFAULT_MIN_CONFIDENCE,
     DEFAULT_MODE,
     LocalOcrEngine,
+    PanelOutcome,
     describe,
     normalize_captcha_text,
+    shipped_panel,
 )
 
 
@@ -82,6 +85,24 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"stop the variant ladder at this score (default {DEFAULT_EARLY_EXIT_SCORE})",
     )
     parser.add_argument(
+        "--panel",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="vote the full judge panel when the ladder hesitates (default on)",
+    )
+    parser.add_argument(
+        "--vote-share",
+        type=float,
+        default=None,
+        help="confidence share the leading text needs (default 0.5)",
+    )
+    parser.add_argument(
+        "--min-panel-votes",
+        type=int,
+        default=None,
+        help="judges that must back the answer (default 2)",
+    )
+    parser.add_argument(
         "--describe",
         action="store_true",
         help="print the tier's configuration and availability, then exit",
@@ -117,8 +138,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         mode=args.mode,
         min_confidence=args.min_confidence,
         early_exit_score=args.early_exit_score,
+        panel=args.panel if args.panel is not None else shipped_panel(),
+        vote_share=args.vote_share,
+        min_panel_votes=args.min_panel_votes,
     )
-    reading = engine.read(image_bytes)
+    # The command line is the operator's and the Rust tier's view of the same
+    # decision the solver makes, candidates included, so a refusal can say what
+    # the panel nearly answered instead of only that it declined. An older or
+    # stand-in engine without `decide` still answers through `read`.
+    decide = getattr(engine, "decide", None)
+    if callable(decide):
+        outcome = decide(image_bytes)
+        reading = outcome.reading
+    else:
+        reading = engine.read(image_bytes)
+        outcome = PanelOutcome(reading=reading)
     previous = _split_previous(args.previous)
 
     if reading is not None and previous:
@@ -128,7 +162,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if reading is None:
         if args.json:
-            print(json.dumps({"text": None, "reason": engine.build_error or "below gate"}))
+            document: Dict[str, object] = {
+                "text": None,
+                "reason": engine.build_error or "below gate",
+            }
+            if outcome.candidates:
+                document["share"] = round(outcome.share, 3)
+                document["candidates"] = [candidate.as_dict() for candidate in outcome.candidates]
+            print(json.dumps(document))
         return 1
 
     if args.json:

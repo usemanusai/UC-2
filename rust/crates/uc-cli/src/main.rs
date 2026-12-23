@@ -3772,6 +3772,17 @@ fn driver(action: DriverAction) -> Result<()> {
     }
 }
 
+/// The panel and consensus part of the `local ocr` health line.
+fn panel_suffix(ocr: &uc_captcha::ocr::OcrConfig) -> String {
+    let consensus = if ocr.consensus { ", consensus" } else { "" };
+    let panel = if ocr.panel {
+        format!(", panel ({:.2} share)", ocr.vote_share)
+    } else {
+        String::new()
+    };
+    format!("{consensus}{panel}")
+}
+
 /// Read one image CAPTCHA and report it, returning the process exit code.
 ///
 /// Split out of the command handler so the printing paths and the rejected-answer
@@ -3784,7 +3795,10 @@ fn captcha_ocr(
     tier: &uc_captcha::ocr::LocalOcrTier,
 ) -> Result<i32> {
     let bytes = std::fs::read(image).with_context(|| format!("reading {}", image.display()))?;
-    let reading = tier.read(&bytes);
+    // One call for both halves: the reading when the tier has one, and the
+    // panel's shortlist either way, which is what tells an operator why a hard
+    // image was refused and gives the model something to choose among.
+    let (reading, candidates) = tier.inspect(&bytes, previous);
     let rejected = reading.as_ref().is_some_and(|reading| {
         previous.iter().any(|answer| {
             uc_captcha::ocr::normalize_captcha_text(answer).eq_ignore_ascii_case(&reading.text)
@@ -3816,15 +3830,21 @@ fn captcha_ocr(
         }
         None => {
             if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "text": null,
-                        "reason": if tier.enabled() { "below gate or no text" } else { "tier disabled" },
-                    }))?
-                );
-            } else {
+                let mut document = serde_json::json!({
+                    "text": null,
+                    "reason": if tier.enabled() { "below gate or no text" } else { "tier disabled" },
+                });
+                if !candidates.is_empty() {
+                    document["candidates"] = serde_json::json!(candidates);
+                }
+                println!("{}", serde_json::to_string_pretty(&document)?);
+            } else if candidates.is_empty() {
                 eprintln!("no reading cleared the gate");
+            } else {
+                eprintln!(
+                    "no reading cleared the gate; the panel proposed {}",
+                    candidates.join(", ")
+                );
             }
             Ok(1)
         }
@@ -3899,6 +3919,8 @@ fn captcha(action: CaptchaAction) -> Result<()> {
                             "min_confidence": ocr.min_confidence,
                             "persistent": ocr.persistent,
                             "consensus": ocr.consensus,
+                            "panel": ocr.panel,
+                            "vote_share": ocr.vote_share,
                             "command": ocr.command,
                             "daemon_command": ocr.daemon_command,
                             "warm": warm,
@@ -3918,7 +3940,7 @@ fn captcha(action: CaptchaAction) -> Result<()> {
                     } else {
                         "one-shot"
                     },
-                    if ocr.consensus { ", consensus" } else { "" }
+                    panel_suffix(&ocr)
                 );
                 println!(
                     "ocr cmd   : {}",
@@ -4337,7 +4359,7 @@ struct VisionCaptchaSolver {
 impl uc_browser::account::CaptchaSolver for VisionCaptchaSolver {
     async fn solve_image(&mut self, image_png: Vec<u8>, previous: &[String]) -> Option<String> {
         let started = std::time::Instant::now();
-        let local = self.ocr.read_text(&image_png, previous);
+        let (local, candidates) = self.ocr.read_with_candidates(&image_png, previous);
         let elapsed = started.elapsed().as_secs_f64();
         // Every tier records its own attempt, so `uc stats` shows how often the
         // local engine answered and how often it had to defer.
@@ -4350,9 +4372,21 @@ impl uc_browser::account::CaptchaSolver for VisionCaptchaSolver {
         if !self.client.has_credentials() {
             return None;
         }
-        let mut prompt = String::from(
-            "Read the text in this CAPTCHA image. Reply with the characters only, no spaces, no punctuation, no explanation.",
-        );
+        // The panel's shortlist turns a blind read into a choice: the model is
+        // told which strings the judges proposed, which is the cheapest accuracy
+        // the tier can buy from a model it was going to call anyway.
+        let mut prompt = if candidates.is_empty() {
+            String::from(
+                "Read the text in this CAPTCHA image. Reply with the characters only, no spaces, no punctuation, no explanation.",
+            )
+        } else {
+            format!(
+                "Read the text in this CAPTCHA image. A local OCR engine proposed these candidates: {}. \
+                 Pick the candidate that matches the image if one does; otherwise read the image yourself. \
+                 Reply with the characters only, no spaces, no punctuation, no explanation.",
+                candidates.join(", ")
+            )
+        };
         if !previous.is_empty() {
             prompt.push_str(&format!(
                 " These answers were already rejected: {}.",
