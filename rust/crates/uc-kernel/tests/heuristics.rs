@@ -35,9 +35,9 @@ fn element(selector: &str, tag: &str, displayed: bool, enabled: bool, text: &str
 fn corpus_contains_the_full_python_tables() {
     let counts = corpus_counts();
     assert_eq!(counts["field_groups"], 4);
-    assert_eq!(counts["field_selectors"], 510);
+    assert_eq!(counts["field_selectors"], 9936);
     assert_eq!(counts["error_text_groups"], 2);
-    assert_eq!(counts["error_text_patterns"], 363);
+    assert_eq!(counts["error_text_patterns"], 364);
     assert_eq!(counts["error_selector_groups"], 2);
     assert_eq!(counts["error_selectors"], 94);
 }

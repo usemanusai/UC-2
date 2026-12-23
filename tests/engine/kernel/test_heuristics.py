@@ -53,6 +53,14 @@ def test_each_field_has_a_useful_number_of_selectors(kind):
     assert len(_HEURISTIC_SELECTORS[kind]) >= 10
 
 
+def test_corpus_clears_the_expanded_floor():
+    # The tier is a breadth play: a page that defeats a few hundred generic
+    # selectors is exactly the page a five-figure corpus is meant to catch.
+    total = sum(len(selectors) for selectors in _HEURISTIC_SELECTORS.values())
+
+    assert total >= 5000
+
+
 @pytest.mark.parametrize("kind", FIELD_KINDS)
 def test_field_selectors_are_unique_case_insensitively(kind):
     selectors = _HEURISTIC_SELECTORS[kind]

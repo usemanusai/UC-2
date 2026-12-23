@@ -38,7 +38,7 @@ for every Python file, ported or not.
 |---|---|
 | **Browser kernel** | Launches physical Chrome with a randomized remote-debugging port, attaches over CDP, prunes duplicate tabs, sweeps zombies between retries, and unlocks stale profile singletons |
 | **Login checks** | Per-account runs with selector fallback, human typing rhythm, rule hooks, result classification into `valid.txt` / `custom.txt` / diagnostics, and resumable `accounts.db` state |
-| **Selector resolution** | 510-entry heuristic corpus (212 email, 124 password, 119 submit, 55 next), explicit-override tier, and AI discovery over the accessibility tree with an HTML fallback |
+| **Selector resolution** | 9,936-entry heuristic corpus (3,585 email, 2,638 password, 2,388 submit, 1,325 next) composed from autofill tokens, test-id attributes, framework hooks, and localised copy; explicit-override tier, and AI discovery over the accessibility tree with an HTML fallback |
 | **Stealth** | Parametric Bézier cursor paths, fBm-modulated typing, Gaussian-copula network fingerprint parameters, Win32 `SendInput` injection, Cloudflare Turnstile click-through |
 | **CAPTCHA** | Eight Chrome Web Store solvers under a single-at-a-time rotation with cooldown gates, plus provider APIs (2Captcha, CapSolver, AntiCaptcha), the OCR Claude proxy bridge, and a local BYOK vision path |
 | **AI** | 23-provider BYOK registry over five wire protocols, OpenRouter key rotation with backoff, and live model discovery so `auto` resolves to what a provider serves today |
@@ -62,10 +62,10 @@ first tier that answers wins:
 | Tier | Source | What happens |
 |---|---|---|
 | 1 | Explicit selector | `--email-selector` and friends, searched recursively through nested frames |
-| 2 | Heuristic corpus | 510 selectors (212 email, 124 password, 119 submit, 55 next) with multi-language placeholders, `aria-label`s and `data-testid`s; each candidate is checked for displayed, enabled, and correct `type` |
+| 2 | Heuristic corpus | 9,936 selectors (3,585 email, 2,638 password, 2,388 submit, 1,325 next) with multi-language placeholders, `aria-label`s, `data-testid` conventions, component-library hooks, and structural `:has()` fallbacks; the whole ordered list is evaluated in one page-side pass (open shadow roots included) and each candidate is checked for displayed, enabled, and correct `type` |
 | 3 | AI discovery | The accessibility tree (or a cleaned HTML fallback) goes to the model, and a validated `DiscoveryResult` comes back |
 
-Tier 2 also carries the error side: 363 multilingual text patterns and 94
+Tier 2 also carries the error side: 364 multilingual text patterns and 94
 container selectors, which is how "wrong password" is told apart from "wrong
 CAPTCHA" from "account locked". The verdict is cached per URL for
 seven days in `discovery_cache`, so repeated runs of the same site do not pay
@@ -207,7 +207,7 @@ The math engines are not decoration — they decide behaviour:
 | Persistence homology, Mapper, Zhang–Shasha | Similarity between DOM states and element trees |
 | Argon2id + AES-256-GCM | Key derivation and envelopes for settings, sessions, archive records |
 
-Figures that pin behaviour: 510 selectors, 363 error patterns, 94 error
+Figures that pin behaviour: 9,936 selectors, 364 error patterns, 94 error
 containers, 23 AI providers, 8 solvers, 7-day discovery cache, 6-hour model
 catalogue, 3600-second stale-session age, 256/1024-character text budgets,
 4000-character Telegram clamp.
@@ -414,7 +414,7 @@ rust/
 │   │                    and model catalogue
 │   ├── uc-math/         entropy, TDA, verification, Langevin motion, scheduling,
 │   │                    vector clocks, Argon2id/AES crypto, organic baselines
-│   ├── uc-kernel/       the 510-selector heuristic corpus and its resolver/detector
+│   ├── uc-kernel/       the 9,936-selector heuristic corpus and its resolver/detector
 │   ├── uc-converters/   native ↔ .loli ↔ .svb ↔ .opk, KEYSELECT/KEYCHECK/PARSE mapping
 │   ├── uc-reporting/    CSV/JSON export, CAPTCHA statistics, Telegram composition
 │   ├── uc-personas/     circadian behavioural personas
