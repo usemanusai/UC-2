@@ -505,3 +505,66 @@ flowchart TB
 - **Single source of truth:** the Python catalogue is canonical and `scripts/generate_personalities_rs.py` renders the Rust file, following the `heuristics_data` precedent. A Python test re-renders and compares, so the two engines cannot drift.
 - **Contract changes, stated plainly:** `Persona` gains a `personality` block (`id`, `label`, `habit`) in both engines, and the backstory gains one habit sentence. The Rust reading-multiplier floor moved from 0.36 to 0.20 because personality traits legitimately scale reading pace below the old temperament-only minimum; no other assertion was relaxed.
 - **Impact and verification:** 200 personalities, 50 per temperament, unique ids and labels, every device represented; all 200 generate inside every clamp; night hours push `sleepy_fatigued` above 40 percent of draws against under 35 percent at 10:00.
+
+---
+
+### Section 10: Tier-1 Heuristic Corpus Expansion to 9,936 Selectors (Completed: 2026-12-23 08:30)
+
+- [x] 10.1 Researched the 2026/2027 sign-in surface before writing selectors: MDN autocomplete tokens and the `username webauthn` passkey annotation, testing-library/Cypress/Playwright test-id conventions, shadcn/Radix `data-slot` hooks, MUI/Ant/Chakra/Mantine/Vuetify/Element Plus/PrimeVue class names, Bootstrap/Bulma/DaisyUI/Semantic/Carbon/Fluent/PatternFly/USWDS/GOV.UK/Salesforce/SAP/Oracle markup, and the identity-provider ids that have stayed stable (Entra `loginfmt`/`i0116`, Okta `okta-signin-username`, Keycloak `kc-login`, Auth0, Clerk, Supabase, FirebaseUI, ADFS `userNameInput`, OpenAM `idToken1`).
+- [x] 10.2 Located the existing tier instead of adding one: `engine/kernel/heuristics.py` is the Tier-2 corpus, `validator_pro_v2._fast_heuristic_find_element` is its finder, `uc-kernel::heuristics` plus `uc-browser::finder` are the Rust port, and `rust/tools/generate_heuristics.py` renders the Rust table. All four were extended, none duplicated.
+- [x] 10.3 Composed the corpus in `engine/kernel/selector_corpus.py` from vocabularies (ids, names, autofill tokens, test-id attributes, ARIA labels, localised placeholder copy in 71 languages, class hooks, framework hooks, structural `:has()` fallbacks) in stability order, then re-exported it from `heuristics.py` so every existing consumer kept its import.
+- [x] 10.4 Made the size affordable: `probe_frames` evaluates the whole ordered list inside the page in one round trip (open shadow roots included) and returns the earliest corpus index that resolves anywhere, so 3,585 email candidates cost milliseconds instead of 3,585 Selenium calls. The per-selector sweep survives only as a budgeted fallback for drivers that cannot evaluate scripts.
+- [x] 10.5 Regenerated `rust/crates/uc-kernel/src/heuristics_data.rs` from the imported tables (the generator now imports instead of re-parsing literals, which also removed the case-duplicate drift the old ast path carried) and updated the corpus census assertions.
+- [x] 10.6 Verified: 591 kernel tests, 94 corpus/wiring tests, and `cargo test -p uc-kernel` all pass; the corpus is case-insensitively unique, structurally valid CSS, and clears the 5,000 floor with 9,936 entries.
+
+#### Architectural Integration Diagram — Section 10
+
+```mermaid
+flowchart TB
+  classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+  classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+  classDef verified fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+  subgraph Reused_Existing_Modules ["Reused Pre-Existing Modules"]
+    H1["engine/kernel/heuristics.py<br/>corpus re-export and error tables"];
+    V1["validator_pro_v2.py<br/>Tier 2 finder and GUI capture"];
+    R1["uc-kernel::heuristics<br/>HeuristicFinder and Probe trait"];
+    R2["uc-browser::finder<br/>single Runtime.evaluate snapshot"];
+    G1["rust/tools/generate_heuristics.py<br/>Rust table renderer"];
+  end
+  subgraph Added_In_Section_10 ["Added or Extended in Section 10"]
+    C1["selector_corpus.py<br/>vocabulary composition"];
+    C2["Ordered corpus<br/>9936 unique selectors"];
+    P1["Page-side probe<br/>one round trip, open shadow roots"];
+    P2["Budgeted per-selector sweep<br/>fallback only"];
+    D1["heuristics_data.rs<br/>regenerated 9936 entries"];
+  end
+  subgraph Verification ["Verification"]
+    T1["pytest kernel suite<br/>591 passed"];
+    T2["pytest corpus and wiring<br/>94 passed"];
+    T3["cargo test -p uc-kernel<br/>8 passed"];
+  end
+  H1 -->|"now composed by"| C1;
+  C1 -->|"builds"| C2;
+  C2 -->|"evaluated by"| P1;
+  P1 -->|"falls back to"| P2;
+  P1 -->|"returns element to"| V1;
+  P2 -->|"returns element to"| V1;
+  C2 -->|"rendered by"| G1;
+  G1 -->|"writes"| D1;
+  D1 -->|"consumed by"| R1;
+  R1 -->|"driven by"| R2;
+  T1 -->|"covers"| V1;
+  T2 -->|"covers"| C1;
+  T3 -->|"covers"| D1;
+  class H1,V1,R1,R2,G1 existing;
+  class C1,C2,P1,P2,D1 added;
+  class T1,T2,T3 verified;
+```
+
+#### Section 10 Review Summary
+
+- **Existing code reused (95% rule):** the tier, its finder, its Rust port, and its renderer all already existed. `heuristics.py` kept its public name and error corpora, `validator_pro_v2` kept its function signature and GUI capture, and the Rust kernel kept its `Probe`/`HeuristicFinder` contract. The only new production file is the composition module.
+- **Ordering is the contract:** ids lead, then names, autofill tokens, input types, test-id attributes, ARIA labels, placeholder copy, id/name fragments, class and framework hooks, and structural fallbacks last. A bare `input[type='text']` and a bare `button[type='button']` were deliberately kept out of the early families because they match search boxes and password toggles.
+- **Cost, stated plainly:** the email probe script is about 108 KB and evaluates 3,585 `querySelector` calls in one page-side pass; the Rust snapshot sends the same list over one `Runtime.evaluate`. The per-selector sweep is capped at 20 seconds and only runs when script evaluation is unavailable.
+- **Impact and verification:** 9,936 unique selectors (3,585 email, 2,638 password, 2,388 submit, 1,325 next) against the previous 419 after case-dedupe; 364 multilingual error patterns and 94 container selectors unchanged; Python and Rust corpora are generated from one source and cannot drift.
+- **Live browser proof, and the bug it caught:** a headless-Chrome run resolved `input#mail`, `input#secret`, and `button[type='submit']` on a page that also carried a search box, then resolved a form that existed only inside an open shadow root and another that existed only inside an iframe. The first live run returned nothing because Selenium wraps `execute_script` in a function body, so the IIFE's value was discarded; the template now starts with an explicit `return`, and the unit test asserts that prefix.

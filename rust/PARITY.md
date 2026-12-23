@@ -24,8 +24,8 @@ the Tkinter surface, or scripts that were never part of the engine.
 | `engine/core/cleanup_daemon.py` | `uc-core::cleanup` | Stale `session_*` removal, profile-scoped Chrome termination, zombie/orphan sweep, two-pass delete |
 | `engine/core/discovery_schema.py` | `uc-core::discovery` | CSS-safety regex, hallucination prefixes, URL rules, auth-pattern 1–8, at-least-one invariant, `to_gui_dict`, `missing_fields` |
 | `engine/kernel/secure_string.py` | `uc-core::secure_string` | Fixed-capacity buffer zeroed on consume/drop, DPAPI backend, locked-map AES-256-GCM backend, base64 helpers, hardware fingerprint |
-| `engine/kernel/heuristics.py` | `uc-kernel::heuristics_data` | Generated from source: 212 email + 124 password + 119 submit + 55 next selectors, 363 error text patterns, 94 error selectors |
-| `_fast_heuristic_find_element` | `uc-kernel::heuristics::HeuristicFinder` | Displayed/enabled/password-type validation, settings capture, transport-error tolerance |
+| `engine/kernel/heuristics.py` | `uc-kernel::heuristics_data` | Generated from source: 3,585 email + 2,638 password + 2,388 submit + 1,325 next selectors, 364 error text patterns, 94 error selectors |
+| `_fast_heuristic_find_element` | `uc-kernel::heuristics::HeuristicFinder` | One page-side pass over the ordered corpus (open shadow roots included, earliest corpus index wins across frames), displayed/enabled/password-type validation, settings capture, transport-error tolerance, and a budgeted per-selector sweep for drivers that cannot evaluate scripts |
 | `_fast_heuristic_detect_error` | `uc-kernel::heuristics::HeuristicDetector` | Container scan, multilingual match, 300/500 truncation, both enable flags |
 | `math_engine/entropy.py` | `uc-math::entropy` | AICC, CDE, dependency graph, graph/Laplacian energy, 3-D CBO, Tsallis/Rényi/KL/JS, stratified references, Dirichlet updater, two-sided gate, Youden-J calibration, Gaussian copula |
 | `math_engine/crypto.py` | `uc-math::crypto` | Adaptive Argon2id, AES-256-GCM, DPAPI sealing, identity gate, string field encryption |
@@ -112,7 +112,8 @@ listed one by one. Status letters:
 | `engine/converters/config_converter.py` | 1,320 | P | `uc-converters` | |
 | `engine/core/discovery_bridge.py` | 1,018 | P | `uc-integrations::discovery` | |
 | `engine/kernel/cloudflare_solver.py` | 734 | P | `uc-browser::cloudflare` | |
-| `engine/kernel/heuristics.py` | 725 | P | `uc-kernel::heuristics` | |
+| `engine/kernel/heuristics.py` | 345 | P | `uc-kernel::heuristics` | |
+| `engine/kernel/selector_corpus.py` | 2,839 | P | `uc-kernel::heuristics_data` | Composed corpus (autofill tokens, test-id conventions, component-library hooks, localised copy, structural `:has()` fallbacks) plus the page-side probe; `rust/tools/generate_heuristics.py` renders the Rust table from it |
 | `extension_configurator.py` | 1,273 | P | `uc-browser::extension_config`, `uc-env::solvers` | Rules for rektCaptcha and the five self-contained Web Store solvers, per-rule storage area (local/sync), store-ID matching, and expected-rule counting for one-solver launches |
 | `engine/kernel/math_engine/entropy.py` | 648 | P | `uc-math::entropy` | |
 | `engine/kernel/math_engine/tda.py` | 628 | P | `uc-math::tda` | |

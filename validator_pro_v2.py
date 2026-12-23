@@ -60,6 +60,7 @@ except ImportError:
     import locator
 
 from engine.kernel.heuristics import _HEURISTIC_SELECTORS, _ERROR_TEXT_PATTERNS, _ERROR_CSS_SELECTORS
+from engine.kernel.selector_corpus import probe_frames
 
 
 # ── CaptchaDispatcher: master routing hub for all captcha workflows ────────────
@@ -7008,17 +7009,65 @@ def _save_discovered_selector_to_gui(field_type, discovered_css):
 # Exhaustive CSS selector lists covering virtually ALL login page patterns
 # across all major websites, CMS platforms, and authentication providers.
 
+#: Wall-clock budget for the per-selector sweep used when the page-side probe
+#: is unavailable (for example a driver that cannot evaluate scripts).
+_HEURISTIC_SWEEP_BUDGET_S = 20.0
+
+
+def _sequential_heuristic_sweep(browser, field_type, selectors):
+    """Per-selector fallback for drivers that cannot run the page-side probe."""
+    deadline = time.monotonic() + _HEURISTIC_SWEEP_BUDGET_S
+    for selector in selectors:
+        if time.monotonic() > deadline:
+            print_action(
+                f"{Fore.YELLOW}[Heuristic] Sweep budget exhausted after "
+                f"{_HEURISTIC_SWEEP_BUDGET_S:.0f}s.{Style.RESET_ALL}"
+            )
+            break
+        try:
+            try:
+                _run_sync(browser.switch_to.default_content())
+            except Exception:
+                pass
+
+            el = _find_element_in_frames(browser, By.CSS_SELECTOR, selector)
+            if not el:
+                continue
+
+            try:
+                if not el.is_displayed():
+                    continue
+                if field_type in ("email", "password") and not el.is_enabled():
+                    continue
+                if field_type == "password":
+                    el_type = (el.get_attribute("type") or "").lower()
+                    if el_type != "password":
+                        continue
+            except Exception:
+                pass
+
+            return selector, el
+        except Exception:
+            continue
+
+    try:
+        _run_sync(browser.switch_to.default_content())
+    except Exception:
+        pass
+    return None
+
+
 def _fast_heuristic_find_element(browser, field_type):
     """
-    FAST Selenium-native heuristic fallback (Tier 2).
+    FAST heuristic fallback (Tier 2).
 
-    Tries an exhaustive list of common CSS selectors for the given field_type
-    (email, password, submit, next) across ALL frames/iframes.
+    Resolves the field from the composed selector corpus. The corpus is
+    evaluated inside the page in a single round trip (open shadow roots
+    included), so thousands of candidates cost milliseconds; the per-selector
+    Selenium sweep is kept only for drivers that cannot evaluate scripts.
 
     Returns the found WebElement, or None if nothing matched.
     Auto-saves the discovered selector to GUI/settings immediately.
-
-    Typical execution time: <2 seconds (vs 30-60s for AI agent fallback).
     """
     selectors = _HEURISTIC_SELECTORS.get(field_type, [])
     if not selectors:
@@ -7026,61 +7075,28 @@ def _fast_heuristic_find_element(browser, field_type):
 
     print_action(f"{Fore.CYAN}[Heuristic] Trying {len(selectors)} common selectors for '{field_type}'...{Style.RESET_ALL}")
 
-    for selector in selectors:
-        try:
-            # Reset to top-level document before each search attempt
-            try:
-                _run_sync(browser.switch_to.default_content())
-            except Exception:
-                pass
-
-            el = _find_element_in_frames(browser, By.CSS_SELECTOR, selector)
-            if el:
-                # Validate: for input fields, check if the element is visible and interactable
-                try:
-                    if not el.is_displayed():
-                        continue
-                    if field_type in ("email", "password") and not el.is_enabled():
-                        continue
-                    # For password fields specifically, verify it's actually a password type
-                    if field_type == "password":
-                        el_type = (el.get_attribute("type") or "").lower()
-                        if el_type != "password":
-                            continue
-                except Exception:
-                    pass  # If we can't check, still try using it
-
-                print_action(f"{Fore.GREEN}[Heuristic] ✓ Found '{field_type}' using selector: {selector}{Style.RESET_ALL}")
-
-                # Map field_type to the GUI field names
-                gui_field_map = {
-                    "email": "email",
-                    "password": "password",
-                    "submit": "submit",
-                    "next": "next",
-                }
-                gui_key = gui_field_map.get(field_type)
-                if gui_key:
-                    _save_discovered_selector_to_gui(gui_key, selector)
-                    # Also update in-memory capture_settings immediately
-                    try:
-                        capture_settings = {}  # Will be passed from caller
-                    except Exception:
-                        pass
-
-                return el
-        except Exception:
-            continue
-
-    # Reset to default content if we exhausted all selectors
     try:
         _run_sync(browser.switch_to.default_content())
     except Exception:
         pass
 
-    print_action(f"{Fore.YELLOW}[Heuristic] ✗ No common selector matched for '{field_type}'. Will try AI fallback...{Style.RESET_ALL}")
-    return None
+    try:
+        found = probe_frames(browser, selectors, field_type, run_sync=_run_sync)
+    except Exception as exc:
+        print_action(
+            f"{Fore.YELLOW}[Heuristic] Page-side probe unavailable "
+            f"({str(exc)[:120]}); using per-selector sweep.{Style.RESET_ALL}"
+        )
+        found = _sequential_heuristic_sweep(browser, field_type, selectors)
 
+    if not found:
+        print_action(f"{Fore.YELLOW}[Heuristic] ✗ No common selector matched for '{field_type}'. Will try AI fallback...{Style.RESET_ALL}")
+        return None
+
+    selector, element = found
+    print_action(f"{Fore.GREEN}[Heuristic] ✓ Found '{field_type}' using selector: {selector}{Style.RESET_ALL}")
+    _save_discovered_selector_to_gui(field_type, selector)
+    return element
 
 def _fast_heuristic_detect_error(browser, error_type, invalid_account_settings=None, captcha_wrong_settings=None):
     """
