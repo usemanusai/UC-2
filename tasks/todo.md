@@ -1056,3 +1056,12 @@ flowchart TB
 - **The honest verdict on "perfect":** no OCR-only configuration can promise it. Two panels of one engine agreed on `4B588` and were wrong; the only mode that can promise it is the one that asks a different reader, and that mode costs a model call per CAPTCHA.
 - **Impact:** on the page's own challenges the strict tier typed 17 of 26 and was right every time, at 354 ms median — slower than the 20 ms ladder and worth it, which is the trade this section was asked to make.
 
+---
+
+## Section 19: What a model adds to the confirmation, measured (Completed: 2026-12-23 15:12)
+
+- [x] 19.1 Read the 26 served challenges with a real vision model (`qwen3.8-27b` through OpenProxy, temperature 0, blind): 21 of 26 exactly right. The five misses were four case errors (`PpW6S`, `Xx98Q`, `xxyja`) and one dropped character (`DKJM` for `DKKJM`) — the same failure families the OCR tier has, which is why the comparison ignores case.
+- [x] 19.2 Ran the confirmation rule over the strict panel's own answers: the same 17 answers were typed, all 17 correct. The model added no false rejections and no false acceptances on this sample, so `UC_OCR_REQUIRE_MODEL` is a belt-and-braces setting rather than a measured accuracy gain on this page.
+- [x] 19.3 Stated the conclusion the numbers support: the strict panel is the strongest configuration measured here (17 of 17 typed answers right on the page's own challenges, 4 of 4 on the hard corpus), the model is the weaker reader of the two (81 percent), and no configuration can promise perfection — the one live miss (`4B588`) is the standing counterexample.
+- [x] 19.4 Kept the mode available and documented rather than defaulting it on: a deployment where a wrong answer costs more than a model call can pay for the extra reader, and the switch is one environment variable.
+

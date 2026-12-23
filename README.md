@@ -293,6 +293,16 @@ the panels are one engine looking at one image and can share a blind spot. Live,
 that blind spot is real: a run under the strict panel typed `4B588` with both
 panels behind it, and the challenge was something else.
 
+Measured on the same 26 served challenges, the model reading blind
+(`qwen3.8-27b`, temperature 0) got 21 of 26 exactly right, and its five misses
+were case errors or a dropped character. Confirming the strict panel's 17 answers
+against it typed the same 17 and was right 17 times, because the comparison
+ignores case and the panel's casing was the correct one. So on this page the
+strict panel is already the stronger reader and the confirmation mode is a
+belt-and-braces setting rather than an accuracy gain - it is there for a
+deployment where a wrong answer is expensive enough to pay a model call to rule
+out, not because it measured better here.
+
 Two honest limits, both measured:
 
 - **The judges are correlated.** On easy images ten or eleven of them agree, and
