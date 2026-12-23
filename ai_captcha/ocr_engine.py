@@ -114,11 +114,16 @@ DEFAULT_PANEL = False
 #: library caller is never surprised by eleven inferences per image.
 DEFAULT_SHIPPED_PANEL = True
 #: Measured on a 40-challenge corpus of noisy five-character CAPTCHAs (RapidOCR,
-#: 11 judges): a 0.50 share answered 31 of 40 with 9 wrong, 0.65 answered 23 with
-#: 3 wrong, 0.70 answered 21 with 2 wrong. 0.65 is the shipped point because a
-#: wrong answer is typed into the form and costs the attempt, while a refusal
-#: costs one model call or one fresh challenge.
-DEFAULT_VOTE_SHARE = 0.65
+#: 11 judges, a second panel confirming): a 0.50 share answered 31 of 40 with 9
+#: wrong, 0.65 answered 23 with 3, 0.70 answered 21 with 2. Requiring a second
+#: panel at 0.90 as well puts the zero-wrong frontier at a 0.85 deciding share -
+#: 4 of 40 typed, all four right, the other 36 refused.
+#:
+#: That is the shipped point by instruction: this tier types nothing it has not
+#: seen twice, and a refusal costs a model call or a fresh challenge rather than
+#: the account. On realistic CAPTCHAs - the lab page's images are read by all
+#: eleven judges at 0.99-1.00 - the same bar costs nothing at all.
+DEFAULT_VOTE_SHARE = 0.85
 DEFAULT_MIN_PANEL_VOTES = 2
 #: A directly constructed engine runs the cross-check only when asked, matching
 #: how it treats the panel: a library caller opts in to sixteen extra inferences.
@@ -127,8 +132,10 @@ DEFAULT_VERIFY = False
 #: of a wrong answer is an attempt and the cost of a cross-check is half a second.
 DEFAULT_SHIPPED_VERIFY = True
 #: The confirming panel is held to a stricter bar than the deciding one: agreeing
-#: to type is worth more than agreeing to consider.
-DEFAULT_VERIFY_SHARE = 0.9
+#: to type is worth more than agreeing to consider. Measured pairs - deciding
+#: 0.85 with confirming 0.90 typed 4 of 40 and got all four right; 0.80 with 0.90
+#: typed 6 and got one wrong; 1.00 confirms nothing at all.
+DEFAULT_VERIFY_SHARE = 0.90
 
 #: Variant ladder, in the order it is tried. ``raw`` wins most of the time and
 #: is the cheapest, so it goes first; the rest only run when it is unconvincing.

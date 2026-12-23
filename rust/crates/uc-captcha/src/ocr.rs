@@ -55,7 +55,9 @@
 //! | `UC_OCR_MODE` | `line` (default) or `detect`, passed to the child |
 //! | `UC_OCR_CONSENSUS` | `1` requires two variants to agree (default off) |
 //! | `UC_OCR_PANEL` | `1` votes a judge panel when the ladder hesitates (default on) |
-//! | `UC_OCR_VOTE_SHARE` | confidence share the leading text must exceed (default `0.65`) |
+//! | `UC_OCR_VOTE_SHARE` | confidence share the leading text must exceed (default `0.85`) |
+//! | `UC_OCR_VERIFY` | `1` confirms the answer with a second panel (default on) |
+//! | `UC_OCR_VERIFY_SHARE` | share that confirming panel must exceed (default `0.90`) |
 
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -85,6 +87,10 @@ pub const ENV_CONSENSUS: &str = "UC_OCR_CONSENSUS";
 pub const ENV_PANEL: &str = "UC_OCR_PANEL";
 /// Environment switch for the panel's confidence share.
 pub const ENV_VOTE_SHARE: &str = "UC_OCR_VOTE_SHARE";
+/// Environment switch that confirms an answer with a second panel.
+pub const ENV_VERIFY: &str = "UC_OCR_VERIFY";
+/// Environment switch for the confirming panel's share.
+pub const ENV_VERIFY_SHARE: &str = "UC_OCR_VERIFY_SHARE";
 
 /// Gate below which a reading is treated as no reading.
 pub const DEFAULT_MIN_CONFIDENCE: f64 = 0.62;
@@ -105,9 +111,13 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DEFAULT_PANEL: bool = true;
 /// Share of the panel's confidence the leading text must exceed.
 /// Measured on a 40-challenge corpus: a 0.50 share answered 31 with 9 wrong, a
-/// 0.65 share answered 23 with 3 wrong. A wrong answer is typed into the form and
-/// costs the attempt; a refusal costs one model call or one fresh challenge.
-pub const DEFAULT_VOTE_SHARE: f64 = 0.65;
+/// 0.65 share answered 23 with 3, and the zero-wrong frontier sits at 0.85 with a
+/// second panel confirming at 0.90 - 4 of 40 typed, all four right. A wrong
+/// answer is typed into the form and costs the attempt; a refusal costs one model
+/// call or one fresh challenge.
+pub const DEFAULT_VOTE_SHARE: f64 = 0.85;
+/// Share the confirming panel must clear before anything is typed.
+pub const DEFAULT_VERIFY_SHARE: f64 = 0.90;
 /// How many candidates travel back with a reading.
 pub const MAX_CANDIDATES: usize = 3;
 
@@ -227,6 +237,10 @@ pub struct OcrConfig {
     pub panel: bool,
     /// Confidence share the panel's leading text must exceed to be accepted.
     pub vote_share: f64,
+    /// Whether a second panel must confirm the answer before it is typed.
+    pub verify: bool,
+    /// Confidence share the confirming panel must exceed.
+    pub verify_share: f64,
 }
 
 impl Default for OcrConfig {
@@ -242,6 +256,8 @@ impl Default for OcrConfig {
             consensus: false,
             panel: DEFAULT_PANEL,
             vote_share: DEFAULT_VOTE_SHARE,
+            verify: true,
+            verify_share: DEFAULT_VERIFY_SHARE,
         }
     }
 }
@@ -297,6 +313,14 @@ impl OcrConfig {
             Err(_) => defaults.panel,
         };
         let vote_share = env_f64(ENV_VOTE_SHARE).unwrap_or(defaults.vote_share);
+        let verify = match std::env::var(ENV_VERIFY) {
+            Ok(raw) => !matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            ),
+            Err(_) => defaults.verify,
+        };
+        let verify_share = env_f64(ENV_VERIFY_SHARE).unwrap_or(defaults.verify_share);
         OcrConfig {
             enabled,
             mode,
@@ -308,6 +332,8 @@ impl OcrConfig {
             consensus,
             panel,
             vote_share,
+            verify,
+            verify_share,
         }
     }
 
@@ -320,6 +346,8 @@ impl OcrConfig {
         ChildSettings {
             panel: self.panel,
             vote_share: self.vote_share,
+            verify: self.verify,
+            verify_share: self.verify_share,
         }
     }
 
@@ -408,6 +436,10 @@ pub struct ChildSettings {
     pub panel: bool,
     /// Confidence share the panel's leading text must exceed.
     pub vote_share: f64,
+    /// Whether the child confirms its answer with a second panel.
+    pub verify: bool,
+    /// Confidence share the confirming panel must exceed.
+    pub verify_share: f64,
 }
 
 impl Default for ChildSettings {
@@ -415,6 +447,8 @@ impl Default for ChildSettings {
         ChildSettings {
             panel: DEFAULT_PANEL,
             vote_share: DEFAULT_VOTE_SHARE,
+            verify: true,
+            verify_share: DEFAULT_VERIFY_SHARE,
         }
     }
 }
@@ -424,6 +458,8 @@ impl ChildSettings {
     pub fn apply(&self, command: &mut Command) {
         command.env(ENV_PANEL, if self.panel { "1" } else { "0" });
         command.env(ENV_VOTE_SHARE, self.vote_share.to_string());
+        command.env(ENV_VERIFY, if self.verify { "1" } else { "0" });
+        command.env(ENV_VERIFY_SHARE, self.verify_share.to_string());
     }
 }
 
@@ -1467,8 +1503,29 @@ time.sleep(30)
         let config = OcrConfig::default();
 
         assert!(config.panel);
-        assert_eq!(config.vote_share, DEFAULT_VOTE_SHARE);
+        assert_eq!(config.vote_share, 0.85);
+        assert!(config.verify, "the shipped tier confirms before it types");
+        assert_eq!(config.verify_share, 0.90);
         assert!(config.child_settings().panel);
+    }
+
+    #[test]
+    fn the_cross_check_switches_are_read_from_the_environment() {
+        std::env::set_var(ENV_VERIFY, "0");
+        std::env::set_var(ENV_VERIFY_SHARE, "0.95");
+        let off = OcrConfig::from_env();
+        assert!(!off.verify);
+        assert_eq!(off.verify_share, 0.95);
+
+        std::env::set_var(ENV_VERIFY, "1");
+        assert!(OcrConfig::from_env().verify);
+
+        std::env::remove_var(ENV_VERIFY);
+        std::env::remove_var(ENV_VERIFY_SHARE);
+        assert!(
+            OcrConfig::from_env().verify,
+            "unset keeps the shipped default"
+        );
     }
 
     #[test]
@@ -1502,6 +1559,8 @@ time.sleep(30)
         let settings = ChildSettings {
             panel: false,
             vote_share: 0.6,
+            verify: false,
+            verify_share: 0.95,
         };
         let mut command = Command::new("ocr");
         settings.apply(&mut command);
@@ -1521,6 +1580,12 @@ time.sleep(30)
         assert!(environment
             .iter()
             .any(|(key, value)| key == ENV_VOTE_SHARE && value.as_deref() == Some("0.6")));
+        assert!(environment
+            .iter()
+            .any(|(key, value)| key == ENV_VERIFY && value.as_deref() == Some("0")));
+        assert!(environment
+            .iter()
+            .any(|(key, value)| key == ENV_VERIFY_SHARE && value.as_deref() == Some("0.95")));
     }
 
     #[test]

@@ -91,7 +91,7 @@ def tiers(monkeypatch):
 def test_a_local_answer_stops_before_the_panel(tiers, stats):
     state, log = tiers
     state["local"] = "K7XQ2"
-    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher = CaptchaDispatcher("capsolver", "key", adjudicate=True)
     dispatcher.api = _RecordingClient("vendor-token")
 
     assert dispatcher.solve_image(b"png") == "K7XQ2"
@@ -107,7 +107,9 @@ def test_the_panels_candidates_are_handed_to_the_model(monkeypatch, tiers, stats
         reading=None, candidates=(_candidate("K7XQ2"), _candidate("6B5CJ")), share=0.4
     )
     state["chosen"] = "6B5CJ"
-    dispatcher = CaptchaDispatcher("capsolver", "key", proxy_model="vision-x", proxy_token="tok")
+    dispatcher = CaptchaDispatcher(
+        "capsolver", "key", adjudicate=True, proxy_model="vision-x", proxy_token="tok"
+    )
     dispatcher.api = _RecordingClient("vendor-token")
 
     assert dispatcher.solve_image(b"png", previous_attempts=["a9Bd4"]) == "6B5CJ"
@@ -125,7 +127,7 @@ def test_an_adjudicated_answer_is_recorded_under_its_own_label(tiers, stats):
     state, _log = tiers
     state["outcome"] = PanelOutcome(reading=None, candidates=(_candidate("K7XQ2"),), share=0.3)
     state["chosen"] = "K7XQ2"
-    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher = CaptchaDispatcher("capsolver", "key", adjudicate=True)
 
     assert dispatcher.solve_image(b"png") == "K7XQ2"
 
@@ -140,7 +142,7 @@ def test_a_declined_adjudication_still_reaches_the_vision_read(tiers, stats):
     state["outcome"] = PanelOutcome(reading=None, candidates=(_candidate("K7XQ2"),), share=0.3)
     state["chosen"] = None
     state["vision"] = "b8Yh5"
-    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher = CaptchaDispatcher("capsolver", "key", adjudicate=True)
 
     assert dispatcher.solve_image(b"png") == "b8Yh5"
 
@@ -154,7 +156,7 @@ def test_no_candidates_skips_adjudication_entirely(tiers, stats):
     state, log = tiers
     state["outcome"] = PanelOutcome(reading=None)
     state["vision"] = "b8Yh5"
-    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher = CaptchaDispatcher("capsolver", "key", adjudicate=True)
 
     assert dispatcher.solve_image(b"png") == "b8Yh5"
 
@@ -169,7 +171,7 @@ def test_a_reading_the_panel_voted_is_used_without_the_model(tiers, stats):
         ),
         share=0.8,
     )
-    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher = CaptchaDispatcher("capsolver", "key", adjudicate=True)
 
     assert dispatcher.solve_image(b"png") == "W4nQ7"
 
@@ -186,7 +188,7 @@ def test_a_broken_panel_falls_through_to_the_model(monkeypatch, tiers, stats):
     monkeypatch.setattr(ocr_engine, "analyse_captcha", explode)
     state, _log = tiers
     state["vision"] = "b8Yh5"
-    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher = CaptchaDispatcher("capsolver", "key", adjudicate=True)
 
     assert dispatcher.solve_image(b"png") == "b8Yh5"
 
@@ -201,7 +203,7 @@ def test_a_broken_adjudicator_falls_through_to_the_model(monkeypatch, tiers, sta
     state, _log = tiers
     state["outcome"] = PanelOutcome(reading=None, candidates=(_candidate("K7XQ2"),), share=0.3)
     state["vision"] = "b8Yh5"
-    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher = CaptchaDispatcher("capsolver", "key", adjudicate=True)
 
     assert dispatcher.solve_image(b"png") == "b8Yh5"
 

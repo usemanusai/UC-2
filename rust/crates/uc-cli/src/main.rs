@@ -3772,7 +3772,7 @@ fn driver(action: DriverAction) -> Result<()> {
     }
 }
 
-/// The panel and consensus part of the `local ocr` health line.
+/// The panel, cross-check and consensus part of the `local ocr` health line.
 fn panel_suffix(ocr: &uc_captcha::ocr::OcrConfig) -> String {
     let consensus = if ocr.consensus { ", consensus" } else { "" };
     let panel = if ocr.panel {
@@ -3780,7 +3780,12 @@ fn panel_suffix(ocr: &uc_captcha::ocr::OcrConfig) -> String {
     } else {
         String::new()
     };
-    format!("{consensus}{panel}")
+    let verify = if ocr.panel && ocr.verify {
+        format!(", confirmed ({:.2} share)", ocr.verify_share)
+    } else {
+        String::new()
+    };
+    format!("{consensus}{panel}{verify}")
 }
 
 /// Read one image CAPTCHA and report it, returning the process exit code.
@@ -3921,6 +3926,8 @@ fn captcha(action: CaptchaAction) -> Result<()> {
                             "consensus": ocr.consensus,
                             "panel": ocr.panel,
                             "vote_share": ocr.vote_share,
+                            "verify": ocr.verify,
+                            "verify_share": ocr.verify_share,
                             "command": ocr.command,
                             "daemon_command": ocr.daemon_command,
                             "warm": warm,

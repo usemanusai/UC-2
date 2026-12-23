@@ -297,14 +297,14 @@ def test_a_reading_serialises_its_votes_and_candidates():
             (("K7XQ2",), (0.93,)),
             (("K7XQ2",), (0.93,)),
             (("K7XQ2",), (0.93,)),
-            (("6B5CJ",), (0.50,)),
+            (("6B5CJ",), (0.30,)),
         ]
     )
 
     document = panel.analyse(_png()).reading.as_dict()
 
     assert document["votes"] == 3
-    assert document["share"] == pytest.approx(0.848, abs=0.01)
+    assert document["share"] == pytest.approx(0.903, abs=0.01)
     assert document["candidates"][0]["text"] == "K7XQ2"
     assert document["candidates"][1]["text"] == "6B5CJ"
 
@@ -328,6 +328,7 @@ def test_the_panel_decides_even_a_confident_ladder_reading():
         panel=True,
         variants=("raw",),
         panel_variants=("raw", "gray", "bin"),
+        vote_share=0.5,  # pinning the ordering, not the shipped bar
     )
 
     reading = panel.read(_png())
@@ -377,6 +378,7 @@ def test_the_panel_overrules_a_hesitant_ladder_read_it_disagrees_with():
         panel=True,
         variants=("raw",),
         panel_variants=("raw", "gray", "bin"),
+        vote_share=0.5,
     )
 
     reading = panel.read(_png())
@@ -394,6 +396,32 @@ def test_with_the_panel_off_the_ladder_still_answers_alone():
 
     assert reading is not None and reading.text == "K7XQ2"
     assert engine.calls == 1
+
+
+@pytest.mark.unit
+def test_the_shipped_bar_refuses_a_unanimous_panel_with_one_confident_dissenter():
+    """The precision default: 4 judges at 0.94 against one at 0.95 is 0.80."""
+    engine = _ScriptedEngine(
+        [
+            (("K7XQ2",), (0.95,)),
+            (("6B5CJ",), (0.94,)),
+            (("6B5CJ",), (0.94,)),
+            (("6B5CJ",), (0.94,)),
+            (("6B5CJ",), (0.94,)),
+        ]
+    )
+    panel = LocalOcrEngine(
+        engine=engine,
+        panel=True,
+        variants=("raw",),
+        panel_variants=("raw", "gray", "bin", "band", "sharp"),
+    )
+
+    outcome = panel.analyse(_png())
+
+    assert ocr_engine.DEFAULT_VOTE_SHARE == pytest.approx(0.85)
+    assert outcome.reading is None
+    assert outcome.candidates[0].text == "6B5CJ"
 
 
 @pytest.mark.unit

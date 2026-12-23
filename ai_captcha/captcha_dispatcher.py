@@ -15,6 +15,7 @@ network call.
 from __future__ import annotations
 
 import base64
+import os
 import time
 import logging
 from typing import Any, Optional, Sequence
@@ -34,6 +35,12 @@ TYPE_AUDIO       = "audio_captcha"
 TYPE_RECAPTCHA   = "recaptcha_v2"
 TYPE_HCAPTCHA    = "hcaptcha"
 TYPE_AUTO        = "auto"
+
+#: Environment switch for the adjudication tier. Off by default: measured against
+#: a real vision model, choosing from the panel's shortlist recovered 6 of 17
+#: refusals and picked a wrong string 10 times, so it is a tool for an operator
+#: who wants the extra recovery, not a default for a precision-first tier.
+ENV_ADJUDICATE = "UC_OCR_ADJUDICATE"
 
 #: Service labels the image tiers record their telemetry under.
 SERVICE_LOCAL_OCR = "local-ocr"
@@ -70,6 +77,7 @@ class CaptchaDispatcher:
         *,
         use_local_ocr: bool = True,
         use_proxy: bool = True,
+        adjudicate: Optional[bool] = None,
         proxy_model: Optional[str] = None,
         proxy_base_url: Optional[str] = None,
         proxy_token: Optional[str] = None,
@@ -78,6 +86,11 @@ class CaptchaDispatcher:
         self.api_key = api_key
         self.use_local_ocr = use_local_ocr
         self.use_proxy = use_proxy
+        self.adjudicate = (
+            adjudicate
+            if adjudicate is not None
+            else os.getenv(ENV_ADJUDICATE, "").strip().lower() in ("1", "true", "yes", "on")
+        )
         self.proxy_model = proxy_model
         self.proxy_base_url = proxy_base_url
         self.proxy_token = proxy_token
@@ -243,7 +256,7 @@ class CaptchaDispatcher:
         OCR engine produced — which is why this tier sits between the free local
         engine and the unconstrained vision read.
         """
-        if not self.use_proxy or not self.use_local_ocr:
+        if not self.use_proxy or not self.use_local_ocr or not self.adjudicate:
             return None
         try:
             from .ocr_engine import analyse_captcha
