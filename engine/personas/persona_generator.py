@@ -222,8 +222,10 @@ class StealthPersonaGenerator:
         # 5. Keystroke Dynamics metrics (in milliseconds)
         # Dwell time distribution (Hold down duration, usually 50-140ms for humans)
         dwell_base = rng.lognormvariate(4.45, 0.25) # center is around e^4.45 ~ 85ms
-        dwell_min = int(dwell_base * 0.7)
-        dwell_max = int(dwell_base * 1.4)
+        # 30ms is the floor a key can physically be held; the lognormal tail
+        # dips under it once in roughly 350 draws.
+        dwell_min = max(30, int(dwell_base * 0.7))
+        dwell_max = max(dwell_min + 1, int(dwell_base * 1.4))
 
         # Flight time (Interval between keys)
         target_char_interval = 60000.0 / (wpm * 5.0)

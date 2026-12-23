@@ -503,8 +503,10 @@ impl StealthPersonaGenerator {
         );
 
         let dwell_base = lognormal(4.45, 0.25, rng);
-        let dwell_min = (dwell_base * 0.7) as i64;
-        let dwell_max = (dwell_base * 1.4) as i64;
+        // 30 ms is the floor a key can physically be held; the lognormal tail
+        // dips under it once in roughly 350 draws.
+        let dwell_min = ((dwell_base * 0.7) as i64).max(30);
+        let dwell_max = ((dwell_base * 1.4) as i64).max(dwell_min + 1);
 
         let target_char_interval = 60000.0 / (wpm as f64 * 5.0);
         let flight_base = (target_char_interval - ((dwell_min + dwell_max) as f64 / 2.0)).max(40.0);
@@ -777,7 +779,11 @@ mod tests {
             assert!((0.002..=0.20).contains(&persona.focus_slips));
             assert!(persona.reading_delay_multiplier >= 0.20);
             assert!((1..=3).contains(&persona.mouse_dynamics.submovement_count));
-            assert!(persona.keystroke_dynamics.dwell_time_range.0 > 0);
+            assert!(
+                (30..=200).contains(&persona.keystroke_dynamics.dwell_time_range.0),
+                "dwell minimum {}",
+                persona.keystroke_dynamics.dwell_time_range.0
+            );
             assert!(
                 persona.keystroke_dynamics.dwell_time_range.0
                     <= persona.keystroke_dynamics.dwell_time_range.1
