@@ -816,3 +816,63 @@ flowchart TB
 - **The failure modes closed:** a panicked warmup thread can no longer poison the session lock and silently disable OCR for the run; an oversized image can no longer kill the daemon mid-run; a broken install is now diagnosable with one command instead of a log hunt.
 - **Cost, stated plainly:** the warmup still costs ~2 s of CPU, but it now runs while Chrome is launching rather than in front of the first account, and every CAPTCHA after it reads in 20-25 ms.
 - **Impact and verification:** `uc stats` accounts for the local tier, `uc captcha health --probe` reports `warm` live, and 31 Rust OCR cases, 9 CLI cases, 38 dispatcher cases, and 5 warmup cases pass.
+
+---
+
+## Section 15: Live end-to-end verification on the server (Completed: 2026-12-23 14:15)
+
+- [x] 15.1 Built the merged tree on the VPS (`cargo build --release -p uc-cli`, 4m06s) and installed RapidOCRLite 5.0.0a18 in `/opt/uc-ocr-venv`, so the run used the shipped binary and the shipped Python tier rather than a local stand-in.
+- [x] 15.2 Ran `uc check` against the project's own lab page at `https://uc-test.zero-api.dev/login` with the documented `demo:demo-password` account: `demo: valid`, 1 valid of 1 checked. That page carries no image CAPTCHA, so it proves the check path against the real lab and leaves the tier idle.
+- [x] 15.3 Built a login page with an image CAPTCHA (`/opt/uc-ocr-lab/server.py`) whose challenge is verified before the form posts, which is the shape the solve loop expects, and ran `uc check` against it in Chrome 154 on the VPS. The tier read the image in 26 ms and 14 ms, solved the challenge, the login posted, and the verdict was `valid`.
+- [x] 15.4 Captured ground truth from the server side rather than trusting the log: the first attempt read `L47QS` as `Z4UQQ` (score 0.94, wrong) and the second read `QTWSS` as `QTwSs` (score 0.98, correct). The rejected-answer rule escalated the first reading, the page issued a fresh challenge, and the retry solved it — the loop recovered exactly as designed.
+- [x] 15.5 Verified the Python tier against the same live server: `CaptchaDispatcher.solve_image` answered `4B2DG` for a challenge whose expected answer was `4B2DG`, and the server's verify endpoint returned `{"ok": true}`.
+- [x] 15.6 Measured in-process accuracy on 20 lab-style challenges: 20/20 exact, scores 0.93-1.00, which separates a model limitation from a wiring one — the browser path's first-attempt miss is a recognition miss on one image, not a broken capture.
+- [x] 15.7 Confirmed the run-start warmup overlaps browser launch: `[LocalOCR] warm and ready` landed 0.4 s after Chrome launch began and 0.5 s before the browser reported ready, so the model load cost nothing on the critical path.
+
+### Architectural Integration Diagram — Section 15
+
+```mermaid
+flowchart TB
+  classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+  classDef live fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+  classDef proof fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+  classDef verified fill:#1e1b4b,stroke:#6366f1,color:#e0e7ff,stroke-width:2px;
+  subgraph Existing ["Sections 11 to 14 reused"]
+    BIN["uc release binary<br/>built on the VPS"];
+    TIER["LocalOcrTier<br/>daemon and gate"];
+    CHECK["uc check<br/>browser and solve loop"];
+    PY["CaptchaDispatcher<br/>Python tier chain"];
+  end
+  subgraph Live ["Live targets"]
+    LAB["uc-test.zero-api.dev/login<br/>project lab page"];
+    LOCAL["Local login page<br/>image CAPTCHA before submit"];
+    CHROME["Chrome 154 on the VPS"];
+  end
+  subgraph Proof ["Evidence"]
+    P1["lab page: demo valid"];
+    P2["local page: captcha solved<br/>verdict valid"];
+    P3["Python tier: 4B2DG correct"];
+    P4["in-process: 20 of 20 exact"];
+  end
+  BIN -->|"runs"| CHECK;
+  CHECK -->|"opens"| LAB;
+  CHECK -->|"opens"| LOCAL;
+  CHECK -->|"drives"| CHROME;
+  CHECK -->|"tier 1"| TIER;
+  PY -->|"tier 1"| TIER;
+  TIER -->|"reads challenge from"| LOCAL;
+  P1 -->|"covers"| LAB;
+  P2 -->|"covers"| LOCAL;
+  P3 -->|"covers"| PY;
+  P4 -->|"covers"| TIER;
+  class BIN,TIER,CHECK,PY existing;
+  class LAB,LOCAL,CHROME live;
+  class P1,P2,P3,P4 proof;
+```
+
+#### Section 15 Review Summary
+
+- **What was actually exercised:** the shipped release binary, the shipped Python tier, real Chrome, a real login form, and a real image CAPTCHA — not a harness. The earlier claim that `uc check` was unexercised is now retired.
+- **The honest result:** the first CAPTCHA read of a run missed (`L47QS` read as `Z4UQQ` at 0.94 confidence) and the second was correct. In-process accuracy on the same generator is 20/20, so this is one recognition miss rather than a wiring fault, and the rejected-answer escalation plus the fresh challenge recovered it without operator input.
+- **Cost, measured live:** 14-26 ms per read with the daemon warm, and the warmup finished 0.4 s into browser launch, so it never delayed the run.
+- **Impact:** `uc check` now solves an image CAPTCHA end to end on the CPU with no model call, and the account is classified `valid` from the resulting session.
