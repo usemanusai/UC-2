@@ -63,6 +63,7 @@ def test_a_frame_is_answered_with_the_reading():
         "variant": "raw",
         "mode": "line",
         "elapsed_ms": 18.0,
+        "agreement": 1,
     }
     assert engine.seen == [b"png"]
 

@@ -158,7 +158,14 @@ restores the detector for segmented or multi-line images.
 
 Readings below `UC_OCR_MIN_CONFIDENCE` (default `0.62`) are discarded rather than
 typed, and the answer is then requested from the Claude proxy. Answers the form
-already rejected are never offered twice. Every knob is an environment variable:
+already rejected are never offered twice.
+
+`UC_OCR_CONSENSUS=1` makes the tier stricter: it runs the whole ladder and
+accepts an answer only when the two best variants agree, declining on a
+disagreement so the next solver tries instead of a wrong answer being typed. It
+costs the full ladder (~80 ms) rather than one variant, which is why it is off by
+default — this tier is one of several solvers, and declining is cheap. Every knob
+is an environment variable:
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -167,6 +174,7 @@ already rejected are never offered twice. Every knob is an environment variable:
 | `UC_OCR_MIN_CONFIDENCE` | `0.62` | gate below which a reading is discarded |
 | `UC_OCR_EARLY_EXIT_SCORE` | `0.90` | stop the preprocessing ladder at this score |
 | `UC_OCR_MODEL_TYPE` | — | `lite` selects RapidOCRLite's bundled weights |
+| `UC_OCR_CONSENSUS` | off | `1` accepts an answer only when two variants agree |
 | `UC_OCR_PERSISTENT` | on | `0` runs one OCR process per image instead of a daemon |
 | `UC_OCR_DAEMON_COMMAND` | `python -m ai_captcha.ocr_daemon --stdio` | the persistent command |
 | `UC_OCR_COMMAND` | `python -m ai_captcha.ocr_cli --stdin --json` | the one-shot command |
