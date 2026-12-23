@@ -64,7 +64,7 @@ Configuration is read from the environment at first use:
 ``UC_OCR_TEXT_SCORE``        engine-side box score floor (default ``0.0``)
 ``UC_OCR_CONSENSUS``         ``1`` requires two variants to agree (default off)
 ``UC_OCR_PANEL``             ``1`` votes a full judge panel after the ladder declines
-``UC_OCR_VOTE_SHARE``        confidence share the leading text must hold (default ``0.5``)
+``UC_OCR_VOTE_SHARE``        confidence share the leading text must exceed (default ``0.65``)
 ``UC_OCR_MIN_PANEL_VOTES``   judges that must back the answer (default ``2``)
 ===========================  ===========================================
 """
@@ -104,7 +104,12 @@ DEFAULT_PANEL = False
 #: there — a directly constructed engine keeps the conservative default so a
 #: library caller is never surprised by eleven inferences per image.
 DEFAULT_SHIPPED_PANEL = True
-DEFAULT_VOTE_SHARE = 0.5
+#: Measured on a 40-challenge corpus of noisy five-character CAPTCHAs (RapidOCR,
+#: 11 judges): a 0.50 share answered 31 of 40 with 9 wrong, 0.65 answered 23 with
+#: 3 wrong, 0.70 answered 21 with 2 wrong. 0.65 is the shipped point because a
+#: wrong answer is typed into the form and costs the attempt, while a refusal
+#: costs one model call or one fresh challenge.
+DEFAULT_VOTE_SHARE = 0.65
 DEFAULT_MIN_PANEL_VOTES = 2
 
 #: Variant ladder, in the order it is tried. ``raw`` wins most of the time and
@@ -778,27 +783,25 @@ class LocalOcrEngine:
         )
         return PanelOutcome(reading=reading, votes=tuple(votes), candidates=ranked, share=share)
 
-    def decide(self, image_bytes: bytes, *, fast_path: bool = True) -> PanelOutcome:
+    def decide(self, image_bytes: bytes) -> PanelOutcome:
         """
-        Decide one image: the cheap ladder first, the judge panel when it hesitates.
+        Decide one image: the judge panel when it is on, the ladder when it is not.
 
-        A ladder reading that clears ``early_exit_score`` (0.90 by default) is
-        accepted outright — it answers at ~20 ms and the panel is never started.
-        Anything the ladder is unsure of, including a gated read the panel is
-        about to vote on, goes to the panel, whose verdict then stands: a flat
-        vote behind a 0.70 read is exactly what the panel exists to catch.
-        ``fast_path=False`` always spends the panel, for measurement.
+        The panel decides *every* image it is enabled for, including the ones the
+        ladder is confident about. That is deliberate and measured: on a 40-image
+        corpus of noisy CAPTCHAs the recogniser's own score did not separate right
+        from wrong readings at all — wrong ones scored 0.94 to 0.97 — while
+        cross-judge agreement did (0.87 precision at a 0.65 share against 0.63 for
+        the single best variant). A confident single read is therefore not
+        evidence of a correct one, and the tier does not treat it as such.
+
+        With the panel off the ladder answers alone, which is the cheap path a
+        latency-sensitive caller can still choose.
         """
-        ladder = self.read_quick(image_bytes) if fast_path else None
-        if ladder is not None and ladder.score >= self.early_exit_score:
-            return PanelOutcome(reading=ladder, share=1.0)
-        if not self.panel:
-            return PanelOutcome(reading=ladder, share=1.0 if ladder is not None else 0.0)
-        outcome = self.analyse(image_bytes)
-        if outcome.reading is None and not outcome.candidates and ladder is not None:
-            # The panel saw no text at all; a gated ladder read beats nothing.
-            return PanelOutcome(reading=ladder, share=1.0)
-        return outcome
+        if self.panel:
+            return self.analyse(image_bytes)
+        ladder = self.read_quick(image_bytes)
+        return PanelOutcome(reading=ladder, share=1.0 if ladder is not None else 0.0)
 
     def read(self, image_bytes: bytes) -> Optional[OcrReading]:
         """
@@ -892,27 +895,19 @@ def read_captcha(image_bytes: bytes, previous: Sequence[str] = ()) -> Optional[s
 def analyse_captcha(
     image_bytes: bytes,
     previous: Sequence[str] = (),
-    *,
-    fast_path: bool = True,
 ) -> PanelOutcome:
     """
-    Read a CAPTCHA with the cheap ladder first, the judge panel when it hesitates.
+    Read a CAPTCHA through the process-wide tier and report the evidence with it.
 
-    A ladder variant that clears ``early_exit_score`` (0.90 by default) answers
-    at ~20 ms and the panel is never started. Anything the ladder is unsure of —
-    below that bar, below the gate, or two variants disagreeing — goes to the
-    panel, whose vote replaces whatever the ladder offered: a flat vote behind a
-    0.70 read is exactly the case the panel exists to catch. ``fast_path=False``
-    always spends the panel, which is what a measurement harness wants.
-
-    Either way the outcome carries any candidate strings the panel produced, so
-    the caller can have a model adjudicate two or three plausible readings
-    instead of asking it to read the image from scratch.
+    The outcome carries the candidate strings the panel produced, so the caller
+    can have a model adjudicate two or three plausible readings instead of asking
+    it to read the image from scratch. Answers the form already rejected are
+    withheld from both the verdict and the shortlist.
     """
     if not ocr_enabled():
         return PanelOutcome(reading=None)
 
-    outcome = get_engine().decide(image_bytes, fast_path=fast_path)
+    outcome = get_engine().decide(image_bytes)
 
     rejected = {normalize_captcha_text(answer).lower() for answer in previous}
     accepted = outcome.reading

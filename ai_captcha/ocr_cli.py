@@ -94,7 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--vote-share",
         type=float,
         default=None,
-        help="confidence share the leading text needs (default 0.5)",
+        help="confidence share the leading text must exceed (default 0.65)",
     )
     parser.add_argument(
         "--min-panel-votes",

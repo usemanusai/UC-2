@@ -313,14 +313,29 @@ def test_a_reading_serialises_its_votes_and_candidates():
 
 
 @pytest.mark.unit
-def test_a_confident_ladder_read_never_starts_the_panel():
-    engine = _ScriptedEngine([(("K7XQ2",), (0.95,))])
-    panel = LocalOcrEngine(engine=engine, panel=True)
+def test_the_panel_decides_even_a_confident_ladder_reading():
+    """A 0.95 single read is not evidence: wrong readings score just as high."""
+    engine = _ScriptedEngine(
+        [
+            (("K7XQ2",), (0.95,)),  # the ladder alone would have answered
+            (("6B5CJ",), (0.94,)),
+            (("6B5CJ",), (0.94,)),
+            (("6B5CJ",), (0.94,)),
+        ]
+    )
+    panel = LocalOcrEngine(
+        engine=engine,
+        panel=True,
+        variants=("raw",),
+        panel_variants=("raw", "gray", "bin"),
+    )
 
     reading = panel.read(_png())
 
-    assert reading is not None and reading.text == "K7XQ2"
-    assert engine.calls == 1
+    assert reading is not None
+    assert reading.text == "6B5CJ", "the vote outranks the confident single read"
+    assert reading.votes == 2
+    assert engine.calls == 3, "three judges, and the ladder never runs on its own"
 
 
 @pytest.mark.unit
@@ -344,6 +359,7 @@ def test_a_hesitant_ladder_read_is_settled_by_the_panel():
 
     assert reading is not None
     assert reading.votes == 3
+    assert engine.calls == 3, "three judges; the panel replaces the ladder"
 
 
 @pytest.mark.unit
@@ -392,11 +408,10 @@ def test_a_empty_image_is_no_reading_and_no_inference():
 @pytest.mark.unit
 def test_the_detector_judge_runs_the_detecting_pipeline():
     """A reading named by the ``detect`` judge proves the second engine was used."""
-    engine = _ScriptedEngine([((), ()), ((), ()), (("K7XQ2",), (0.95,)), (("K7XQ2",), (0.95,))])
+    engine = _ScriptedEngine([((), ()), (("K7XQ2",), (0.95,)), (("K7XQ2",), (0.95,))])
     panel = LocalOcrEngine(
         engine=engine,
         panel=True,
-        variants=("raw",),
         panel_variants=("raw", "gray", "detect"),
     )
 

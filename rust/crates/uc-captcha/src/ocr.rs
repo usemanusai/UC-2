@@ -55,7 +55,7 @@
 //! | `UC_OCR_MODE` | `line` (default) or `detect`, passed to the child |
 //! | `UC_OCR_CONSENSUS` | `1` requires two variants to agree (default off) |
 //! | `UC_OCR_PANEL` | `1` votes a judge panel when the ladder hesitates (default on) |
-//! | `UC_OCR_VOTE_SHARE` | confidence share the leading text needs (default `0.5`) |
+//! | `UC_OCR_VOTE_SHARE` | confidence share the leading text must exceed (default `0.65`) |
 
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -104,7 +104,10 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// cheap ladder could not put 0.90 on.
 pub const DEFAULT_PANEL: bool = true;
 /// Share of the panel's confidence the leading text must exceed.
-pub const DEFAULT_VOTE_SHARE: f64 = 0.5;
+/// Measured on a 40-challenge corpus: a 0.50 share answered 31 with 9 wrong, a
+/// 0.65 share answered 23 with 3 wrong. A wrong answer is typed into the form and
+/// costs the attempt; a refusal costs one model call or one fresh challenge.
+pub const DEFAULT_VOTE_SHARE: f64 = 0.65;
 /// How many candidates travel back with a reading.
 pub const MAX_CANDIDATES: usize = 3;
 
