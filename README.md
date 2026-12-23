@@ -131,7 +131,8 @@ There are two independent paths, and they can both be on:
   switching needs Chrome started with `--enable-unsafe-extension-debugging`;
   without it, the launch-time planner still narrows `--load-extension` to one.
 - **Model-driven solving**: an image is read by the local RapidOCR CPU tier
-  first, then by the local Claude proxy, then by a provider API
+  first, then its judge panel's shortlist is handed to the local Claude proxy to
+  adjudicate, then the proxy reads the image blind, then a provider API
   (`uc captcha solve`) or a BYOK vision provider. Solutions are cached so the
   same challenge is not paid for twice, and every attempt lands in
   `captcha_stats.json`, which `uc stats` reports.
@@ -175,6 +176,13 @@ is an environment variable:
 | `UC_OCR_EARLY_EXIT_SCORE` | `0.90` | stop the preprocessing ladder at this score |
 | `UC_OCR_MODEL_TYPE` | — | `lite` selects RapidOCRLite's bundled weights |
 | `UC_OCR_CONSENSUS` | off | `1` accepts an answer only when two variants agree |
+| `UC_OCR_PANEL` | **on** | votes the eleven-judge panel; `0` keeps the ladder alone |
+| `UC_OCR_VOTE_SHARE` | `0.85` | share of the panel's confidence the answer must exceed |
+| `UC_OCR_VERIFY` | **on** | confirms the answer with a second, differently rendered panel |
+| `UC_OCR_VERIFY_SHARE` | `0.90` | share that confirming panel must exceed |
+| `UC_OCR_MIN_PANEL_VOTES` | `2` | judges that must back the answer |
+| `UC_OCR_ADJUDICATE` | off | `1` lets the model choose among the panel's candidates |
+| `UC_OCR_REQUIRE_MODEL` | off | `1` types an OCR answer only when a model reads it too |
 | `UC_OCR_PERSISTENT` | on | `0` runs one OCR process per image instead of a daemon |
 | `UC_OCR_DAEMON_COMMAND` | `python -m ai_captcha.ocr_daemon --stdio` | the persistent command |
 | `UC_OCR_COMMAND` | `python -m ai_captcha.ocr_cli --stdin --json` | the one-shot command |
@@ -200,14 +208,136 @@ ends, which kills the child. The Python validator does the same thing
 in-process: `check_accounts_logic` warms the singleton engine on a background
 thread at the start of a run.
 
+#### The judge panel
+
+One recogniser means one failure mode: the ladder's variants share the same
+weights and the same pixels, so they agree on the same misread. The panel
+(`UC_OCR_PANEL`, on by default) replaces that guess with an electorate of eleven
+judges, chosen so they *cannot* fail together:
+
+| Judge | What it sees differently |
+|---|---|
+| `raw`, `gray`, `x2`, `gray_x2` | the ladder's four renderings |
+| `bin`, `bin_inv` | Otsu-binarised, and inverted |
+| `sharp` | unsharp-masked and doubled |
+| `band` | cropped to the ink's bounding box and doubled |
+| `rot_neg`, `rot_pos` | rotated 6 degrees either way, which breaks stroke alignment |
+| `detect` | the detector-plus-recogniser pipeline instead of full-image recognition |
+
+Judges vote with their own reported confidence, so a sure judge outvotes a
+hesitant plurality. An answer is accepted only when the leading text holds *more
+than* `UC_OCR_VOTE_SHARE` (default `0.65`) of the panel's confidence and at least
+two judges back it; an exact split is a refusal, not a coin flip.
+
+The threshold comes from measurement, not taste. On a 40-challenge corpus of
+noisy five-character CAPTCHAs (heavy noise, arcs, rotated glyphs, blur) the panel
+priced out like this:
+
+| Vote share | Answered | Right | Wrong |
+|---|---|---|---|
+| 0.50 | 31/40 | 22 | 9 |
+| 0.55 | 28/40 | 22 | 6 |
+| 0.60 | 24/40 | 20 | 4 |
+| 0.65 | 23/40 | 20 | 3 |
+| 0.70 | 21/40 | 19 | 2 |
+
+Against the ladder alone on the same corpus - 25/40 right, 15 wrong typed,
+precision 0.63 - a 0.65 share trades 5 correct answers for 12 fewer wrong ones.
+The shipped bar is stricter than that, because a wrong answer is typed into the
+form and costs the attempt while a refusal costs one model call or one fresh
+challenge: see the cross-check below.
+
+#### The cross-check
+
+One panel is still one opinion, so nothing is typed on its word alone. The
+shipped tier runs a **second panel over renderings the first never uses** and
+requires both to reach the same string:
+
+| Cross-check judge | What it adds |
+|---|---|
+| `bin_adaptive` | a local threshold, where the panel's Otsu cut is global |
+| `gray_x3`, `blur_x2` | a 3x resample and a blurred 2x resample |
+| `invert` | the frame with ink and paper swapped |
+| `rot_neg12`, `rot_pos12` | a wider rotation than the panel's |
+| `band_gray` | the ink band, cropped from greyscale |
+| `detect` | the detector pipeline, the one rendering deliberately shared |
+
+The deciding panel must clear `UC_OCR_VOTE_SHARE` (default `0.85`) and the
+confirming panel `UC_OCR_VERIFY_SHARE` (default `0.90`). Those two numbers are the
+zero-wrong frontier, measured on the same corpus:
+
+| Deciding | Confirming | Answered | Right | Wrong |
+|---|---|---|---|---|
+| 0.65 | 0.90 | 6/40 | 5 | 1 |
+| 0.80 | 0.90 | 6/40 | 5 | 1 |
+| **0.85** | **0.90** | **4/40** | **4** | **0** |
+| 0.85 | 1.00 | 0/40 | 0 | 0 |
+
+Requiring unanimity from the confirming panel confirms nothing at all, so `0.90`
+is the strictest bar that still answers.
+
+On the lab page's own challenges - 26 images, the server's generator as ground
+truth - the strict tier typed 17 and was right 17 times, at a median of 354 ms.
+The panel alone typed 21 and was right 21 times; the four the cross-check refused
+were case-ambiguity splits (`LVLFX` against `LVIFX`), which is exactly the
+uncertainty worth refusing on a case-sensitive form.
+
+#### When "perfect" is the requirement
+
+`UC_OCR_REQUIRE_MODEL=1` is the strictest mode the stack has: an OCR answer is
+typed only when the proxy's model reads the same string independently, and a
+mismatch - or an unreachable proxy - declines the image entirely so the solve
+loop takes a fresh challenge. It costs one model call per CAPTCHA and it is the
+only setting that can promise the form never sees an unconfirmed answer, because
+the panels are one engine looking at one image and can share a blind spot. Live,
+that blind spot is real: a run under the strict panel typed `4B588` with both
+panels behind it, and the challenge was something else.
+
+Measured on the same 26 served challenges, the model reading blind
+(`qwen3.8-27b`, temperature 0) got 21 of 26 exactly right, and its five misses
+were case errors or a dropped character. Confirming the strict panel's 17 answers
+against it typed the same 17 and was right 17 times, because the comparison
+ignores case and the panel's casing was the correct one. So on this page the
+strict panel is already the stronger reader and the confirmation mode is a
+belt-and-braces setting rather than an accuracy gain - it is there for a
+deployment where a wrong answer is expensive enough to pay a model call to rule
+out, not because it measured better here.
+
+Two honest limits, both measured:
+
+- **The judges are correlated.** On easy images ten or eleven of them agree, and
+  on systematic misreads they agree on the *wrong* string. Live, the first attempt
+  of a run read `RC2HZ` with all eleven judges behind it, and it was wrong. Eleven
+  votes is not eleven independent opinions.
+- **The recogniser's own score does not separate right from wrong readings.**
+  Misreads scored 0.94-0.97 on the corpus, which is why the panel decides every
+  image it is enabled for instead of deferring to a confident single read.
+
+When the panel refuses, it reports the candidates behind the refusal, and
+`UC_OCR_ADJUDICATE=1` turns those into a tier that asks the proxy's vision model
+to choose one of them at temperature 0 - a reply naming anything else is refused
+rather than typed, so the model can break a tie but cannot invent a string.
+
+It is off by default because it was measured: with `qwen3.8-27b` on the 17
+refusals from that corpus, the model recovered the truth in 6, including 6 of the
+8 shortlists that actually contained it, and picked a wrong string 10 times. That
+is a good trade for an operator who wants the extra recovery and a bad one for a
+tier that would rather take a fresh challenge than type a guess.
+
 `uc captcha health --probe` starts the tier and reports `warm` or `cold`, which
 is the fastest way to tell a missing package from a broken command line. Every
-tier records its own attempts, so `uc stats` shows how often `local-ocr` answered
-and how often it deferred to the proxy.
+tier records its own attempts, so `uc stats` shows how often `local-ocr` answered,
+how often `local-ocr-adjudicated` settled a refusal from the panel's shortlist,
+and how often the run deferred to the proxy.
 
 Measured with RapidOCRLite 5.0.0a18: the warmup costs 2.0 s once, then every
 image — including the first CAPTCHA of the run — reads in 20–25 ms. Six images
-cost 1.87 s persistent against 9.16 s one-shot (1.3–2.0 s per image).
+cost 1.87 s persistent against 9.16 s one-shot (1.3-2.0 s per image).
+
+The panel costs more, and only where it is spent: eleven judges over one warm
+daemon read a lab-page CAPTCHA in 228-231 ms on the server, against ~20 ms for
+the ladder alone. That is still an order of magnitude below a vision call, and it
+is what buys the precision above.
 
 `UC_OCR_PERSISTENT=0` falls back to one process per image and runs
 `UC_OCR_COMMAND`, the simpler one-shot contract (image on stdin, answer on

@@ -7,11 +7,12 @@ at http://localhost:8080 instead of OpenRouter.ai, when the proxy is running
 and no OpenRouter key is available (or when the GUI toggle is ON).
 Integrated with Z3ActionVerifier for SMT logic verification on action outputs.
 
-Image CAPTCHAs are solved in two tiers: the local RapidOCR CPU engine first
-(:mod:`ai_captcha.ocr_engine`, no network, ~30 ms), and this proxy's vision
-model only when the local reading is missing or below its confidence gate. The
-tiering lives in :func:`solve_captcha_image` so every caller — the validator's
-solve loop, the dispatcher, the CLI — escalates the same way.
+Image CAPTCHAs are solved in three tiers: the local RapidOCR CPU engine first
+(:mod:`ai_captcha.ocr_engine`, no network, ~30 ms), its judge panel's candidates
+*adjudicated* by this proxy's vision model second (the model picks one of two or
+three strings instead of reading blind), and the unconstrained vision read last.
+The tiering lives in :func:`solve_captcha_image` so every caller — the
+validator's solve loop, the dispatcher, the CLI — escalates the same way.
 """
 
 from __future__ import annotations
@@ -130,6 +131,9 @@ _VISION_PROMPT = (
     "no spaces, no punctuation, no explanation."
 )
 
+#: Replies a model uses when it means "none of the candidates is right".
+_NONE_REPLIES = frozenset({"none", "non", "n/a", "na", "nope", "null", "unknown", "nothing"})
+
 
 def _clean_vision_answer(content: str) -> str:
     """Reduce a model reply to the characters a CAPTCHA answer can hold."""
@@ -143,31 +147,23 @@ def _clean_vision_answer(content: str) -> str:
     return normalize_captcha_text(text)
 
 
-def solve_image_via_proxy(
+def _chat_vision(
     image_bytes: bytes,
+    prompt: str,
     *,
-    previous: Sequence[str] = (),
     model: Optional[str] = None,
     base_url: Optional[str] = None,
     auth_token: Optional[str] = None,
     timeout: float = 60.0,
+    temperature: float = 0.1,
+    max_tokens: int = 32,
 ) -> Optional[str]:
-    """
-    Ask the proxy's vision model to read a CAPTCHA image.
-
-    Returns the cleaned answer, or ``None`` when the proxy is unreachable, the
-    reply carries no usable characters, or the answer repeats one the form
-    already rejected. Never raises: a failed tier is a missing answer, not an
-    error the solve loop has to handle.
-    """
+    """Post one image plus prompt to the proxy and return the raw reply, or ``None``."""
     if not image_bytes:
         return None
 
     resolved_base = (base_url or _PROXY_DEFAULT_URL).rstrip("/")
     endpoint = f"{resolved_base}/v1/chat/completions"
-    prompt = _VISION_PROMPT
-    if previous:
-        prompt += f" These answers were already rejected: {', '.join(previous)}."
 
     payload = {
         "model": model or _PROXY_DEFAULT_MODEL,
@@ -186,8 +182,8 @@ def solve_image_via_proxy(
                 ],
             }
         ],
-        "temperature": 0.1,
-        "max_tokens": 32,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
     }
     headers = {
         "Content-Type": "application/json",
@@ -209,11 +205,43 @@ def solve_image_via_proxy(
         return None
 
     try:
-        content = body["choices"][0]["message"]["content"]
+        return body["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError):
         logger.warning("[CaptchaProxyBridge] vision reply had no message content")
         return None
 
+
+def solve_image_via_proxy(
+    image_bytes: bytes,
+    *,
+    previous: Sequence[str] = (),
+    model: Optional[str] = None,
+    base_url: Optional[str] = None,
+    auth_token: Optional[str] = None,
+    timeout: float = 60.0,
+) -> Optional[str]:
+    """
+    Ask the proxy's vision model to read a CAPTCHA image.
+
+    Returns the cleaned answer, or ``None`` when the proxy is unreachable, the
+    reply carries no usable characters, or the answer repeats one the form
+    already rejected. Never raises: a failed tier is a missing answer, not an
+    error the solve loop has to handle.
+    """
+    prompt = _VISION_PROMPT
+    if previous:
+        prompt += f" These answers were already rejected: {', '.join(previous)}."
+
+    content = _chat_vision(
+        image_bytes,
+        prompt,
+        model=model,
+        base_url=base_url,
+        auth_token=auth_token,
+        timeout=timeout,
+    )
+    if content is None:
+        return None
     answer = _clean_vision_answer(content)
     if not answer:
         logger.info("[CaptchaProxyBridge] vision reply carried no characters")
@@ -223,6 +251,133 @@ def solve_image_via_proxy(
         return None
     logger.info("[CaptchaProxyBridge] vision answer %r", answer)
     return answer
+
+
+def adjudication_prompt(candidates: Sequence[str], previous: Sequence[str] = ()) -> str:
+    """The prompt that turns a vision model into a judge of OCR candidates."""
+    listing = ", ".join(candidates)
+    prompt = (
+        "A local OCR engine read this CAPTCHA image and proposed these candidates: "
+        f"{listing}. Look at the image and pick the candidate that matches it. "
+        "Reply with exactly one candidate, characters only, no spaces, no "
+        "punctuation, no explanation. Reply NONE if none of them matches."
+    )
+    if previous:
+        prompt += f" These answers were already rejected: {', '.join(previous)}."
+    return prompt
+
+
+def adjudicate_candidates(
+    image_bytes: bytes,
+    candidates: Sequence[str],
+    *,
+    previous: Sequence[str] = (),
+    model: Optional[str] = None,
+    base_url: Optional[str] = None,
+    auth_token: Optional[str] = None,
+    timeout: float = 60.0,
+) -> Optional[str]:
+    """
+    Have the model choose among the OCR panel's candidates instead of re-reading.
+
+    Choosing between two or three specific strings is a much smaller task than
+    reading an image from scratch, and the answer cannot drift outside the set
+    the OCR engine already produced — a reply that names no candidate is
+    returned as ``None`` rather than being typed. That combination is what makes
+    the panel's flat votes recoverable: the judges narrow the search, the model
+    breaks the tie.
+
+    Returns the chosen candidate in the spelling the panel produced, or ``None``
+    when the proxy is unreachable, the model declines, or it names something the
+    panel never proposed.
+    """
+    if not image_bytes or not candidates:
+        return None
+    proposals = [str(candidate) for candidate in candidates if str(candidate).strip()]
+    if not proposals:
+        return None
+
+    content = _chat_vision(
+        image_bytes,
+        adjudication_prompt(proposals, previous),
+        model=model,
+        base_url=base_url,
+        auth_token=auth_token,
+        timeout=timeout,
+        temperature=0.0,
+        max_tokens=24,
+    )
+    if content is None:
+        return None
+
+    reply = _clean_vision_answer(content)
+    if not reply or reply.lower() in _NONE_REPLIES:
+        logger.info("[CaptchaProxyBridge] model declined every candidate")
+        return None
+    rejected = {str(item).strip().lower() for item in previous}
+    for candidate in proposals:
+        if candidate.lower() == reply.lower():
+            if candidate.lower() in rejected:
+                logger.info("[CaptchaProxyBridge] model chose a rejected answer %r", candidate)
+                return None
+            logger.info("[CaptchaProxyBridge] model adjudicated %r from %s", candidate, proposals)
+            return candidate
+    logger.info(
+        "[CaptchaProxyBridge] model answered %r, which is not one of %s; declining",
+        reply,
+        proposals,
+    )
+    return None
+
+
+def confirm_with_model(
+    image_bytes: bytes,
+    expected: str,
+    *,
+    model: Optional[str] = None,
+    base_url: Optional[str] = None,
+    auth_token: Optional[str] = None,
+    timeout: float = 60.0,
+) -> Optional[bool]:
+    """
+    Ask the model to read the image independently and say whether it agrees.
+
+    This is the last precision lever the stack has: the OCR panels can agree with
+    each other and still share a blind spot, because they are the same engine
+    looking at the same pixels. A model that reads the image on its own is a
+    different reader, so its agreement is evidence the panels cannot produce for
+    themselves.
+
+    Returns ``True`` when the model's own reading matches ``expected``, ``False``
+    when it reads something else, and ``None`` when the proxy could not be asked
+    at all — a caller that requires confirmation must treat ``None`` as "not
+    confirmed" rather than as agreement.
+    """
+    if not image_bytes or not expected:
+        return None
+    content = _chat_vision(
+        image_bytes,
+        _VISION_PROMPT,
+        model=model,
+        base_url=base_url,
+        auth_token=auth_token,
+        timeout=timeout,
+        temperature=0.0,
+        max_tokens=32,
+    )
+    if content is None:
+        return None
+    answer = _clean_vision_answer(content)
+    if not answer:
+        return None
+    agrees = answer.lower() == expected.strip().lower()
+    logger.info(
+        "[CaptchaProxyBridge] model read %r against the tier's %r: %s",
+        answer,
+        expected,
+        "agrees" if agrees else "disagrees",
+    )
+    return agrees
 
 
 def solve_captcha_image(
@@ -236,16 +391,18 @@ def solve_captcha_image(
     timeout: float = 60.0,
 ) -> Optional[str]:
     """
-    Solve an image CAPTCHA: local CPU OCR first, the proxy's vision model second.
+    Solve an image CAPTCHA: local CPU OCR, its panel adjudicated, then vision.
 
     The local tier is free and offline, so it runs first whenever it is enabled
-    and installed; the proxy is asked only when that tier declines. Set
-    ``prefer_local_ocr=False`` to go straight to the model, which is what the
-    GUI's "force proxy" toggle means.
+    and installed. When it declines but its judge panel proposed candidate
+    strings, the model is asked to choose among those instead of reading the
+    image blind; only when that fails does the unconstrained vision read run.
+    Set ``prefer_local_ocr=False`` to go straight to the model, which is what
+    the GUI's "force proxy" toggle means.
     """
     if prefer_local_ocr:
         try:
-            from .ocr_engine import read_captcha
+            from .ocr_engine import analyse_captcha, read_captcha
 
             local = read_captcha(image_bytes, previous)
         except Exception as exc:
@@ -254,6 +411,30 @@ def solve_captcha_image(
         if local:
             logger.info("[CaptchaProxyBridge] solved locally by RapidOCR: %r", local)
             return local
+        try:
+            outcome = analyse_captcha(image_bytes, previous)
+        except Exception as exc:
+            logger.warning("[CaptchaProxyBridge] judge panel failed: %s", exc)
+            outcome = None
+        if outcome is not None and outcome.reading is not None:
+            logger.info(
+                "[CaptchaProxyBridge] judge panel answered %r (%d judges)",
+                outcome.reading.text,
+                outcome.reading.votes,
+            )
+            return outcome.reading.text
+        if outcome is not None and outcome.candidates:
+            chosen = adjudicate_candidates(
+                image_bytes,
+                [candidate.text for candidate in outcome.candidates],
+                previous=previous,
+                model=model,
+                base_url=base_url,
+                auth_token=auth_token,
+                timeout=timeout,
+            )
+            if chosen:
+                return chosen
 
     return solve_image_via_proxy(
         image_bytes,

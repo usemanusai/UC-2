@@ -39,6 +39,26 @@ What this module adds on top of the raw engine is the CAPTCHA half:
   reported as no reading, so the next solver tries instead of a wrong answer
   being typed. It costs the full ladder (~80 ms) rather than one variant, which
   is why it is off by default: this tier is a fallback, and declining is cheap.
+* **A judge panel, run only where the cheap path already failed.**
+  ``UC_OCR_PANEL=1`` widens a declined image into
+  :data:`PANEL_VARIANTS` — ten preprocessing families plus the detector, each
+  one a different look at the same pixels rather than a repeat of the same look
+  — and takes a confidence-weighted vote. The variants are deliberately
+  *orthogonal* (binarised, inverted, unsharp, ink-band cropped, rotated both
+  ways, detector-based) because judges made of the same weights and the same
+  pixels fail together: the panel buys accuracy only where its members can
+  disagree for different reasons. A reading is accepted only when the leading
+  text holds ``vote_share`` of the panel's confidence *and* at least two judges
+  back it; anything flatter is reported as no reading **with its candidates
+  attached**, so the caller can have a model choose among two or three
+  plausible strings instead of reading the image from scratch.
+* **A cross-check before anything is typed.** ``UC_OCR_VERIFY=1`` (the shipped
+  default) runs a second panel of *different* renderings - a wider rotation, an
+  adaptive threshold, a blurred rescale, a 3x rescale, an inverted frame - and an
+  answer is accepted only when both panels reach it independently. The two panels
+  share no preprocessing and disagree for different reasons, so their agreement
+  is worth more than any single vote count; when they disagree the tier refuses
+  and the solve loop takes a fresh challenge, which costs seconds and no attempt.
 
 Configuration is read from the environment at first use:
 
@@ -50,6 +70,9 @@ Configuration is read from the environment at first use:
 ``UC_OCR_MODEL_TYPE``        ``lite`` selects RapidOCRLite's bundled weights
 ``UC_OCR_TEXT_SCORE``        engine-side box score floor (default ``0.0``)
 ``UC_OCR_CONSENSUS``         ``1`` requires two variants to agree (default off)
+``UC_OCR_PANEL``             ``1`` votes a full judge panel after the ladder declines
+``UC_OCR_VOTE_SHARE``        confidence share the leading text must exceed (default ``0.65``)
+``UC_OCR_MIN_PANEL_VOTES``   judges that must back the answer (default ``2``)
 ===========================  ===========================================
 """
 
@@ -73,6 +96,11 @@ ENV_EARLY_EXIT_SCORE = "UC_OCR_EARLY_EXIT_SCORE"
 ENV_MODEL_TYPE = "UC_OCR_MODEL_TYPE"
 ENV_TEXT_SCORE = "UC_OCR_TEXT_SCORE"
 ENV_CONSENSUS = "UC_OCR_CONSENSUS"
+ENV_PANEL = "UC_OCR_PANEL"
+ENV_VOTE_SHARE = "UC_OCR_VOTE_SHARE"
+ENV_MIN_PANEL_VOTES = "UC_OCR_MIN_PANEL_VOTES"
+ENV_VERIFY = "UC_OCR_VERIFY"
+ENV_VERIFY_SHARE = "UC_OCR_VERIFY_SHARE"
 
 #: Defaults, matching the module docstring.
 DEFAULT_MIN_CONFIDENCE = 0.62
@@ -80,10 +108,123 @@ DEFAULT_EARLY_EXIT_SCORE = 0.90
 DEFAULT_MODE = "line"
 DEFAULT_TEXT_SCORE = 0.0
 DEFAULT_CONSENSUS = False
+DEFAULT_PANEL = False
+#: The tier the deployment actually runs: the judge panel is on there, and only
+#: there — a directly constructed engine keeps the conservative default so a
+#: library caller is never surprised by eleven inferences per image.
+DEFAULT_SHIPPED_PANEL = True
+#: Measured on a 40-challenge corpus of noisy five-character CAPTCHAs (RapidOCR,
+#: 11 judges, a second panel confirming): a 0.50 share answered 31 of 40 with 9
+#: wrong, 0.65 answered 23 with 3, 0.70 answered 21 with 2. Requiring a second
+#: panel at 0.90 as well puts the zero-wrong frontier at a 0.85 deciding share -
+#: 4 of 40 typed, all four right, the other 36 refused.
+#:
+#: That is the shipped point by instruction: this tier types nothing it has not
+#: seen twice, and a refusal costs a model call or a fresh challenge rather than
+#: the account. On realistic CAPTCHAs - the lab page's images are read by all
+#: eleven judges at 0.99-1.00 - the same bar costs nothing at all.
+DEFAULT_VOTE_SHARE = 0.85
+DEFAULT_MIN_PANEL_VOTES = 2
+#: A directly constructed engine runs the cross-check only when asked, matching
+#: how it treats the panel: a library caller opts in to sixteen extra inferences.
+DEFAULT_VERIFY = False
+#: The shipped tier confirms every answer it is about to type, because the cost
+#: of a wrong answer is an attempt and the cost of a cross-check is half a second.
+DEFAULT_SHIPPED_VERIFY = True
+#: The confirming panel is held to a stricter bar than the deciding one: agreeing
+#: to type is worth more than agreeing to consider. Measured pairs - deciding
+#: 0.85 with confirming 0.90 typed 4 of 40 and got all four right; 0.80 with 0.90
+#: typed 6 and got one wrong; 1.00 confirms nothing at all.
+DEFAULT_VERIFY_SHARE = 0.90
 
 #: Variant ladder, in the order it is tried. ``raw`` wins most of the time and
 #: is the cheapest, so it goes first; the rest only run when it is unconvincing.
 VARIANTS: Tuple[str, ...] = ("raw", "gray", "x2", "gray_x2")
+
+#: The judge panel: one look per family, ordered cheap-and-common first.
+#:
+#: Every entry changes the evidence the recogniser sees rather than repeating
+#: it — binarisation removes anti-aliasing gradients, the inversion swaps ink
+#: and paper, unsharp adds edge contrast, the band crop drops surrounding
+#: noise, the rotations break stroke alignment, and ``detect`` runs the whole
+#: detector-plus-recogniser pipeline instead of full-image recognition. That
+#: orthogonality is the point: judges that fail for the same reason confirm each
+#: other into a confident wrong answer.
+PANEL_VARIANTS: Tuple[str, ...] = (
+    "raw",
+    "gray",
+    "x2",
+    "gray_x2",
+    "bin",
+    "bin_inv",
+    "sharp",
+    "band",
+    "rot_neg",
+    "rot_pos",
+    "detect",
+)
+
+#: The cross-check panel: the same image seen differently again.
+#:
+#: These are deliberately *not* the panel's renderings at another setting. A
+#: cross-check that shares a preprocessing family with the first panel inherits
+#: its blind spots; each entry here changes the evidence in a way the first panel
+#: never does — an adaptive threshold against Otsu's global one, a wider rotation,
+#: a blurred rescale, a 3x resample, and an inverted frame.
+VERIFY_VARIANTS: Tuple[str, ...] = (
+    "gray_x3",
+    "bin_adaptive",
+    "blur_x2",
+    "invert",
+    "rot_neg12",
+    "rot_pos12",
+    "band_gray",
+    "detect",
+)
+
+#: How many candidates the panel reports upward for adjudication.
+MAX_CANDIDATES = 3
+
+
+@dataclass(frozen=True)
+class JudgeVote:
+    """One panel member's reading of one image."""
+
+    variant: str
+    text: str
+    score: float
+
+
+@dataclass(frozen=True)
+class OcrCandidate:
+    """A text the panel proposed, with the weight behind it."""
+
+    text: str
+    weight: float
+    votes: int
+    best_score: float
+    #: The judge that scored this text highest, recorded for the reading.
+    best_variant: str = ""
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "text": self.text,
+            "votes": self.votes,
+            "weight": round(self.weight, 3),
+            "best_score": round(self.best_score, 4),
+            "variant": self.best_variant,
+        }
+
+
+@dataclass(frozen=True)
+class PanelOutcome:
+    """What a panel run decided, including the evidence behind it."""
+
+    reading: Optional["OcrReading"]
+    votes: Tuple[JudgeVote, ...] = ()
+    candidates: Tuple[OcrCandidate, ...] = ()
+    #: Share of the panel's confidence the leading text held.
+    share: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -95,11 +236,18 @@ class OcrReading:
     variant: str
     mode: str
     elapsed_ms: float
-    #: How many variants produced this answer (2 when consensus confirmed it).
+    #: How many variants produced this answer (2 when consensus confirmed it,
+    #: and the panel's agreeing judges when the panel decided it).
     agreement: int = 1
+    #: Judges that backed this answer; ``1`` outside the panel.
+    votes: int = 1
+    #: Share of the panel's confidence behind this answer, ``0.0..=1.0``.
+    share: float = 1.0
+    #: The panel's ranked candidates, best first. Empty outside the panel.
+    candidates: Tuple[OcrCandidate, ...] = ()
 
     def as_dict(self) -> Dict[str, Any]:
-        return {
+        document: Dict[str, Any] = {
             "text": self.text,
             "score": round(self.score, 4),
             "variant": self.variant,
@@ -107,6 +255,14 @@ class OcrReading:
             "elapsed_ms": round(self.elapsed_ms, 1),
             "agreement": self.agreement,
         }
+        # Keys the ladder never produces are added only when the panel ran, so
+        # the document a plain reading prints is unchanged.
+        if self.votes != 1:
+            document["votes"] = self.votes
+        if self.candidates:
+            document["share"] = round(self.share, 3)
+            document["candidates"] = [candidate.as_dict() for candidate in self.candidates]
+        return document
 
 
 def _env_float(name: str, default: float) -> float:
@@ -156,10 +312,101 @@ def is_available() -> bool:
     return _module_present("rapidocr")
 
 
+def _otsu_threshold(grey: Any) -> int:
+    """
+    Return Otsu's threshold for a greyscale image.
+
+    The split that minimises intra-class variance is the one a CAPTCHA needs:
+    ink and paper are two populations, and a fixed 128 lands on the wrong side
+    of a pale or a dark challenge. Pillow has no Otsu, so the histogram walk is
+    done here rather than pulling in NumPy for one number.
+    """
+    histogram = grey.histogram()
+    total = sum(histogram)
+    if total == 0:
+        return 128
+    sum_all = sum(index * count for index, count in enumerate(histogram))
+    weight_back = 0
+    sum_back = 0.0
+    best_variance = -1.0
+    best_threshold = 128
+    for index, count in enumerate(histogram):
+        weight_back += count
+        if weight_back == 0:
+            continue
+        weight_forward = total - weight_back
+        if weight_forward == 0:
+            break
+        sum_back += index * count
+        mean_back = sum_back / weight_back
+        mean_forward = (sum_all - sum_back) / weight_forward
+        variance = weight_back * weight_forward * (mean_back - mean_forward) ** 2
+        if variance > best_variance:
+            best_variance = variance
+            best_threshold = index
+    return best_threshold
+
+
+def _binarize(grey: Any, invert: bool = False) -> Any:
+    """Split ``grey`` at its Otsu threshold into black ink and white paper."""
+    threshold = _otsu_threshold(grey)
+    binary = grey.point(lambda value: 0 if value <= threshold else 255).convert("1").convert("RGB")
+    if not invert:
+        return binary
+    return binary.point(lambda value: 255 - value)
+
+
+def _adaptive_binarize(grey: Any, offset: int = 12) -> Any:
+    """
+    Threshold every pixel against its own neighbourhood, not a global value.
+
+    A gradient background (a CAPTCHA drawn over a coloured band) breaks Otsu,
+    because one global cut cannot be right for both ends of the gradient.
+    Comparing the image with a blurred copy fixes that: a pixel is ink where it
+    is darker than its local mean.
+    """
+    from PIL import ImageChops, ImageFilter
+
+    local_mean = grey.filter(ImageFilter.GaussianBlur(radius=3.0))
+    darker = ImageChops.subtract(local_mean, grey)
+    return darker.point(lambda value: 0 if value > offset else 255).convert("1").convert("RGB")
+
+
+def _ink_band(image: Any) -> Any:
+    """
+    Crop to the band the glyphs occupy, then scale it up.
+
+    A CAPTCHA screenshot carries borders, watermarks and padding the recogniser
+    has to ignore; cropping to the ink's bounding box removes that noise and
+    leaves the glyphs filling the frame, which is the resampling the recogniser
+    prefers. Falls back to the whole image when no ink is found.
+    """
+    from PIL import Image
+
+    grey = image.convert("L")
+    threshold = _otsu_threshold(grey)
+    mask = grey.point(lambda value: 255 if value <= threshold else 0)
+    box = mask.getbbox()
+    if box is None:
+        return image
+    left, top, right, bottom = box
+    pad = 3
+    box = (
+        max(0, left - pad),
+        max(0, top - pad),
+        min(image.width, right + pad),
+        min(image.height, bottom + pad),
+    )
+    if box[2] - box[0] < 8 or box[3] - box[1] < 8:
+        return image
+    cropped = image.crop(box)
+    return cropped.resize((cropped.width * 2, cropped.height * 2), Image.LANCZOS)
+
+
 def _preprocess(image_bytes: bytes, variant: str) -> Optional[bytes]:
-    """Build one ladder variant as PNG bytes, or ``None`` when Pillow cannot."""
+    """Build one variant as PNG bytes, or ``None`` when Pillow cannot."""
     try:
-        from PIL import Image, ImageOps
+        from PIL import Image, ImageFilter, ImageOps
     except Exception:  # Pillow is a hard dependency of the project, but be safe
         return None
     try:
@@ -169,15 +416,46 @@ def _preprocess(image_bytes: bytes, variant: str) -> Optional[bytes]:
         logger.warning("[LocalOCR] cannot decode CAPTCHA image: %s", exc)
         return None
 
+    grey = ImageOps.autocontrast(image.convert("L"))
+
     if variant == "raw":
         prepared = image
     elif variant == "gray":
-        prepared = ImageOps.autocontrast(image.convert("L")).convert("RGB")
+        prepared = grey.convert("RGB")
     elif variant == "x2":
         prepared = image.resize((image.width * 2, image.height * 2), Image.LANCZOS)
     elif variant == "gray_x2":
-        grey = ImageOps.autocontrast(image.convert("L")).convert("RGB")
-        prepared = grey.resize((grey.width * 2, grey.height * 2), Image.LANCZOS)
+        prepared = grey.convert("RGB").resize((grey.width * 2, grey.height * 2), Image.LANCZOS)
+    elif variant == "bin":
+        prepared = _binarize(grey)
+    elif variant == "bin_inv":
+        prepared = _binarize(grey, invert=True)
+    elif variant == "sharp":
+        prepared = grey.filter(ImageFilter.UnsharpMask(radius=1.2, percent=180, threshold=2)).convert(
+            "RGB"
+        )
+        prepared = prepared.resize((prepared.width * 2, prepared.height * 2), Image.LANCZOS)
+    elif variant == "band":
+        prepared = _ink_band(image)
+    elif variant == "rot_neg":
+        prepared = image.rotate(-6, resample=Image.BICUBIC, expand=True, fillcolor=(255, 255, 255))
+    elif variant == "rot_pos":
+        prepared = image.rotate(6, resample=Image.BICUBIC, expand=True, fillcolor=(255, 255, 255))
+    elif variant == "gray_x3":
+        prepared = grey.convert("RGB").resize((grey.width * 3, grey.height * 3), Image.BICUBIC)
+    elif variant == "bin_adaptive":
+        prepared = _adaptive_binarize(grey)
+    elif variant == "blur_x2":
+        smoothed = grey.filter(ImageFilter.GaussianBlur(radius=1.0)).convert("RGB")
+        prepared = smoothed.resize((smoothed.width * 2, smoothed.height * 2), Image.BILINEAR)
+    elif variant == "invert":
+        prepared = ImageOps.invert(image)
+    elif variant == "rot_neg12":
+        prepared = image.rotate(-12, resample=Image.BICUBIC, expand=True, fillcolor=(255, 255, 255))
+    elif variant == "rot_pos12":
+        prepared = image.rotate(12, resample=Image.BICUBIC, expand=True, fillcolor=(255, 255, 255))
+    elif variant == "band_gray":
+        prepared = _ink_band(grey.convert("RGB"))
     else:
         return None
 
@@ -206,7 +484,14 @@ class LocalOcrEngine:
         model_type: Optional[str] = None,
         text_score: Optional[float] = None,
         consensus: Optional[bool] = None,
+        panel: Optional[bool] = None,
+        vote_share: Optional[float] = None,
+        min_panel_votes: Optional[int] = None,
+        verify: Optional[bool] = None,
+        verify_share: Optional[float] = None,
         variants: Sequence[str] = VARIANTS,
+        panel_variants: Sequence[str] = PANEL_VARIANTS,
+        verify_variants: Sequence[str] = VERIFY_VARIANTS,
         engine: Any = None,
     ) -> None:
         self.mode = (mode or os.getenv(ENV_MODE, DEFAULT_MODE)).strip().lower()
@@ -234,21 +519,46 @@ class LocalOcrEngine:
             if consensus is not None
             else os.getenv(ENV_CONSENSUS, "").strip().lower() in ("1", "true", "yes", "on")
         )
+        self.panel = (
+            panel
+            if panel is not None
+            else os.getenv(ENV_PANEL, "").strip().lower() in ("1", "true", "yes", "on")
+        )
+        self.vote_share = (
+            vote_share
+            if vote_share is not None
+            else _env_float(ENV_VOTE_SHARE, DEFAULT_VOTE_SHARE)
+        )
+        self.min_panel_votes = (
+            min_panel_votes
+            if min_panel_votes is not None
+            else int(_env_float(ENV_MIN_PANEL_VOTES, float(DEFAULT_MIN_PANEL_VOTES)))
+        )
+        self.verify = verify if verify is not None else _env_flag(ENV_VERIFY, DEFAULT_VERIFY)
+        self.verify_share = (
+            verify_share
+            if verify_share is not None
+            else _env_float(ENV_VERIFY_SHARE, DEFAULT_VERIFY_SHARE)
+        )
         self.variants = tuple(variants)
+        self.panel_variants = tuple(panel_variants)
+        self.verify_variants = tuple(verify_variants)
         self._engine = engine
+        self._detect = None
         self._lock = threading.Lock()
         self._build_error: Optional[str] = None
 
     # ── Engine lifecycle ──────────────────────────────────────────────────────
 
-    def params(self) -> Dict[str, Any]:
+    def params(self, mode: Optional[str] = None) -> Dict[str, Any]:
         """The ``RapidOCR(params=...)`` document this tier runs with."""
+        resolved_mode = mode or self.mode
         params: Dict[str, Any] = {
             "Global.use_cls": False,
             "Global.text_score": self.text_score,
             "Global.log_level": "error",
         }
-        if self.mode == "line":
+        if resolved_mode == "line":
             params["Global.use_det"] = False
         if self.model_type:
             params["Det.model_type"] = self.model_type
@@ -285,10 +595,40 @@ class LocalOcrEngine:
         """Why the engine could not be built, when that has happened."""
         return self._build_error
 
+    def detect_engine(self) -> Any:
+        """
+        Return an engine with the detector switched on, for the ``detect`` judge.
+
+        The detector is the deliberately *different* pipeline: it finds text
+        boxes and recognises each one, where the default recogniser sees the
+        whole image at once. That difference is what makes it worth a vote — it
+        fails on different images for different reasons.
+        """
+        if self._engine is not None:
+            # An injected engine stands in for both pipelines in tests.
+            return self._engine
+        if self._detect is not None:
+            return self._detect
+        with self._lock:
+            if self._detect is not None:
+                return self._detect
+            try:
+                from rapidocr import RapidOCR
+            except Exception as exc:
+                raise RuntimeError(f"rapidocr is not installed ({exc})") from exc
+            try:
+                self._detect = RapidOCR(params=self.params(mode="detect"))
+            except Exception as exc:
+                raise RuntimeError(f"RapidOCR detect engine could not start ({exc})") from exc
+            logger.info("[LocalOCR] detector judge ready")
+            return self._detect
+
     # ── Reading ───────────────────────────────────────────────────────────────
 
     def _run_variant(self, engine: Any, image_bytes: bytes, variant: str) -> Tuple[str, float]:
-        payload = _preprocess(image_bytes, variant)
+        # The detector judge is a different pipeline over the same pixels, not a
+        # different rendering of them.
+        payload = image_bytes if variant == "detect" else _preprocess(image_bytes, variant)
         if payload is None:
             return "", 0.0
         result = engine(payload)
@@ -301,13 +641,8 @@ class LocalOcrEngine:
         score = sum(usable) / len(usable) if usable else 0.0
         return joined, score
 
-    def read(self, image_bytes: bytes) -> Optional[OcrReading]:
-        """
-        Read one CAPTCHA image, or return ``None`` when no variant is convincing.
-
-        ``None`` is the signal to fall through to the next solver tier; it is
-        never a placeholder for "the image was empty".
-        """
+    def _read_ladder(self, image_bytes: bytes) -> Optional[OcrReading]:
+        """The cheap path: the ladder, stopped at the first convincing variant."""
         if not image_bytes:
             return None
         try:
@@ -386,6 +721,266 @@ class LocalOcrEngine:
         )
         return best
 
+    # ── Judge panel ───────────────────────────────────────────────────────────
+
+    def _collect_votes(
+        self,
+        image_bytes: bytes,
+        variants: Optional[Sequence[str]] = None,
+    ) -> List[JudgeVote]:
+        """Run every judge in ``variants`` once and keep the readings with text."""
+        votes: List[JudgeVote] = []
+        for variant in self.verify_variants if variants is None else variants:
+            try:
+                engine = self.detect_engine() if variant == "detect" else self.engine()
+                with self._lock:
+                    raw_text, score = self._run_variant(engine, image_bytes, variant)
+            except Exception as exc:
+                logger.debug("[LocalOCR] judge %s skipped: %s", variant, exc)
+                continue
+            text = normalize_captcha_text(raw_text)
+            if not text:
+                continue
+            votes.append(JudgeVote(variant=variant, text=text, score=score))
+        return votes
+
+    @staticmethod
+    def _tally(votes: Sequence[JudgeVote]) -> Tuple[Tuple[OcrCandidate, ...], float]:
+        """
+        Fold the votes into ranked candidates and the panel's total confidence.
+
+        A judge's weight is its own reported confidence, so a judge that is sure
+        outvotes one that is guessing — plain one-judge-one-vote would let a
+        shaky plurality carry the answer.
+        """
+        weight: Dict[str, float] = {}
+        count: Dict[str, int] = {}
+        best_score: Dict[str, float] = {}
+        best_variant: Dict[str, str] = {}
+        for vote in votes:
+            key = vote.text
+            weight[key] = weight.get(key, 0.0) + max(vote.score, 0.0)
+            count[key] = count.get(key, 0) + 1
+            if vote.score >= best_score.get(key, -1.0):
+                best_score[key] = vote.score
+                best_variant[key] = vote.variant
+        total = sum(weight.values())
+        candidates = tuple(
+            sorted(
+                (
+                    OcrCandidate(
+                        text=text,
+                        weight=value,
+                        votes=count[text],
+                        best_score=best_score[text],
+                        best_variant=best_variant[text],
+                    )
+                    for text, value in weight.items()
+                ),
+                key=lambda candidate: (candidate.weight, candidate.votes, candidate.best_score),
+                reverse=True,
+            )
+        )
+        return candidates, total
+
+    def analyse(
+        self,
+        image_bytes: bytes,
+        *,
+        variants: Optional[Sequence[str]] = None,
+        share: Optional[float] = None,
+    ) -> PanelOutcome:
+        """
+        Run a judge panel over one image and apply the vote policy.
+
+        ``variants`` selects which judges run — the panel by default, the
+        cross-check's set when the caller is confirming a reading — and ``share``
+        overrides the confidence share that run must clear.
+
+        Unlike :meth:`read` this always spends the panel, so a caller that wants
+        the evidence — the dispatcher handing candidates to the model, the CLI
+        explaining a refusal, a measurement harness — gets it even when the vote
+        is too flat to answer.
+
+        An answer is accepted only when the leading text holds *more than*
+        ``vote_share`` of the panel's confidence — an exact split is precisely
+        the case the panel exists to refuse — at least ``min_panel_votes`` judges
+        back it, and its best score clears the confidence gate. Everything else
+        is a no-reading with candidates attached: a flat vote is far more often a
+        shared misread than a coin that could be guessed safely.
+        """
+        if not image_bytes:
+            return PanelOutcome(reading=None)
+        try:
+            self.engine()
+        except RuntimeError as exc:
+            logger.warning("[LocalOCR] unavailable: %s", exc)
+            return PanelOutcome(reading=None)
+
+        started = time.monotonic()
+        votes = self._collect_votes(image_bytes, variants if variants is not None else self.panel_variants)
+        candidates, total = self._tally(votes)
+        if not candidates:
+            logger.info("[LocalOCR] panel found no text in any judge")
+            return PanelOutcome(reading=None, votes=tuple(votes))
+
+        winner = candidates[0]
+        required = self.vote_share if share is None else share
+        achieved = winner.weight / total if total > 0 else 0.0
+        ranked = candidates[:MAX_CANDIDATES]
+        outcome = PanelOutcome(
+            reading=None,
+            votes=tuple(votes),
+            candidates=ranked,
+            share=achieved,
+        )
+
+        if winner.votes < self.min_panel_votes:
+            logger.info(
+                "[LocalOCR] only %d judge(s) backed %r; deferring with candidates %s",
+                winner.votes,
+                winner.text,
+                [candidate.text for candidate in ranked],
+            )
+            return outcome
+        if achieved <= required:
+            logger.info(
+                "[LocalOCR] vote too flat for %r (share %.2f <= %.2f, candidates %s); deferring",
+                winner.text,
+                achieved,
+                required,
+                [candidate.text for candidate in ranked],
+            )
+            return outcome
+        if winner.best_score < self.min_confidence:
+            logger.info(
+                "[LocalOCR] %r scored %.2f, below the %.2f gate; deferring with candidates %s",
+                winner.text,
+                winner.best_score,
+                self.min_confidence,
+                [candidate.text for candidate in ranked],
+            )
+            return outcome
+
+        reading = OcrReading(
+            text=winner.text,
+            score=winner.best_score,
+            variant=winner.best_variant,
+            mode=self.mode,
+            elapsed_ms=(time.monotonic() - started) * 1000.0,
+            agreement=winner.votes,
+            votes=winner.votes,
+            share=achieved,
+            candidates=ranked,
+        )
+        logger.info(
+            "[LocalOCR] panel chose %r (%d judges, share %.2f, %.0f ms)",
+            reading.text,
+            reading.votes,
+            reading.share,
+            reading.elapsed_ms,
+        )
+        return PanelOutcome(reading=reading, votes=tuple(votes), candidates=ranked, share=achieved)
+
+    def decide(self, image_bytes: bytes) -> PanelOutcome:
+        """
+        Decide one image: the judge panel when it is on, the ladder when it is not.
+
+        The panel decides *every* image it is enabled for, including the ones the
+        ladder is confident about. That is deliberate and measured: on a 40-image
+        corpus of noisy CAPTCHAs the recogniser's own score did not separate right
+        from wrong readings at all — wrong ones scored 0.94 to 0.97 — while
+        cross-judge agreement did (0.87 precision at a 0.65 share against 0.63 for
+        the single best variant). A confident single read is therefore not
+        evidence of a correct one, and the tier does not treat it as such.
+
+        With the panel off the ladder answers alone, which is the cheap path a
+        latency-sensitive caller can still choose.
+        """
+        if not self.panel:
+            ladder = self.read_quick(image_bytes)
+            return PanelOutcome(reading=ladder, share=1.0 if ladder is not None else 0.0)
+
+        outcome = self.analyse(image_bytes)
+        if outcome.reading is None or not self.verify:
+            return outcome
+
+        # Nothing is typed on one panel's word alone. The cross-check sees the
+        # image through renderings the panel never uses, so a shared blind spot
+        # has to be shared twice before it reaches the form.
+        second = self.analyse(
+            image_bytes,
+            variants=self.verify_variants,
+            share=self.verify_share,
+        )
+        confirmed = (
+            second.reading is not None and second.reading.text == outcome.reading.text
+        )
+        if confirmed:
+            logger.info(
+                "[LocalOCR] %r confirmed by the cross-check (%d judges, then %d)",
+                outcome.reading.text,
+                outcome.reading.votes,
+                second.reading.votes if second.reading is not None else 0,
+            )
+            return outcome
+
+        logger.info(
+            "[LocalOCR] %r was not confirmed by the cross-check (%r); refusing",
+            outcome.reading.text,
+            second.reading.text if second.reading is not None else None,
+        )
+        return PanelOutcome(
+            reading=None,
+            votes=tuple(outcome.votes) + tuple(second.votes),
+            candidates=self._merge_candidates(outcome.candidates, second.candidates),
+            share=outcome.share,
+        )
+
+    @staticmethod
+    def _merge_candidates(
+        first: Sequence[OcrCandidate],
+        second: Sequence[OcrCandidate],
+    ) -> Tuple[OcrCandidate, ...]:
+        """Combine two shortlists so a model sees every string either panel proposed."""
+        merged: Dict[str, OcrCandidate] = {}
+        for candidate in tuple(first) + tuple(second):
+            existing = merged.get(candidate.text)
+            if existing is None:
+                merged[candidate.text] = candidate
+                continue
+            merged[candidate.text] = OcrCandidate(
+                text=existing.text,
+                weight=existing.weight + candidate.weight,
+                votes=existing.votes + candidate.votes,
+                best_score=max(existing.best_score, candidate.best_score),
+                best_variant=(
+                    candidate.best_variant
+                    if candidate.best_score > existing.best_score
+                    else existing.best_variant
+                ),
+            )
+        ranked = sorted(
+            merged.values(),
+            key=lambda candidate: (candidate.weight, candidate.votes, candidate.best_score),
+            reverse=True,
+        )
+        return tuple(ranked[:MAX_CANDIDATES])
+
+    def read(self, image_bytes: bytes) -> Optional[OcrReading]:
+        """
+        Read one CAPTCHA image, or return ``None`` when nothing is convincing.
+
+        ``None`` is the signal to fall through to the next solver tier; it is
+        never a placeholder for "the image was empty". Use :meth:`decide` when
+        the candidates behind a refusal are needed as well as the answer.
+        """
+        return self.decide(image_bytes).reading
+
+    def read_quick(self, image_bytes: bytes) -> Optional[OcrReading]:
+        """The ladder alone: the cheap fast path, without spending the panel."""
+        return self._read_ladder(image_bytes)
+
     def read_text(
         self,
         image_bytes: bytes,
@@ -412,13 +1007,38 @@ _ENGINE: Optional[LocalOcrEngine] = None
 _ENGINE_LOCK = threading.Lock()
 
 
+def _env_flag(name: str, default: bool) -> bool:
+    """Read a boolean switch, falling back to ``default`` when it is unset."""
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw in ("1", "true", "yes", "on")
+
+
+def shipped_panel() -> bool:
+    """Whether the shipped tier votes the panel, with ``UC_OCR_PANEL`` as the switch."""
+    return _env_flag(ENV_PANEL, DEFAULT_SHIPPED_PANEL)
+
+
+def shipped_verify() -> bool:
+    """Whether the shipped tier cross-checks an answer, with ``UC_OCR_VERIFY`` as the switch."""
+    return _env_flag(ENV_VERIFY, DEFAULT_SHIPPED_VERIFY)
+
+
 def get_engine() -> LocalOcrEngine:
-    """Return the process-wide engine, building the wrapper on first use."""
+    """
+    Return the process-wide engine, building the wrapper on first use.
+
+    The shipped tier runs the judge panel by default — it is the accuracy-first
+    default for the deployment, and it only costs the extra judges on images the
+    cheap ladder could not put 0.90 on. ``UC_OCR_PANEL=0`` turns it off, which
+    is also what a directly constructed :class:`LocalOcrEngine` starts from.
+    """
     global _ENGINE
     if _ENGINE is None:
         with _ENGINE_LOCK:
             if _ENGINE is None:
-                _ENGINE = LocalOcrEngine()
+                _ENGINE = LocalOcrEngine(panel=shipped_panel(), verify=shipped_verify())
     return _ENGINE
 
 
@@ -441,6 +1061,39 @@ def read_captcha(image_bytes: bytes, previous: Sequence[str] = ()) -> Optional[s
     return get_engine().read_text(image_bytes, previous)
 
 
+def analyse_captcha(
+    image_bytes: bytes,
+    previous: Sequence[str] = (),
+) -> PanelOutcome:
+    """
+    Read a CAPTCHA through the process-wide tier and report the evidence with it.
+
+    The outcome carries the candidate strings the panel produced, so the caller
+    can have a model adjudicate two or three plausible readings instead of asking
+    it to read the image from scratch. Answers the form already rejected are
+    withheld from both the verdict and the shortlist.
+    """
+    if not ocr_enabled():
+        return PanelOutcome(reading=None)
+
+    outcome = get_engine().decide(image_bytes)
+
+    rejected = {normalize_captcha_text(answer).lower() for answer in previous}
+    accepted = outcome.reading
+    if accepted is not None and accepted.text.lower() in rejected:
+        logger.info("[LocalOCR] %r was already rejected; withholding it", accepted.text)
+        accepted = None
+    candidates = tuple(
+        candidate for candidate in outcome.candidates if candidate.text.lower() not in rejected
+    )
+    return PanelOutcome(
+        reading=accepted,
+        votes=outcome.votes,
+        candidates=candidates,
+        share=outcome.share,
+    )
+
+
 def describe() -> Dict[str, Any]:
     """Report the tier's configuration and availability, for `uc captcha health`."""
     engine = get_engine()
@@ -453,6 +1106,13 @@ def describe() -> Dict[str, Any]:
         "early_exit_score": engine.early_exit_score,
         "consensus": engine.consensus,
         "variants": list(engine.variants),
+        "panel": engine.panel,
+        "vote_share": engine.vote_share,
+        "min_panel_votes": engine.min_panel_votes,
+        "panel_variants": list(engine.panel_variants),
+        "verify": engine.verify,
+        "verify_share": engine.verify_share,
+        "verify_variants": list(engine.verify_variants),
         "build_error": engine.build_error,
     }
 
@@ -460,10 +1120,17 @@ def describe() -> Dict[str, Any]:
 __all__ = [
     "DEFAULT_EARLY_EXIT_SCORE",
     "DEFAULT_MIN_CONFIDENCE",
+    "DEFAULT_MIN_PANEL_VOTES",
     "DEFAULT_MODE",
+    "DEFAULT_VOTE_SHARE",
+    "JudgeVote",
     "LocalOcrEngine",
+    "OcrCandidate",
     "OcrReading",
+    "PANEL_VARIANTS",
+    "PanelOutcome",
     "VARIANTS",
+    "analyse_captcha",
     "describe",
     "get_engine",
     "is_available",

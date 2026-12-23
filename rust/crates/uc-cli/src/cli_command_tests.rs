@@ -527,6 +527,35 @@ fn captcha_ocr_reports_a_declined_reading_and_exits_one() {
 }
 
 #[test]
+fn captcha_ocr_survives_a_refusal_that_carries_candidates() {
+    struct PanelBackend;
+
+    impl uc_captcha::ocr::OcrBackend for PanelBackend {
+        fn read(&self, _image: &[u8]) -> Option<uc_captcha::ocr::OcrAnswer> {
+            Some(uc_captcha::ocr::OcrAnswer {
+                text: String::new(),
+                score: 0.0,
+                agreement: 1,
+                votes: 1,
+                share: 0.42,
+                candidates: vec!["K7XQ2".to_string(), "6B5CJ".to_string()],
+            })
+        }
+    }
+
+    let scratch = Scratch::new("ocr-candidates");
+    let image = scratch.file("captcha.png", "not really a png");
+    let tier = uc_captcha::ocr::LocalOcrTier::with_backend(
+        uc_captcha::ocr::OcrConfig::default(),
+        Box::new(PanelBackend),
+    );
+
+    let code = captcha_ocr(&image, true, &[], &tier).expect("read");
+
+    assert_eq!(code, 1, "a refusal is still a refusal");
+}
+
+#[test]
 fn captcha_ocr_refuses_an_answer_the_form_already_rejected() {
     let scratch = Scratch::new("ocr-rejected");
     let image = scratch.file("captcha.png", "not really a png");
