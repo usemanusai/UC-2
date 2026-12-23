@@ -88,7 +88,7 @@ the Tkinter surface, or scripts that were never part of the engine.
 Tests: 745 across 40 suites (196 browser, 129 core, 111 math, 85 env,
 59 integrations, 57 CLI, 41 captcha, 30 reporting, 13 converters, 11 personas,
 8 kernel, 5 fuzz); the Python parity layer adds its own under `tests/`,
-1,337 cases over the whole reference tree.
+1,382 cases over the whole reference tree.
 `cargo test` is green, as are `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings`.
 
