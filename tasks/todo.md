@@ -440,3 +440,68 @@ flowchart TB
 - **What the remaining 7 dispatcher lines are:** the argument lines of two `tracing::error!` calls (tracing evaluates format arguments lazily, so they never register as executed) and the `None` arm of the two `if let Some(stats)` guards, which the public API cannot reach because `with_stats` only ever sets a store. Neither is a behavioural gap.
 - **No production defects found:** the dispatcher and the error modules behaved exactly as documented; the only correction during the pass was to the test expectation for `zip::result::ZipError::FileNotFound`, whose real message is "specified file not found in archive".
 - **Out of scope by project isolation:** the ARTEX README has no `INSERT INTO mcp_servers` (verified across all history), so the claim that it documents one is wrong; correcting that documentation belongs to an ARTEX thread, not this one.
+
+---
+
+### Section 9: 200-Personality Catalogue Across Both Persona Engines (Completed: 2026-12-23 07:45)
+
+- [x] 9.1 Audited the existing persona surface before writing anything: `engine/personas/persona_generator.py` (4 temperaments, 4 devices, 15 professions, circadian bands, beta/lognormal/gauss sampling, clamps), its Rust port `uc-personas::generator`, the `uc persona` CLI, and the `HumanJitter` / `OpenRouterIntegration` consumers.
+- [x] 9.2 Added `engine/personas/personalities.py`: 200 named archetypes (50 per temperament, all four devices represented), each with a profession, a habit, and 11 trait multipliers, plus `validate_catalogue()`, `personality_by_id()`, and `personality_ids()`.
+- [x] 9.3 Extended the generator with `generate(personality_id=...)`, `generate_seeded(seed, hour, personality_id)`, `generate_at(hour, rng, personality_id)`, `personalities()`, and `personality()`. Trait multipliers bias the existing distributions, every clamp is unchanged, night hours double the weight of `sleepy_fatigued` archetypes, and the backstory now quotes the habit.
+- [x] 9.4 Generated the Rust mirror `uc-personas::personalities` from the Python source with `scripts/generate_personalities_rs.py` (including `--check`), added `PersonalityIdentity` to `Persona`, pinned-generation entry points, and the same weighted selection.
+- [x] 9.5 Extended `uc persona` with `--personality <id>` and `--list` (table and JSON), plus an explicit error for unknown ids.
+- [x] 9.6 Tests: 18 Python cases in `tests/engine/personas/test_personalities.py` (catalogue invariants, drift guard against the generated Rust file, clamps for all 200, night weighting, pinned reproducibility) and 4 new Rust cases; updated the CLI test signature and the reading-multiplier floor that the new trait multipliers legitimately lower.
+- [x] 9.7 Docs parity: README persona section and command table, `rust/README.md`, `rust/PARITY.md` row, and the `export_architecture.py` persona flow diagram.
+- [x] 9.8 Verified: `python -m unittest tests.engine.personas.*` 22 passed, `cargo test -p uc-personas` 11 passed, `cargo test -p uc-cli` 57 passed, `uc persona --list` prints 200 rows, `uc persona --personality night_shift_nurse --seed 5 --hour 3` renders the pinned persona, and an unknown id errors out.
+
+#### Architectural Integration Diagram — Section 9
+
+```mermaid
+flowchart TB
+  classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+  classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+  classDef verified fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+  subgraph Pre_Existing_Engines ["Pre-Existing Persona Engines (Reused - Not Reinvented)"]
+    PY["engine/personas/persona_generator.py<br/>circadian bands, beta, lognormal, gauss, clamps"];
+    RS["uc-personas::generator<br/>Rust port of the same distributions"];
+    JIT["human_jitter.py and OpenRouterIntegration<br/>existing persona consumers"];
+    CLI["uc persona<br/>existing seed and hour flags"];
+  end
+  subgraph Added_Section_9 ["Added in Section 9"]
+    CAT["engine/personas/personalities.py<br/>200 archetypes, 50 per temperament"];
+    GEN["scripts/generate_personalities_rs.py<br/>renders the Rust mirror, check mode guards drift"];
+    RSCAT["uc-personas::personalities<br/>generated 200-entry catalogue"];
+    PIN["Pinned generation<br/>generate and generate_seeded with a personality id"];
+    LIST["uc persona --list and --personality"];
+  end
+  subgraph Verification ["Verification Gate"]
+    V1["python unittest personas<br/>22 passed"];
+    V2["cargo test -p uc-personas<br/>11 passed"];
+    V3["cargo test -p uc-cli<br/>57 passed"];
+    V4["CLI smoke<br/>200 rows, pinned persona, unknown id error"];
+  end
+  CAT -->|"rendered into"| GEN;
+  GEN -->|"writes"| RSCAT;
+  CAT -->|"selected by"| PIN;
+  RSCAT -->|"selected by"| PIN;
+  PIN -->|"biases distributions of"| PY;
+  PIN -->|"biases distributions of"| RS;
+  PY -->|"feeds"| JIT;
+  RS -->|"feeds"| JIT;
+  PIN -->|"exposed through"| LIST;
+  LIST -->|"extends"| CLI;
+  V1 -->|"covers"| CAT;
+  V2 -->|"covers"| RSCAT;
+  V3 -->|"covers"| LIST;
+  V4 -->|"proves"| LIST;
+  class PY,RS,JIT,CLI existing;
+  class CAT,GEN,RSCAT,PIN,LIST added;
+  class V1,V2,V3,V4 verified;
+```
+
+#### Section 9 Review Summary
+
+- **Existing code reused (95% rule):** no new engine was written. The 200 archetypes bias the distributions that already existed in `persona_generator.py` and `uc-personas::generator`; the clamps, the circadian bands, the four temperaments, the four device profiles, the backstory composer, and the `HumanJitter` consumer contract are untouched. The only new production files are the catalogue and its generated Rust mirror.
+- **Single source of truth:** the Python catalogue is canonical and `scripts/generate_personalities_rs.py` renders the Rust file, following the `heuristics_data` precedent. A Python test re-renders and compares, so the two engines cannot drift.
+- **Contract changes, stated plainly:** `Persona` gains a `personality` block (`id`, `label`, `habit`) in both engines, and the backstory gains one habit sentence. The Rust reading-multiplier floor moved from 0.36 to 0.20 because personality traits legitimately scale reading pace below the old temperament-only minimum; no other assertion was relaxed.
+- **Impact and verification:** 200 personalities, 50 per temperament, unique ids and labels, every device represented; all 200 generate inside every clamp; night hours push `sleepy_fatigued` above 40 percent of draws against under 35 percent at 10:00.

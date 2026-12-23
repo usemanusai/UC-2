@@ -81,7 +81,12 @@ cap and is preferred; `--html-only` opts into the smaller one.
 
 `uc-personas` builds a persona — device class, temperament, profession,
 keystroke dynamics, mouse dynamics, cognitive latencies — anchored to the hour
-of the day, and every interaction is derived from it:
+of the day, and every interaction is derived from it. Each persona is drawn
+from a catalogue of 200 named personalities (`night_shift_nurse`,
+`forensic_accountant`, `weekend_forager`, …), each carrying its own profession,
+pointing device, habit, and trait multipliers that bias the sampled parameters;
+`uc persona --list` prints the catalogue and `uc persona --personality <id>`
+pins one:
 
 - **Cursor**: cubic Bézier path between the two points with randomized control
   offsets, sampled with 1–5 ms pauses, plus a 5% misclick-and-correct branch
@@ -327,7 +332,7 @@ Every command speaks `--json` where a machine-readable answer is useful.
 | `uc tda points.json` | Vietoris–Rips persistence summary for a point cloud |
 | `uc entropy <project-root> [--json]` | AICC, CDE, graph/Laplacian energy, coupling scores, refactoring verdict |
 | `uc fingerprint [--seed N]` | Gaussian-copula behavioural fingerprint |
-| `uc persona [--seed N] [--hour H]` | Circadian persona: keystroke, mouse, latency parameters |
+| `uc persona [--seed N] [--hour H] [--personality ID] [--list]` | Circadian persona from the 200-entry personality catalogue, or the catalogue itself |
 | `uc crypto encrypt\|decrypt\|derive` | AES-256-GCM envelope and Argon2id derivation |
 
 ### Selector and model discovery

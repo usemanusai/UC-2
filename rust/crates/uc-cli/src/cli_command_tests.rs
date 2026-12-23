@@ -106,10 +106,40 @@ fn fingerprint_and_persona_are_deterministic_for_a_seed() {
     fingerprint(Some(11)).expect("seeded fingerprint");
     fingerprint(None).expect("random fingerprint");
 
-    persona(Some(7), Some(9), true).expect("seeded persona json");
-    persona(Some(7), None, false).expect("seeded persona text");
-    persona(None, Some(3), true).expect("hour persona");
-    persona(None, None, false).expect("random persona");
+    persona(Some(7), Some(9), None, false, true).expect("seeded persona json");
+    persona(Some(7), None, None, false, false).expect("seeded persona text");
+    persona(None, Some(3), None, false, true).expect("hour persona");
+    persona(None, None, None, false, false).expect("random persona");
+}
+
+#[test]
+fn persona_catalogue_lists_and_pins_personalities() {
+    persona(None, None, None, true, false).expect("catalogue table");
+    persona(None, None, None, true, true).expect("catalogue json");
+    persona(
+        Some(4),
+        Some(21),
+        Some("night_shift_nurse".to_string()),
+        false,
+        true,
+    )
+    .expect("pinned persona json");
+    persona(
+        None,
+        Some(21),
+        Some("night_shift_nurse".to_string()),
+        false,
+        false,
+    )
+    .expect("pinned persona text");
+    assert!(persona(
+        None,
+        None,
+        Some("not_a_personality".to_string()),
+        false,
+        true
+    )
+    .is_err());
 }
 
 // ── Crypto commands ───────────────────────────────────────────────────────

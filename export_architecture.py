@@ -147,8 +147,10 @@ graph TD
     Trigger["Trigger: Per-Session Linguistic Chameleon Jitter"] --> Time["Local Circadian Clock: Get hour of day"]
     Time --> Scale["Scale Alertness Level (Hour: 0-23)"]
     Scale --> Setup["Combine combinatorial pools: Names, Device Hardware, Professions"]
-    Setup --> Profile["Determine Profile: Rushed, Meticulous, Fatigue, Distracted"]
-    Profile --> Dist["Apply Bio-inspired Statistical Distributions"]
+    Setup --> Catalogue["Select Personality Archetype: 200-entry catalogue, tired entries weighted at night"]
+    Catalogue --> Profile["Determine Profile: Rushed, Meticulous, Fatigue, Distracted"]
+    Profile --> Traits["Apply Archetype Trait Multipliers: WPM, hesitation, error, overshoot, tremor"]
+    Traits --> Dist["Apply Bio-inspired Statistical Distributions"]
 
     subgraph Dist["Bio-inspired Parameter Distributions"]
         WPM["WPM Typing Speed: Skewed Beta Distribution"]

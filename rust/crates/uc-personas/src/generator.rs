@@ -6,6 +6,8 @@ use rand::{Rng, SeedableRng};
 use rand_distr::{Distribution, LogNormal, Normal};
 use serde::{Deserialize, Serialize};
 
+use crate::personalities::{Personality, PERSONALITIES};
+
 /// Keystroke envelope emitted with every persona, in milliseconds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeystrokeDynamics {
@@ -37,12 +39,25 @@ pub struct CognitiveLatencies {
     pub post_completion_pause: f64,
 }
 
+/// The catalogue personality a persona was built from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PersonalityIdentity {
+    /// Stable snake_case identifier.
+    pub id: String,
+    /// Human-readable display name.
+    pub label: String,
+    /// Habit quoted in the backstory.
+    pub habit: String,
+}
+
 /// A fully populated behavioural persona.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Persona {
     /// Temperament label (`impatient_rushed`, `precise_meticulous`, ...).
     #[serde(rename = "type")]
     pub temperament: String,
+    /// Personality archetype the persona was built from.
+    pub personality: PersonalityIdentity,
     /// Display name.
     pub name: String,
     /// Natural-language backstory.
@@ -210,7 +225,7 @@ impl StealthPersonaGenerator {
         "Flores",
     ];
 
-    /// Professions used for identity selection.
+    /// Professions used when a persona is generated without a catalogue entry.
     pub const PROFESSIONS: [&'static str; 15] = [
         "Accountant",
         "Software Engineer",
@@ -309,6 +324,16 @@ impl StealthPersonaGenerator {
         },
     ];
 
+    /// The full personality catalogue.
+    pub fn personalities() -> &'static [Personality] {
+        &PERSONALITIES
+    }
+
+    /// Look one catalogue entry up by id.
+    pub fn personality(id: &str) -> Option<&'static Personality> {
+        PERSONALITIES.iter().find(|entry| entry.id == id)
+    }
+
     /// Generate a persona for the current local hour of the machine clock.
     pub fn generate() -> Persona {
         let hour = Local::now().hour();
@@ -333,46 +358,102 @@ impl StealthPersonaGenerator {
         Self::generate_at(hour, &mut rng)
     }
 
+    /// Generate a persona pinned to `personality_id` for the current local hour.
+    ///
+    /// Returns `None` when the id is not in the catalogue.
+    pub fn generate_with_personality(personality_id: &str) -> Option<Persona> {
+        let personality = Self::personality(personality_id)?;
+        let mut rng = rand::rng();
+        Some(Self::build(Local::now().hour(), &mut rng, personality))
+    }
+
+    /// Reproducible variant of [`Self::generate_with_personality`].
+    pub fn generate_seeded_with_personality(
+        seed: u64,
+        hour: u32,
+        personality_id: &str,
+    ) -> Option<Persona> {
+        let personality = Self::personality(personality_id)?;
+        let mut rng = StdRng::seed_from_u64(seed);
+        Some(Self::build(hour, &mut rng, personality))
+    }
+
+    /// Reproducible pinned persona for the current local hour.
+    pub fn generate_seeded_now_with_personality(
+        seed: u64,
+        personality_id: &str,
+    ) -> Option<Persona> {
+        Self::generate_seeded_with_personality(seed, Local::now().hour(), personality_id)
+    }
+
+    /// Pinned persona for an explicit local `hour` with fresh entropy.
+    pub fn generate_for_hour_with_personality(hour: u32, personality_id: &str) -> Option<Persona> {
+        let personality = Self::personality(personality_id)?;
+        let mut rng = rand::rng();
+        Some(Self::build(hour % 24, &mut rng, personality))
+    }
+
     /// Generate a persona for an explicit local `hour` (0..=23).
     pub fn generate_at<R: Rng + ?Sized>(hour: u32, rng: &mut R) -> Persona {
         let now_hour = hour % 24;
         let circadian_alertness = circadian_alertness(now_hour, rng);
+        let personality = select_personality(circadian_alertness, rng);
+        Self::build(now_hour, rng, personality)
+    }
+
+    /// Generate a persona for an explicit local `hour` pinned to `personality_id`.
+    pub fn generate_at_with_personality<R: Rng + ?Sized>(
+        hour: u32,
+        rng: &mut R,
+        personality_id: &str,
+    ) -> Option<Persona> {
+        let personality = Self::personality(personality_id)?;
+        Some(Self::build(hour % 24, rng, personality))
+    }
+
+    fn build<R: Rng + ?Sized>(
+        now_hour: u32,
+        rng: &mut R,
+        personality: &'static Personality,
+    ) -> Persona {
+        let circadian_alertness = circadian_alertness(now_hour, rng);
+        let traits = personality.traits;
+
+        let temperament = Self::COGNITIVE_TEMPERAMENTS
+            .iter()
+            .find(|entry| entry.label == personality.temperament)
+            .expect("catalogue temperament is one of COGNITIVE_TEMPERAMENTS");
+        let device = Self::DEVICE_TYPES
+            .iter()
+            .find(|entry| entry.device_type == personality.device)
+            .expect("catalogue device is one of DEVICE_TYPES");
 
         let first_name = pick(&Self::FIRST_NAMES, rng);
         let last_name = pick(&Self::LAST_NAMES, rng);
-        let profession = pick(&Self::PROFESSIONS, rng);
-        let device = pick(&Self::DEVICE_TYPES, rng);
+        let profession = personality.profession;
 
-        let temperament_index = if circadian_alertness < 0.70 {
-            // Late-night runs skew towards the "sleepy_fatigued" temperament.
-            let index = rng.random_range(0..6);
-            if index >= 4 {
-                2
-            } else {
-                index
-            }
-        } else {
-            rng.random_range(0..Self::COGNITIVE_TEMPERAMENTS.len())
-        };
-        let temperament = &Self::COGNITIVE_TEMPERAMENTS[temperament_index];
-
-        let backstory = synthesize_backstory(
+        let backstory = synthesize_personality_backstory(
             first_name,
             last_name,
             profession,
             temperament.label,
             device.device_type,
             now_hour,
+            personality.habit,
         );
 
         let (wpm_low, wpm_high) = temperament.wpm_bounds;
         let wpm_beta = beta_variate(2.5, 2.5, rng);
         let base_wpm = wpm_low as f64 + (wpm_high - wpm_low) as f64 * wpm_beta;
-        let wpm = ((base_wpm * (0.85 + 0.15 * circadian_alertness)) as i64).clamp(25, 120);
+        let wpm =
+            ((base_wpm * (0.85 + 0.15 * circadian_alertness) * traits.wpm) as i64).clamp(25, 120);
 
         let base_hesitation = lognormal(-2.7, 0.55, rng);
         let hesitation = round_to(
-            (base_hesitation * temperament.hesitation_scale * (1.5 - 0.5 * circadian_alertness))
+            (base_hesitation
+                * temperament.hesitation_scale
+                * (1.5 - 0.5 * circadian_alertness)
+                * traits.hesitation)
                 .clamp(0.01, 0.35),
             4,
         );
@@ -383,11 +464,12 @@ impl StealthPersonaGenerator {
         } else {
             1.0
         };
-        let curve_offset =
-            ((offset_base * device.offset_scale * curve_multiplier) as i64).clamp(20, 300);
+        let curve_offset = ((offset_base * device.offset_scale * curve_multiplier * traits.curve)
+            as i64)
+            .clamp(20, 300);
 
         let scroll_beta = beta_variate(2.0, 2.0, rng);
-        let mut scroll_aggressiveness = 0.1 + 0.85 * scroll_beta;
+        let mut scroll_aggressiveness = (0.1 + 0.85 * scroll_beta) * traits.scroll;
         if temperament.label == "impatient_rushed" {
             scroll_aggressiveness *= 1.25;
         } else if temperament.label == "sleepy_fatigued" {
@@ -395,21 +477,28 @@ impl StealthPersonaGenerator {
         }
         let scroll_aggressiveness = round_to(scroll_aggressiveness.clamp(0.05, 0.98), 3);
 
-        let overshoot_prob =
-            device.overshoot_base * temperament.overshoot_scale * uniform(0.8, 1.2, rng);
+        let overshoot_prob = device.overshoot_base
+            * temperament.overshoot_scale
+            * uniform(0.8, 1.2, rng)
+            * traits.overshoot;
         let overshoot_probability = round_to(overshoot_prob.clamp(0.01, 0.50), 3);
 
         let mistake_log = lognormal(-3.2, 0.6, rng);
-        let mistake_rate =
-            mistake_log * temperament.error_scale * (1.4 - 0.4 * circadian_alertness);
+        let mistake_rate = mistake_log
+            * temperament.error_scale
+            * (1.4 - 0.4 * circadian_alertness)
+            * traits.error;
         let mistake_rate = round_to(mistake_rate.clamp(0.005, 0.18), 4);
 
-        let focus_slip_prob = uniform(0.01, 0.06, rng) * temperament.focus_slip_scale;
+        let focus_slip_prob =
+            uniform(0.01, 0.06, rng) * temperament.focus_slip_scale * traits.focus_slip;
         let focus_slips = round_to(focus_slip_prob.clamp(0.002, 0.20), 4);
 
         let (reading_low, reading_high) = temperament.reading_multiplier_bounds;
         let reading_delay_multiplier = round_to(
-            uniform(reading_low, reading_high, rng) * (1.4 - 0.4 * circadian_alertness),
+            uniform(reading_low, reading_high, rng)
+                * (1.4 - 0.4 * circadian_alertness)
+                * traits.reading,
             2,
         );
 
@@ -425,15 +514,19 @@ impl StealthPersonaGenerator {
         let error_correction_delay =
             (uniform(320.0, 780.0, rng) * (1.3 - 0.3 * circadian_alertness)) as i64;
 
-        let jerk_minimization_factor = round_to(uniform(0.5, 0.95, rng), 3);
-        let micro_tremor_amplitude =
-            round_to(uniform(device.jitter_min, device.jitter_max, rng), 2);
+        let jerk_minimization_factor =
+            round_to((uniform(0.5, 0.95, rng) * traits.jerk).clamp(0.30, 0.99), 3);
+        let micro_tremor_amplitude = round_to(
+            (uniform(device.jitter_min, device.jitter_max, rng) * traits.tremor).clamp(0.10, 4.0),
+            2,
+        );
 
         let submovement_count = if curve_offset > 120 || temperament.label == "precise_meticulous" {
             rng.random_range(2..=3)
         } else {
             1
         };
+        let submovement_count = (submovement_count + traits.submovement).clamp(1, 3);
 
         let focus_to_type_delay = round_to(
             uniform(0.18, 0.75, rng)
@@ -450,6 +543,11 @@ impl StealthPersonaGenerator {
 
         Persona {
             temperament: temperament.label.to_string(),
+            personality: PersonalityIdentity {
+                id: personality.id.to_string(),
+                label: personality.label.to_string(),
+                habit: personality.habit.to_string(),
+            },
             name: format!("{first_name} {last_name}"),
             backstory,
             wpm,
@@ -477,6 +575,29 @@ impl StealthPersonaGenerator {
             },
         }
     }
+}
+
+/// Pick a catalogue entry, doubling the weight of tired personalities at night.
+fn select_personality<R: Rng + ?Sized>(alertness: f64, rng: &mut R) -> &'static Personality {
+    if alertness < 0.70 {
+        let weight = |entry: &Personality| {
+            if entry.temperament == "sleepy_fatigued" {
+                2.0
+            } else {
+                1.0
+            }
+        };
+        let total: f64 = PERSONALITIES.iter().map(weight).sum();
+        let mut roll = rng.random::<f64>() * total;
+        for entry in PERSONALITIES.iter() {
+            roll -= weight(entry);
+            if roll <= 0.0 {
+                return entry;
+            }
+        }
+        return &PERSONALITIES[PERSONALITIES.len() - 1];
+    }
+    &PERSONALITIES[rng.random_range(0..PERSONALITIES.len())]
 }
 
 /// Compose the natural-language backstory for a persona.
@@ -516,6 +637,20 @@ pub fn synthesize_backstory(
     format!(
         "{first_name} {last_name} ({profession}) is working {time_desc}, {device_context}. {first_name} {temp_desc}."
     )
+}
+
+/// Compose a backstory that also quotes the archetype's habit.
+pub fn synthesize_personality_backstory(
+    first_name: &str,
+    last_name: &str,
+    profession: &str,
+    temperament: &str,
+    device: &str,
+    hour: u32,
+    habit: &str,
+) -> String {
+    let base = synthesize_backstory(first_name, last_name, profession, temperament, device, hour);
+    format!("{base} {first_name} {habit}.")
 }
 
 /// Circadian alertness for a local hour, sampled in the same bands as Python.
@@ -640,7 +775,7 @@ mod tests {
             );
             assert!((0.005..=0.18).contains(&persona.mistake_rate));
             assert!((0.002..=0.20).contains(&persona.focus_slips));
-            assert!(persona.reading_delay_multiplier >= 0.36);
+            assert!(persona.reading_delay_multiplier >= 0.20);
             assert!((1..=3).contains(&persona.mouse_dynamics.submovement_count));
             assert!(persona.keystroke_dynamics.dwell_time_range.0 > 0);
             assert!(
@@ -663,6 +798,9 @@ mod tests {
         let value = serde_json::to_value(&persona).expect("serialize");
         assert!(value.get("type").is_some());
         assert!(value.get("temperament").is_none());
+        assert!(value["personality"]["id"].is_string());
+        assert!(value["personality"]["label"].is_string());
+        assert!(value["personality"]["habit"].is_string());
         let dwell = value["keystroke_dynamics"]["dwell_time_range"]
             .as_array()
             .expect("tuple serialized as array");
@@ -708,6 +846,105 @@ mod tests {
         assert!(workday.contains("in the middle of the workday"));
         assert!(workday.contains("standard optical desk mouse"));
         assert!(workday.contains("casually browsing"));
+    }
+
+    #[test]
+    fn personality_backstory_quotes_the_habit() {
+        let backstory = synthesize_personality_backstory(
+            "Alex",
+            "Kim",
+            "Registered Nurse",
+            "sleepy_fatigued",
+            "Laptop Trackpad",
+            23,
+            "re-reads the same chart note twice",
+        );
+        assert!(backstory.ends_with("Alex re-reads the same chart note twice."));
+        assert!(backstory.contains("(Registered Nurse)"));
+    }
+
+    #[test]
+    fn catalogue_holds_two_hundred_unique_personalities() {
+        let catalogue = StealthPersonaGenerator::personalities();
+        assert_eq!(catalogue.len(), 200);
+        let mut ids: Vec<&str> = catalogue.iter().map(|entry| entry.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 200, "personality ids must be unique");
+        for entry in catalogue {
+            assert!(
+                StealthPersonaGenerator::COGNITIVE_TEMPERAMENTS
+                    .iter()
+                    .any(|temperament| temperament.label == entry.temperament),
+                "{} has an unknown temperament",
+                entry.id
+            );
+            assert!(
+                StealthPersonaGenerator::DEVICE_TYPES
+                    .iter()
+                    .any(|device| device.device_type == entry.device),
+                "{} has an unknown device",
+                entry.id
+            );
+            assert!(!entry.habit.is_empty());
+        }
+    }
+
+    #[test]
+    fn every_personality_generates_inside_the_clamps() {
+        for (index, entry) in StealthPersonaGenerator::personalities().iter().enumerate() {
+            let persona = StealthPersonaGenerator::generate_seeded_with_personality(
+                index as u64,
+                (index % 24) as u32,
+                entry.id,
+            )
+            .expect("catalogue id resolves");
+            assert_eq!(persona.personality.id, entry.id);
+            assert_eq!(persona.temperament, entry.temperament);
+            assert!((25..=120).contains(&persona.wpm), "{} wpm", entry.id);
+            assert!((0.01..=0.35).contains(&persona.hesitation), "{}", entry.id);
+            assert!((20..=300).contains(&persona.curve_offset), "{}", entry.id);
+            assert!(
+                (0.05..=0.98).contains(&persona.scroll_aggressiveness),
+                "{}",
+                entry.id
+            );
+            assert!(
+                (0.01..=0.50).contains(&persona.overshoot_probability),
+                "{}",
+                entry.id
+            );
+            assert!(
+                (0.005..=0.18).contains(&persona.mistake_rate),
+                "{}",
+                entry.id
+            );
+            assert!(
+                (0.002..=0.20).contains(&persona.focus_slips),
+                "{}",
+                entry.id
+            );
+            assert!(
+                (1..=3).contains(&persona.mouse_dynamics.submovement_count),
+                "{}",
+                entry.id
+            );
+            assert!(persona.backstory.contains(entry.habit), "{}", entry.id);
+        }
+    }
+
+    #[test]
+    fn pinned_personalities_are_reproducible_and_unknown_ids_are_rejected() {
+        let first =
+            StealthPersonaGenerator::generate_seeded_with_personality(9, 21, "night_shift_nurse")
+                .expect("known id");
+        let second =
+            StealthPersonaGenerator::generate_seeded_with_personality(9, 21, "night_shift_nurse")
+                .expect("known id");
+        assert_eq!(first, second);
+        assert_eq!(first.personality.label, "Night-Shift Nurse");
+        assert!(StealthPersonaGenerator::generate_seeded_with_personality(9, 21, "nope").is_none());
+        assert!(StealthPersonaGenerator::personality("nope").is_none());
     }
 
     #[test]
