@@ -34,6 +34,11 @@ What this module adds on top of the raw engine is the CAPTCHA half:
 * **Text normalisation and a confidence gate.** OCR output is reduced to
   alphanumerics, and a reading below ``min_confidence`` is reported as ``None``
   so the caller falls through to the Claude proxy instead of typing a guess.
+* **Optional consensus.** ``UC_OCR_CONSENSUS=1`` runs the whole ladder and
+  accepts an answer only when the two best variants agree; a disagreement is
+  reported as no reading, so the next solver tries instead of a wrong answer
+  being typed. It costs the full ladder (~80 ms) rather than one variant, which
+  is why it is off by default: this tier is a fallback, and declining is cheap.
 
 Configuration is read from the environment at first use:
 
@@ -44,6 +49,7 @@ Configuration is read from the environment at first use:
 ``UC_OCR_EARLY_EXIT_SCORE``  stop the ladder at this score (default ``0.90``)
 ``UC_OCR_MODEL_TYPE``        ``lite`` selects RapidOCRLite's bundled weights
 ``UC_OCR_TEXT_SCORE``        engine-side box score floor (default ``0.0``)
+``UC_OCR_CONSENSUS``         ``1`` requires two variants to agree (default off)
 ===========================  ===========================================
 """
 
@@ -66,12 +72,14 @@ ENV_MIN_CONFIDENCE = "UC_OCR_MIN_CONFIDENCE"
 ENV_EARLY_EXIT_SCORE = "UC_OCR_EARLY_EXIT_SCORE"
 ENV_MODEL_TYPE = "UC_OCR_MODEL_TYPE"
 ENV_TEXT_SCORE = "UC_OCR_TEXT_SCORE"
+ENV_CONSENSUS = "UC_OCR_CONSENSUS"
 
 #: Defaults, matching the module docstring.
 DEFAULT_MIN_CONFIDENCE = 0.62
 DEFAULT_EARLY_EXIT_SCORE = 0.90
 DEFAULT_MODE = "line"
 DEFAULT_TEXT_SCORE = 0.0
+DEFAULT_CONSENSUS = False
 
 #: Variant ladder, in the order it is tried. ``raw`` wins most of the time and
 #: is the cheapest, so it goes first; the rest only run when it is unconvincing.
@@ -87,6 +95,8 @@ class OcrReading:
     variant: str
     mode: str
     elapsed_ms: float
+    #: How many variants produced this answer (2 when consensus confirmed it).
+    agreement: int = 1
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -95,6 +105,7 @@ class OcrReading:
             "variant": self.variant,
             "mode": self.mode,
             "elapsed_ms": round(self.elapsed_ms, 1),
+            "agreement": self.agreement,
         }
 
 
@@ -194,6 +205,7 @@ class LocalOcrEngine:
         early_exit_score: Optional[float] = None,
         model_type: Optional[str] = None,
         text_score: Optional[float] = None,
+        consensus: Optional[bool] = None,
         variants: Sequence[str] = VARIANTS,
         engine: Any = None,
     ) -> None:
@@ -216,6 +228,11 @@ class LocalOcrEngine:
             text_score
             if text_score is not None
             else _env_float(ENV_TEXT_SCORE, DEFAULT_TEXT_SCORE)
+        )
+        self.consensus = (
+            consensus
+            if consensus is not None
+            else os.getenv(ENV_CONSENSUS, "").strip().lower() in ("1", "true", "yes", "on")
         )
         self.variants = tuple(variants)
         self._engine = engine
@@ -300,7 +317,7 @@ class LocalOcrEngine:
             return None
 
         started = time.monotonic()
-        best: Optional[OcrReading] = None
+        readings: List[OcrReading] = []
         for variant in self.variants:
             try:
                 with self._lock:
@@ -311,34 +328,60 @@ class LocalOcrEngine:
             text = normalize_captcha_text(raw_text)
             if not text:
                 continue
-            reading = OcrReading(
-                text=text,
-                score=score,
-                variant=variant,
-                mode=self.mode,
-                elapsed_ms=(time.monotonic() - started) * 1000.0,
+            readings.append(
+                OcrReading(
+                    text=text,
+                    score=score,
+                    variant=variant,
+                    mode=self.mode,
+                    elapsed_ms=(time.monotonic() - started) * 1000.0,
+                )
             )
-            if best is None or reading.score > best.score:
-                best = reading
-            if score >= self.early_exit_score:
+            # Consensus needs the whole ladder; without it the first convincing
+            # variant is enough, which is what keeps the common case at ~20 ms.
+            if not self.consensus and score >= self.early_exit_score:
                 break
 
-        if best is None:
+        if not readings:
             logger.info("[LocalOCR] no text found in any variant")
             return None
+
+        best = max(readings, key=lambda reading: reading.score)
+        if self.consensus and len(readings) >= 2:
+            runner_up = max(
+                (reading for reading in readings if reading is not best),
+                key=lambda reading: reading.score,
+            )
+            if runner_up.text.lower() != best.text.lower():
+                logger.info(
+                    "[LocalOCR] variants disagree (%r vs %r); deferring to the next solver",
+                    best.text,
+                    runner_up.text,
+                )
+                return None
+            best = OcrReading(
+                text=best.text,
+                score=best.score,
+                variant=best.variant,
+                mode=best.mode,
+                elapsed_ms=best.elapsed_ms,
+                agreement=2,
+            )
+
         if best.score < self.min_confidence:
             logger.info(
-                "[LocalOCR] %r scored %.2f, below the %.2f gate; deferring to the proxy",
+                "[LocalOCR] %r scored %.2f, below the %.2f gate; deferring to the next solver",
                 best.text,
                 best.score,
                 self.min_confidence,
             )
             return None
         logger.info(
-            "[LocalOCR] %r (score %.2f, variant %s, %.0f ms)",
+            "[LocalOCR] %r (score %.2f, variant %s, agreement %d, %.0f ms)",
             best.text,
             best.score,
             best.variant,
+            best.agreement,
             best.elapsed_ms,
         )
         return best
@@ -408,6 +451,7 @@ def describe() -> Dict[str, Any]:
         "model_type": engine.model_type or "default",
         "min_confidence": engine.min_confidence,
         "early_exit_score": engine.early_exit_score,
+        "consensus": engine.consensus,
         "variants": list(engine.variants),
         "build_error": engine.build_error,
     }
