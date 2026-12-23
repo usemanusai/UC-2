@@ -463,60 +463,16 @@ impl CommandOcrBackend {
     }
 
     /// Parse a child's stdout: JSON first, then a bare first line.
+    ///
+    /// Output that *is* JSON is only ever read as JSON: a document without a
+    /// usable reading means no reading, never the document itself as a bare line.
     pub fn parse(stdout: &str) -> Option<OcrAnswer> {
         let trimmed = stdout.trim();
         if trimmed.is_empty() {
             return None;
         }
         if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-            let text = value.get("text").and_then(Value::as_str).unwrap_or("");
-            let score = value.get("score").and_then(Value::as_f64).unwrap_or(1.0);
-            let agreement = value
-                .get("agreement")
-                .and_then(Value::as_u64)
-                .unwrap_or(1)
-                .max(1) as u32;
-            let votes = value
-                .get("votes")
-                .and_then(Value::as_u64)
-                .unwrap_or(agreement as u64)
-                .max(1) as u32;
-            let share = value.get("share").and_then(Value::as_f64).unwrap_or(1.0);
-            let candidates: Vec<String> = value
-                .get("candidates")
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|item| match item {
-                            // Both shapes are accepted: the child prints objects
-                            // with their evidence, and a foreign CLI may print
-                            // plain strings.
-                            Value::String(text) => Some(text.clone()),
-                            other => other
-                                .get("text")
-                                .and_then(Value::as_str)
-                                .map(str::to_string),
-                        })
-                        .filter(|text| !text.trim().is_empty())
-                        .take(MAX_CANDIDATES)
-                        .collect()
-                })
-                .unwrap_or_default();
-            // A refusal still carries the panel's shortlist, which is the whole
-            // point of reporting it: the caller can hand those strings to a model
-            // instead of asking it to read the image blind.
-            if text.is_empty() && candidates.is_empty() {
-                return None;
-            }
-            return Some(OcrAnswer {
-                text: text.to_string(),
-                score,
-                agreement,
-                votes,
-                share,
-                candidates,
-            });
+            return CommandOcrBackend::from_document(&value);
         }
         let line = trimmed.lines().next().unwrap_or("").trim();
         if line.is_empty() {
@@ -524,6 +480,76 @@ impl CommandOcrBackend {
         } else {
             Some(OcrAnswer::new(line, 1.0))
         }
+    }
+
+    /// Parse stdout only when it is a JSON reading document.
+    ///
+    /// Used for a child that exited non-zero: the reference CLI prints a refusal
+    /// document — no text, but the panel's shortlist — and then exits 1, so the
+    /// exit code alone cannot decide that the output is worthless. A crash also
+    /// exits non-zero, and its output is not JSON, so it is still discarded.
+    pub fn parse_json(stdout: &str) -> Option<OcrAnswer> {
+        let trimmed = stdout.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        match serde_json::from_str::<Value>(trimmed) {
+            Ok(value) => CommandOcrBackend::from_document(&value),
+            Err(_) => None,
+        }
+    }
+
+    /// Turn a JSON reading document into an answer, or `None` when it holds no
+    /// text and no candidates.
+    fn from_document(value: &Value) -> Option<OcrAnswer> {
+        let text = value.get("text").and_then(Value::as_str).unwrap_or("");
+        let score = value.get("score").and_then(Value::as_f64).unwrap_or(1.0);
+        let agreement = value
+            .get("agreement")
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+            .max(1) as u32;
+        let votes = value
+            .get("votes")
+            .and_then(Value::as_u64)
+            .unwrap_or(agreement as u64)
+            .max(1) as u32;
+        let share = value.get("share").and_then(Value::as_f64).unwrap_or(1.0);
+        let candidates: Vec<String> = value
+            .get("candidates")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| match item {
+                        // Both shapes are accepted: the child prints objects
+                        // with their evidence, and a foreign CLI may print
+                        // plain strings.
+                        Value::String(text) => Some(text.clone()),
+                        other => other
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    })
+                    .filter(|text| !text.trim().is_empty())
+                    .take(MAX_CANDIDATES)
+                    .collect()
+            })
+            .unwrap_or_default();
+        // A refusal still carries the panel's shortlist, which is the whole
+        // point of reporting it: the caller can hand those strings to a model
+        // instead of asking it to read the image blind.
+        if text.is_empty() && candidates.is_empty() {
+            return None;
+        }
+        Some(OcrAnswer {
+            text: text.to_string(),
+            score,
+            agreement,
+            votes,
+            share,
+            candidates,
+        })
     }
 }
 
@@ -550,10 +576,10 @@ impl OcrBackend for CommandOcrBackend {
         let deadline = Instant::now() + self.timeout;
         loop {
             match child.try_wait() {
-                Ok(Some(status)) => {
-                    if !status.success() {
-                        return None;
-                    }
+                Ok(Some(_status)) => {
+                    // The exit code is judged after the output is read: a refusal
+                    // is exit 1 with a usable document, a crash is exit 1 with
+                    // nothing to parse.
                     break;
                 }
                 Ok(None) => {
@@ -574,7 +600,12 @@ impl OcrBackend for CommandOcrBackend {
         }
 
         let output = child.wait_with_output().ok()?;
-        CommandOcrBackend::parse(&String::from_utf8_lossy(&output.stdout))
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if output.status.success() {
+            CommandOcrBackend::parse(&stdout)
+        } else {
+            CommandOcrBackend::parse_json(&stdout)
+        }
     }
 }
 
@@ -1502,6 +1533,28 @@ time.sleep(30)
         assert_eq!(parsed.votes, 3);
         assert_eq!(parsed.share, 0.74);
         assert_eq!(parsed.candidates, vec!["K7XQ2", "6B5CJ", "W4nQ7"]);
+    }
+
+    #[test]
+    fn a_non_zero_exit_still_yields_a_refusal_document() {
+        // The reference CLI prints the refusal and exits 1, so the document has
+        // to be read before the exit code is judged.
+        let backend = CommandOcrBackend::new(
+            r#"python -c "import sys, json; sys.stdin.read(); print(json.dumps({'text': None, 'candidates': [{'text': 'K7XQ2'}]})); sys.exit(1)""#,
+        );
+
+        let answer = backend.read(b"png").expect("a refusal document");
+
+        assert!(answer.text.is_empty());
+        assert_eq!(answer.candidates, vec!["K7XQ2"]);
+    }
+
+    #[test]
+    fn a_crash_that_exits_non_zero_yields_nothing() {
+        let crashing =
+            CommandOcrBackend::new(r#"python -c "import sys; sys.stdin.read(); sys.exit(2)""#);
+
+        assert!(crashing.read(b"png").is_none());
     }
 
     #[test]
