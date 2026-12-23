@@ -534,6 +534,10 @@ def _kill_chrome_processes_for_profile(user_data_dir: str, _subprocess=subproces
             logger.warning(f"[BrowserFactory] Linux profile cleanup failed: {e}")
 
 
+#: How long tab pruning waits for Chrome's asynchronous close to settle.
+_TAB_PRUNE_SETTLE_SECONDS = 3.0
+
+
 def _prune_tabs_to_one(driver, keep_handle=None, start_url=None) -> Optional[str]:
     """
     Robust tab-pruning helper to ensure exactly one browser tab is opened.
@@ -592,7 +596,27 @@ def _prune_tabs_to_one(driver, keep_handle=None, start_url=None) -> Optional[str
                     pruned_count += 1
                 except Exception as ce:
                     logger.warning(f"[BrowserFactory] Error closing extra tab: {ce}")
-                    
+
+        # Chrome closes tabs asynchronously and can open a late "What's New"
+        # tab after the sweep, so the handle list is polled until it settles on
+        # the stable handle instead of trusting the first close pass.
+        settle_deadline = time.monotonic() + _TAB_PRUNE_SETTLE_SECONDS
+        while time.monotonic() < settle_deadline:
+            handles = driver.window_handles
+            if stable_handle not in handles:
+                stable_handle = handles[0] if handles else stable_handle
+            extras = [h for h in handles if h != stable_handle]
+            if not extras:
+                break
+            for h in extras:
+                try:
+                    driver.switch_to.window(h)
+                    driver.close()
+                    pruned_count += 1
+                except Exception as ce:
+                    logger.warning(f"[BrowserFactory] Error closing late tab: {ce}")
+            time.sleep(0.1)
+
         # Always return focus to our single stable handle
         try:
             driver.switch_to.window(stable_handle)

@@ -79,8 +79,12 @@ class _FakeSwitchTo:
 class _FakeDriver:
     """The slice of the Selenium driver surface `_prune_tabs_to_one` uses."""
 
-    def __init__(self, handles, urls=None, script_errors=(), close_errors=()):
+    def __init__(
+        self, handles, urls=None, script_errors=(), close_errors=(), late_handle=None
+    ):
         self.window_handles = list(handles)
+        self.late_handle = late_handle
+        self.late_injected = False
         self.current = self.window_handles[0] if self.window_handles else None
         self.urls = dict(urls or {})
         self.script_errors = set(script_errors)
@@ -105,6 +109,11 @@ class _FakeDriver:
         self.closed.append(self.current)
         self.window_handles.remove(self.current)
         self.current = self.window_handles[0] if self.window_handles else None
+        if self.late_handle and not self.late_injected:
+            # Chrome can open a late tab (a "What's New" page, a restored
+            # session) after the first close pass.
+            self.late_injected = True
+            self.window_handles.append(self.late_handle)
 
 
 @pytest.fixture
@@ -812,6 +821,17 @@ def test_prune_tolerates_a_handle_that_will_not_close(no_sleep):
     assert kept == "a"
     assert driver.closed == ["c"]
     assert driver.window_handles == ["a", "b"]
+
+
+@pytest.mark.unit
+def test_prune_closes_a_tab_that_appears_after_the_sweep(no_sleep):
+    driver = _FakeDriver(["a", "b"], late_handle="late")
+
+    kept = bf._prune_tabs_to_one(driver, keep_handle="a")
+
+    assert kept == "a"
+    assert driver.window_handles == ["a"]
+    assert "late" in driver.closed
 
 
 @pytest.mark.unit
