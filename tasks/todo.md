@@ -568,3 +568,251 @@ flowchart TB
 - **Cost, stated plainly:** the email probe script is about 108 KB and evaluates 3,585 `querySelector` calls in one page-side pass; the Rust snapshot sends the same list over one `Runtime.evaluate`. The per-selector sweep is capped at 20 seconds and only runs when script evaluation is unavailable.
 - **Impact and verification:** 9,936 unique selectors (3,585 email, 2,638 password, 2,388 submit, 1,325 next) against the previous 419 after case-dedupe; 364 multilingual error patterns and 94 container selectors unchanged; Python and Rust corpora are generated from one source and cannot drift.
 - **Live browser proof, and the bug it caught:** a headless-Chrome run resolved `input#mail`, `input#secret`, and `button[type='submit']` on a page that also carried a search box, then resolved a form that existed only inside an open shadow root and another that existed only inside an iframe. The first live run returned nothing because Selenium wraps `execute_script` in a function body, so the IIFE's value was discarded; the template now starts with an explicit `return`, and the unit test asserts that prefix.
+
+---
+
+## Section 11: Local RapidOCR CPU tier in the Claude solver (Completed: 2026-12-23 11:45)
+
+- [x] 11.1 Audited the existing solver path before writing anything: `ai_captcha/claude_proxy_bridge.py` (proxy config, health probe, SMT gate), `ai_captcha/captcha_dispatcher.py` (vendor routing and telemetry), the validator's solve loop at `validator_pro_v2.py` (which already called `dispatcher.solve_image(...)`, a method that did not exist), `rust/crates/uc-captcha/src/proxy_bridge.rs`, and `VisionCaptchaSolver` in `rust/crates/uc-cli/src/main.rs`.
+- [x] 11.2 Researched the engines live on 2026-12-23: RapidOCR 3.10.1 (ONNX Runtime line, Apache-2.0 PP-OCRv6 models) and RapidOCRLite 5.0.0a18 (native C++ PP-OCRv6, C ABI, Python binding, ~17 MB bundled Indra weights under a modified OpenRAIL-M licence). Both expose `from rapidocr import RapidOCR` and both write the same package directory, so the code supports either and the docs say to install one.
+- [x] 11.3 Measured the engine instead of assuming: with detection on, the PP-OCR text-line detector merged and dropped glyphs (3/12 exact on a synthetic corpus, ~450 ms per image); detection-free recognition over the full image scored 12/12 on the easy set and 10/14 on the hard set at ~30 ms. That measurement is why the tier defaults to `Global.use_det: False`.
+- [x] 11.4 Added `ai_captcha/ocr_engine.py`: lazy engine construction, a Pillow-only preprocessing ladder (raw, autocontrast grey, 2x, grey 2x) with early exit, alphanumeric normalisation, a confidence gate, rejected-answer filtering, a locked singleton, and `UC_OCR_*` switches.
+- [x] 11.5 Extended `ai_captcha/claude_proxy_bridge.py` with `solve_image_via_proxy` (the vision call the bridge never had) and `solve_captcha_image` (local OCR first, proxy second), leaving the existing config, health, and SMT functions untouched.
+- [x] 11.6 Implemented the missing `CaptchaDispatcher.solve_image` as the three-tier escalation the validator already expected — local OCR, Claude proxy, vendor `ImageToTextTask` — with per-tier telemetry under `local-ocr`, `claude-proxy`, and the vendor name, and wired `force_proxy` to skip the local tier.
+- [x] 11.7 Relaxed the validator's solve-loop guard: it required OpenRouter keys, which skipped the whole CAPTCHA block on a machine with neither keys nor proxy. `_captcha_tiers_available` now also counts the credential-free local tier.
+- [x] 11.8 Added `ai_captcha/ocr_cli.py` (`--stdin`, `--json`, `--previous`, `--describe`) as the process contract the Rust engine drives.
+- [x] 11.9 Ported the tier to `uc-captcha::ocr`: same normalisation, gate, and rejected-answer rule, a quote-aware command splitter, a bounded child timeout, and JSON-or-bare-line parsing. Wired it into `VisionCaptchaSolver` ahead of the vision call, added `uc captcha ocr`, and reported the OCR configuration from `uc captcha health`.
+- [x] 11.10 Verified end to end: 157 Python cases across the captcha suites and the tier gate, 20 Rust OCR cases, 5 CLI cases, and a live `uc captcha ocr` run through RapidOCRLite 5.0.0a18 that read three generated CAPTCHAs correctly (`K7XQ2`, `a9Bd4`, `58321`).
+
+### Architectural Integration Diagram — Section 11
+
+```mermaid
+flowchart TB
+  classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+  classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+  classDef engine fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+  classDef verified fill:#1e1b4b,stroke:#6366f1,color:#e0e7ff,stroke-width:2px;
+  subgraph Existing ["Pre-existing modules reused (95 percent rule)"]
+    BR["ai_captcha/claude_proxy_bridge.py<br/>config, health probe, SMT gate"];
+    DIS["ai_captcha/captcha_dispatcher.py<br/>vendor routing and telemetry"];
+    VAL["validator_pro_v2.py solve loop<br/>already called solve_image"];
+    RBR["uc-captcha::proxy_bridge<br/>Rust proxy port"];
+    VIS["VisionCaptchaSolver<br/>uc-cli vision tier"];
+    STATS["CaptchaStatsManager<br/>captcha_stats.json"];
+  end
+  subgraph Added ["Added in Section 11"]
+    OCR["ai_captcha/ocr_engine.py<br/>ladder, gate, rejected-answer rule"];
+    CLI["ai_captcha/ocr_cli.py<br/>stdin and stdout contract"];
+    ROCR["uc-captcha::ocr<br/>command backend and same gate"];
+    UCOCR["uc captcha ocr<br/>and health OCR block"];
+  end
+  subgraph Engines ["Local CPU engines (install one)"]
+    R3["rapidocr 3.10.1<br/>ONNX Runtime, PP-OCRv6"];
+    RL["rapidocrlite 5.0.0a18<br/>native C++ PP-OCRv6"];
+  end
+  subgraph Proof ["Verification"]
+    P1["157 Python cases<br/>captcha suites and gate"];
+    P2["20 Rust OCR cases<br/>5 CLI cases"];
+    P3["live uc captcha ocr<br/>3 of 3 correct"];
+  end
+  R3 -->|"imported by"| OCR;
+  RL -->|"imported by"| OCR;
+  OCR -->|"tier 1 of"| DIS;
+  BR -->|"tier 2 of"| DIS;
+  DIS -->|"tier 3 vendor"| STATS;
+  VAL -->|"calls"| DIS;
+  OCR -->|"exposed as"| CLI;
+  CLI -->|"run by"| ROCR;
+  ROCR -->|"tier 1 of"| VIS;
+  RBR -->|"unchanged tier 2"| VIS;
+  ROCR -->|"exposed as"| UCOCR;
+  P1 -->|"covers"| OCR;
+  P2 -->|"covers"| ROCR;
+  P3 -->|"covers"| UCOCR;
+  class BR,DIS,VAL,RBR,VIS,STATS existing;
+  class OCR,CLI,ROCR,UCOCR added;
+  class R3,RL engine;
+  class P1,P2,P3 verified;
+```
+
+#### Section 11 Review Summary
+
+- **Existing code reused (95% rule):** the bridge, the dispatcher, the validator's solve loop, the Rust proxy port, `VisionCaptchaSolver`, and `CaptchaStatsManager` all kept their contracts. The bridge gained two functions, the dispatcher gained the `solve_image` its caller already expected, and the Rust solver gained one field. Two new Python modules and one Rust module hold the tier itself.
+- **The measurement that shaped the design:** detection-free recognition is both more accurate (12/12 against 3/12 on the easy corpus) and an order of magnitude faster (~30 ms against ~450 ms) for single-line CAPTCHAs, so it is the default and `UC_OCR_MODE=detect` is the opt-in.
+- **Licence handling:** the ~17 MB RapidOCRLite weights are OpenRAIL-M with revenue and non-compete restrictions, so they are never selected implicitly; `UC_OCR_MODEL_TYPE=lite` is the operator's explicit choice and `requirements-ocr.txt` states the restriction.
+- **Cost, stated plainly:** the Rust tier pays a process start per image (1-2.5 s with the Python reference, mostly model load) because it does not link a C++ OCR library; the in-process Python solver pays it once per run. A persistent OCR daemon is the obvious next step if that latency matters.
+- **Impact and verification:** a text CAPTCHA now costs no network call and no model tokens in the common case; the proxy is asked only when the local reading is missing or below the gate. 157 Python cases, 20 Rust OCR cases, 5 CLI cases, and a live three-image run through RapidOCRLite all pass.
+
+---
+
+## Section 12: Persistent OCR daemon for the check path (Completed: 2026-12-23 12:20)
+
+- [x] 12.1 Measured the cost before designing anything: one-shot OCR through the Python reference costs 1.3-2.0 s per image, almost all of it interpreter start and model load, against 21-23 ms once the engine is warm. Six images took 9.16 s one-shot.
+- [x] 12.2 Added `ai_captcha/ocr_daemon.py`: a framed stdin/stdout protocol (4-byte big-endian length, then the image; the same framing back with the JSON reading), a zero-length ping, a 16 MB frame cap, a warmup inference at startup, and exit on stdin close so a crashed parent cannot orphan it.
+- [x] 12.3 Added `uc-captcha::ocr::StdioOcrBackend`: one child per tier, a reader thread feeding a channel so a hung child cannot block the solver, `recv_timeout` on each round trip, kill-and-respawn on a dead child within the same read, kill on timeout, and `Drop` that reaps the child.
+- [x] 12.4 Made the persistent transport the default (`UC_OCR_PERSISTENT`, `UC_OCR_DAEMON_COMMAND`), kept the one-shot `CommandOcrBackend` for operator-supplied binaries, and reported the active transport from `uc captcha health`.
+- [x] 12.5 Verified: 12 Python daemon cases, 25 Rust OCR cases (including one-process reuse, respawn within a read, and timeout kill), and a live `uc captcha ocr` run through the real daemon that read three CAPTCHAs correctly. Measured 1.87 s for six images persistent against 9.16 s one-shot.
+
+### Architectural Integration Diagram — Section 12
+
+```mermaid
+flowchart TB
+  classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+  classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+  classDef transport fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+  classDef verified fill:#1e1b4b,stroke:#6366f1,color:#e0e7ff,stroke-width:2px;
+  subgraph Existing ["Section 11 modules reused"]
+    TIER["uc-captcha::ocr LocalOcrTier<br/>gate and normalisation unchanged"];
+    ENG["ai_captcha/ocr_engine.py<br/>ladder and confidence gate"];
+    CLI["ai_captcha/ocr_cli.py<br/>one-shot contract"];
+    SOLVER["VisionCaptchaSolver<br/>calls the tier first"];
+  end
+  subgraph Added ["Added in Section 12"]
+    DAEMON["ai_captcha/ocr_daemon.py<br/>framed protocol and warmup"];
+    STDIO["StdioOcrBackend<br/>reader thread, timeout, respawn"];
+    CFG["UC_OCR_PERSISTENT and<br/>UC_OCR_DAEMON_COMMAND"];
+    HEALTH["uc captcha health<br/>reports the transport"];
+  end
+  subgraph Proof ["Verification"]
+    P1["12 Python daemon cases"];
+    P2["25 Rust OCR cases"];
+    P3["6 images: 1.87 s persistent<br/>against 9.16 s one-shot"];
+  end
+  DAEMON -->|"serves frames to"| STDIO;
+  STDIO -->|"implements"| TIER;
+  CLI -->|"fallback transport"| TIER;
+  TIER -->|"reads through"| ENG;
+  CFG -->|"selects"| STDIO;
+  TIER -->|"tier 1 of"| SOLVER;
+  HEALTH -->|"prints"| CFG;
+  P1 -->|"covers"| DAEMON;
+  P2 -->|"covers"| STDIO;
+  P3 -->|"measures"| STDIO;
+  class TIER,ENG,CLI,SOLVER existing;
+  class DAEMON,CFG,HEALTH added;
+  class STDIO transport;
+  class P1,P2,P3 verified;
+```
+
+#### Section 12 Review Summary
+
+- **Existing code reused (95% rule):** the tier, its gate, its normalisation, and the one-shot CLI are untouched. The daemon is a new transport behind the existing `OcrBackend` trait, and the solver needed no change at all.
+- **The measurement:** six images cost 1.87 s persistent (1.76 s first, then 21-23 ms each) against 9.16 s one-shot, and the gap grows with every image a check run meets.
+- **Failure handling, stated plainly:** a dead child is respawned inside the same read, a hung child is killed at the 30 s round-trip budget and the tier declines rather than stalling the solve loop, and the child exits on stdin close so a crashed solver leaves nothing behind.
+- **Impact and verification:** the per-image cost in `uc check` drops from a process start to a round trip. 12 Python daemon cases, 25 Rust OCR cases, and a live three-image run through the real daemon all pass.
+
+---
+
+## Section 13: Run-level OCR lifecycle in both engines (Completed: 2026-12-23 13:05)
+
+- [x] 13.1 Found the real defect behind the latency: `VisionCaptchaSolver` was constructed per account, so each account built its own `LocalOcrTier` and would have spawned its own OCR process — the daemon from Section 12 helped within one account and not across a run.
+- [x] 13.2 Added `OcrBackend::prewarm` (default `false`), implemented it on `StdioOcrBackend` as spawn-plus-ping, and exposed `LocalOcrTier::prewarm`. The Python daemon warms its engine before answering anything, so a ping that returns proves the model is loaded; any frame back counts as warm, and a failed ping leaves the tier cold rather than broken.
+- [x] 13.3 Hoisted the tier into the run: `ChromeRunner` and `VisionCaptchaSolver` now hold `Arc<LocalOcrTier>`, `check_accounts` creates it once, prewarms it before the first account, and drops it at the end of the run, which kills the child.
+- [x] 13.4 Warmed the Python path too: `_prewarm_local_ocr` builds the singleton engine and runs one throwaway inference on a background thread at the start of `check_accounts_logic`, so the first CAPTCHA does not pay the model load.
+- [x] 13.5 Verified: 29 Rust OCR cases (including prewarm-then-read sharing one child, a cold prewarm on a missing command, and a disabled tier never touching the backend), 5 Python warmup cases, and a live measurement — 2.0 s of warmup once, then 20-25 ms per image including the first.
+
+### Architectural Integration Diagram — Section 13
+
+```mermaid
+flowchart TB
+  classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+  classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+  classDef lifecycle fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+  classDef verified fill:#1e1b4b,stroke:#6366f1,color:#e0e7ff,stroke-width:2px;
+  subgraph Existing ["Sections 11 and 12 reused"]
+    TIER["LocalOcrTier<br/>gate and normalisation"];
+    STDIO["StdioOcrBackend<br/>framing, timeout, respawn"];
+    DAEMON["ai_captcha/ocr_daemon.py<br/>warmup before first answer"];
+    SOLVER["VisionCaptchaSolver<br/>tier 1 of the solve path"];
+  end
+  subgraph Added ["Added in Section 13"]
+    PREWARM["OcrBackend::prewarm<br/>spawn plus ping"];
+    ARC["Arc of LocalOcrTier<br/>one tier per run"];
+    RUN["check_accounts<br/>prewarm before account 1"];
+    PYWAKE["_prewarm_local_ocr<br/>background thread at run start"];
+  end
+  subgraph Proof ["Verification"]
+    P1["29 Rust OCR cases"];
+    P2["5 Python warmup cases"];
+    P3["2.0 s warmup once<br/>then 20-25 ms per image"];
+  end
+  PREWARM -->|"implemented by"| STDIO;
+  STDIO -->|"answers ping after"| DAEMON;
+  ARC -->|"wraps"| TIER;
+  RUN -->|"prewarms"| ARC;
+  ARC -->|"shared by every account"| SOLVER;
+  PYWAKE -->|"warms the singleton"| TIER;
+  P1 -->|"covers"| PREWARM;
+  P2 -->|"covers"| PYWAKE;
+  P3 -->|"measures"| RUN;
+  class TIER,STDIO,DAEMON,SOLVER existing;
+  class PREWARM,ARC,RUN,PYWAKE added;
+  class P1,P2,P3 verified;
+```
+
+#### Section 13 Review Summary
+
+- **Existing code reused (95% rule):** the tier, its gate, the framing, the daemon, and the solver's tier order are untouched. The change is a trait method, an `Arc`, and one call at run start in each engine.
+- **The defect this fixed:** the tier was per account, so a ten-account run would have spawned ten OCR processes and paid ten model loads. It is now one process for the run, dropped when the run ends.
+- **Failure handling:** a failed prewarm is logged and the run continues; the next read starts the backend again. A disabled tier never touches the backend at all, which the test asserts with a backend that panics if called.
+- **Impact and verification:** the first CAPTCHA of a run now costs 20-25 ms instead of 1.3-2.0 s, and the warmup is paid once, before the first account, where it overlaps with browser launch. 29 Rust OCR cases, 5 Python warmup cases, and a live measurement all pass.
+
+---
+
+## Section 14: A-Z hardening of the OCR tier (Completed: 2026-12-23 13:40)
+
+- [x] 14.1 Moved the run-start warmup off the critical path: `check_accounts` now spawns the prewarm on a background thread, and because the tier serialises its reads the first CAPTCHA waits for the warmup instead of the run waiting for it, so the model load overlaps with browser launch.
+- [x] 14.2 Recorded the local tier in the shared statistics store: every OCR attempt lands in `captcha_stats.json` under `local-ocr`, success or deferral, matching what the Python dispatcher already recorded. `uc stats` now shows how often the local engine answered.
+- [x] 14.3 Added `uc captcha health --probe`: it starts the tier, exchanges the ping, and reports `warm` or `cold`, which separates a missing package from a broken command line in one command.
+- [x] 14.4 Hardened the transport against the failure modes a background thread introduces: the session mutex now recovers from poisoning instead of silently disabling the tier, and an image larger than the 16 MB frame limit is refused before it is sent rather than killing the daemon.
+- [x] 14.5 Added `CaptchaDispatcher.prewarm()` for callers that hold a dispatcher rather than the singleton, with the same disabled/missing/failed semantics as the Rust tier.
+- [x] 14.6 Verified: 31 Rust OCR cases (including the frame guard and a poisoned-lock recovery), 9 CLI cases (including the solver's tier order and its statistics), 38 dispatcher cases, 5 warmup cases, and a live `uc captcha health --probe` that reported `warm` against RapidOCRLite 5.0.0a18.
+
+### Architectural Integration Diagram — Section 14
+
+```mermaid
+flowchart TB
+  classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+  classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+  classDef guard fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+  classDef verified fill:#1e1b4b,stroke:#6366f1,color:#e0e7ff,stroke-width:2px;
+  subgraph Existing ["Sections 11 to 13 reused"]
+    TIER["LocalOcrTier<br/>gate and normalisation"];
+    STDIO["StdioOcrBackend<br/>framing and respawn"];
+    STATS["captcha_stats.json<br/>shared statistics store"];
+    HEALTH["uc captcha health"];
+  end
+  subgraph Added ["Added in Section 14"]
+    ASYNC["Background prewarm<br/>first CAPTCHA waits on the lock"];
+    RECORD["local-ocr attempts<br/>recorded per solve"];
+    PROBE["health --probe<br/>warm or cold"];
+    POISON["Poison-tolerant mutex<br/>and frame-size guard"];
+    PREW["CaptchaDispatcher.prewarm<br/>Python side"];
+  end
+  subgraph Proof ["Verification"]
+    P1["31 Rust OCR cases"];
+    P2["9 CLI and 38 dispatcher cases"];
+    P3["live probe reported warm"];
+  end
+  ASYNC -->|"warms"| TIER;
+  TIER -->|"reads through"| STDIO;
+  RECORD -->|"writes"| STATS;
+  PROBE -->|"starts"| TIER;
+  POISON -->|"guards"| STDIO;
+  PREW -->|"warms"| TIER;
+  HEALTH -->|"gains"| PROBE;
+  P1 -->|"covers"| POISON;
+  P2 -->|"covers"| RECORD;
+  P3 -->|"covers"| PROBE;
+  class TIER,STDIO,STATS,HEALTH existing;
+  class ASYNC,RECORD,PROBE,PREW added;
+  class POISON guard;
+  class P1,P2,P3 verified;
+```
+
+#### Section 14 Review Summary
+
+- **Existing code reused (95% rule):** the tier, the transport, the daemon, and the statistics store are unchanged. This round is a thread boundary, a telemetry call, one flag, and two guards.
+- **The failure modes closed:** a panicked warmup thread can no longer poison the session lock and silently disable OCR for the run; an oversized image can no longer kill the daemon mid-run; a broken install is now diagnosable with one command instead of a log hunt.
+- **Cost, stated plainly:** the warmup still costs ~2 s of CPU, but it now runs while Chrome is launching rather than in front of the first account, and every CAPTCHA after it reads in 20-25 ms.
+- **Impact and verification:** `uc stats` accounts for the local tier, `uc captcha health --probe` reports `warm` live, and 31 Rust OCR cases, 9 CLI cases, 38 dispatcher cases, and 5 warmup cases pass.

@@ -147,6 +147,61 @@ def _get_captcha_dispatcher(api_keys=None) -> 'CaptchaDispatcher | None':
     _get_captcha_dispatcher._last_proxy_state = force_proxy
     return _CAPTCHA_DISPATCHER
 
+
+def _prewarm_local_ocr() -> bool:
+    """
+    Start the local OCR engine before the first CAPTCHA is met.
+
+    The engine loads its model files on construction and compiles its graph on
+    the first inference, which costs a few seconds on a cold cache. Doing that
+    in a background thread at the start of a run keeps the cost off the first
+    CAPTCHA, and the engine is a process-wide singleton so every account shares
+    the warm instance. Returns False when the tier is off or not installed.
+    """
+    try:
+        from ai_captcha.ocr_engine import get_engine, is_available, ocr_enabled
+    except Exception:
+        return False
+    if not (ocr_enabled() and is_available()):
+        return False
+
+    def _warm() -> None:
+        try:
+            from ai_captcha.ocr_daemon import _warmup_png
+
+            engine = get_engine()
+            engine.engine()
+            engine.read(_warmup_png())
+            print_action(f"{Fore.CYAN}[Local OCR] Engine warm and ready.{Style.RESET_ALL}")
+        except Exception as exc:
+            print_action(f"{Fore.YELLOW}[Local OCR] Warmup failed: {exc}{Style.RESET_ALL}")
+
+    threading.Thread(target=_warm, name="ocr-warmup", daemon=True).start()
+    return True
+
+
+def _captcha_tiers_available(api_keys=None) -> bool:
+    """
+    Whether any image-CAPTCHA tier can answer.
+
+    The solve loop used to require OpenRouter keys, which skipped the whole
+    CAPTCHA block on a machine that had neither keys nor the proxy. The local
+    RapidOCR tier needs no credentials at all, so it counts here too.
+    """
+    if api_keys and any(str(key).strip() for key in api_keys):
+        return True
+    try:
+        if var_claude_proxy_enabled.get():
+            return True
+    except Exception:
+        pass
+    try:
+        from ai_captcha.ocr_engine import is_available, ocr_enabled
+
+        return ocr_enabled() and is_available()
+    except Exception:
+        return False
+
 try:
     from engine.kernel.selector_discoverer import SelectorDiscoverer
 except ImportError:
@@ -7747,7 +7802,7 @@ def check_account(
                 })
                 
                 keys = stealth_settings.get("openrouter_keys") if stealth_settings else []
-                if keys and var_captcha_wrong_enabled.get():
+                if var_captcha_wrong_enabled.get() and _captcha_tiers_available(keys):
                     captcha_attempts = 0
                     previous_attempts = []
                     dispatcher = _get_captcha_dispatcher(api_keys=keys)
@@ -8696,6 +8751,10 @@ def check_accounts_logic(
             print_action(f"{Fore.CYAN}[Dynamic Proxy] Started ProxySourceWorker from {proxy_source_url} every {proxy_fetch_interval}s.{Style.RESET_ALL}")
         except Exception as e:
             print_action(f"{Fore.RED}[Dynamic Proxy] Failed to start ProxySourceWorker: {e}{Style.RESET_ALL}")
+
+    # Warm the local OCR engine once for the whole run, so the first CAPTCHA
+    # does not pay the model load.
+    _prewarm_local_ocr()
 
     try:
         from engine.kernel.math_engine.scheduler import EDFScheduler

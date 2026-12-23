@@ -212,6 +212,141 @@ def test_factory_honours_the_requested_service():
     dispatcher.api.close()
 
 
+# ── Image CAPTCHAs: local OCR, proxy, vendor ────────────────────────────────
+
+
+@pytest.fixture()
+def tiers(monkeypatch):
+    """Replace the two local tiers with recorders and return their call logs."""
+    from ai_captcha import claude_proxy_bridge, ocr_engine
+
+    log = {"local": [], "proxy": []}
+    answers = {"local": None, "proxy": None}
+
+    def fake_local(image_bytes, previous=()):
+        log["local"].append((image_bytes, list(previous)))
+        return answers["local"]
+
+    def fake_proxy(image_bytes, **kwargs):
+        log["proxy"].append((image_bytes, kwargs))
+        return answers["proxy"]
+
+    monkeypatch.setattr(ocr_engine, "read_captcha", fake_local)
+    monkeypatch.setattr(claude_proxy_bridge, "solve_image_via_proxy", fake_proxy)
+    return answers, log
+
+
+def test_local_ocr_answers_before_any_network_call(tiers, stats):
+    answers, log = tiers
+    answers["local"] = "K7XQ2"
+    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher.api = _RecordingClient("vendor-token")
+
+    assert dispatcher.solve_image(b"png") == "K7XQ2"
+
+    assert log["proxy"] == []
+    assert dispatcher.api.calls == []
+    assert stats.get_stats()["service_stats"]["local-ocr"]["successes"] == 1
+
+
+def test_the_proxy_runs_when_the_local_tier_declines(tiers, stats):
+    answers, log = tiers
+    answers["proxy"] = "a9Bd4"
+    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher.api = _RecordingClient("vendor-token")
+
+    assert dispatcher.solve_image(b"png") == "a9Bd4"
+
+    assert len(log["local"]) == 1
+    assert len(log["proxy"]) == 1
+    assert dispatcher.api.calls == []
+    recorded = stats.get_stats()["service_stats"]
+    assert recorded["local-ocr"]["failures"] == 1
+    assert recorded["claude-proxy"]["successes"] == 1
+
+
+def test_the_vendor_runs_last_and_receives_base64(tiers, stats):
+    answers, log = tiers
+    dispatcher = CaptchaDispatcher("2captcha", "key")
+    dispatcher.api = _RecordingClient("vendor-token")
+
+    assert dispatcher.solve_image(b"\x89PNG") == "vendor-token"
+
+    task_type, kwargs = dispatcher.api.calls[0]
+    assert task_type == "ImageToTextTask"
+    assert kwargs["body"] == "iVBORw=="
+    assert stats.get_stats()["service_stats"]["2captcha"]["successes"] == 1
+
+
+def test_every_tier_declining_returns_none(tiers, stats):
+    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher.api = _RecordingClient(None)
+
+    assert dispatcher.solve_image(b"png") is None
+
+    recorded = stats.get_stats()["service_stats"]
+    assert recorded["local-ocr"]["failures"] == 1
+    assert recorded["claude-proxy"]["failures"] == 1
+    assert recorded["capsolver"]["failures"] == 1
+
+
+def test_rejected_answers_reach_the_local_and_proxy_tiers(tiers):
+    answers, log = tiers
+    answers["proxy"] = "b8Yh5"
+    dispatcher = CaptchaDispatcher("capsolver", "key")
+
+    dispatcher.solve_image(b"png", previous_attempts=["K7XQ2", "a9Bd4"])
+
+    assert log["local"][0][1] == ["K7XQ2", "a9Bd4"]
+    assert log["proxy"][0][1]["previous"] == ["K7XQ2", "a9Bd4"]
+
+
+def test_force_proxy_skips_the_local_tier(tiers):
+    answers, log = tiers
+    answers["proxy"] = "K7XQ2"
+    dispatcher = get_dispatcher(service="capsolver", api_key="key", force_proxy=True)
+
+    assert dispatcher.solve_image(b"png") == "K7XQ2"
+    assert log["local"] == []
+
+
+def test_the_vendor_tier_needs_a_key(tiers):
+    dispatcher = CaptchaDispatcher("capsolver", "")
+    dispatcher.api = _RecordingClient("vendor-token")
+
+    assert dispatcher.solve_image(b"png") is None
+    assert dispatcher.api.calls == []
+
+
+def test_a_vendor_dict_answer_is_unwrapped(tiers):
+    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher.api = _RecordingClient({"text": "mN4Tz"})
+
+    assert dispatcher.solve_image(b"png") == "mN4Tz"
+
+
+def test_a_raising_tier_does_not_stop_the_next_one(tiers, monkeypatch):
+    from ai_captcha import ocr_engine
+
+    def explode(image_bytes, previous=()):
+        raise RuntimeError("engine crashed")
+
+    monkeypatch.setattr(ocr_engine, "read_captcha", explode)
+    answers, _log = tiers
+    answers["proxy"] = "W4nQ7"
+    dispatcher = CaptchaDispatcher("capsolver", "key")
+
+    assert dispatcher.solve_image(b"png") == "W4nQ7"
+
+
+def test_an_empty_image_is_not_sent_anywhere(tiers):
+    answers, log = tiers
+    dispatcher = CaptchaDispatcher("capsolver", "key")
+
+    assert dispatcher.solve_image(b"") is None
+    assert log["local"] == [] and log["proxy"] == []
+
+
 class _RecordingClient:
     """Minimal client double used only to observe dispatcher plumbing."""
 
@@ -225,3 +360,63 @@ class _RecordingClient:
         if self.raises is not None:
             raise self.raises
         return self.result
+
+
+# ── Warmup ──────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture()
+def ocr_module(monkeypatch):
+    """Replace the OCR engine module's probes with controllable stand-ins."""
+    from ai_captcha import ocr_engine
+
+    state = {"enabled": True, "available": True, "built": 0, "raises": None}
+
+    class _Engine:
+        def engine(self):
+            state["built"] += 1
+            if state["raises"] is not None:
+                raise state["raises"]
+            return object()
+
+    monkeypatch.setattr(ocr_engine, "ocr_enabled", lambda: state["enabled"])
+    monkeypatch.setattr(ocr_engine, "is_available", lambda: state["available"])
+    monkeypatch.setattr(ocr_engine, "get_engine", lambda: _Engine())
+    return state
+
+
+def test_prewarm_builds_the_engine_once(ocr_module):
+    dispatcher = CaptchaDispatcher("capsolver", "key")
+
+    assert dispatcher.prewarm() is True
+    assert ocr_module["built"] == 1
+
+
+def test_prewarm_is_skipped_when_the_tier_is_off(ocr_module):
+    dispatcher = CaptchaDispatcher("capsolver", "key", use_local_ocr=False)
+
+    assert dispatcher.prewarm() is False
+    assert ocr_module["built"] == 0
+
+
+def test_prewarm_is_skipped_when_the_package_is_missing(ocr_module):
+    ocr_module["available"] = False
+    dispatcher = CaptchaDispatcher("capsolver", "key")
+
+    assert dispatcher.prewarm() is False
+    assert ocr_module["built"] == 0
+
+
+def test_prewarm_is_skipped_when_the_tier_is_disabled_by_env(ocr_module):
+    ocr_module["enabled"] = False
+    dispatcher = CaptchaDispatcher("capsolver", "key")
+
+    assert dispatcher.prewarm() is False
+    assert ocr_module["built"] == 0
+
+
+def test_a_failing_prewarm_is_reported_not_raised(ocr_module):
+    ocr_module["raises"] = RuntimeError("model files missing")
+    dispatcher = CaptchaDispatcher("capsolver", "key")
+
+    assert dispatcher.prewarm() is False

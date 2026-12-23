@@ -1069,6 +1069,20 @@ enum CaptchaAction {
         /// Emit JSON, including the solver configuration when healthy.
         #[arg(long)]
         json: bool,
+        /// Start the local OCR tier and report whether it came up warm.
+        #[arg(long)]
+        probe: bool,
+    },
+    /// Read an image CAPTCHA with the local CPU OCR tier.
+    Ocr {
+        /// Image file to read.
+        image: PathBuf,
+        /// Emit JSON instead of the bare answer.
+        #[arg(long)]
+        json: bool,
+        /// An answer the form already rejected (repeatable).
+        #[arg(long = "previous")]
+        previous: Vec<String>,
     },
 }
 
@@ -3758,6 +3772,65 @@ fn driver(action: DriverAction) -> Result<()> {
     }
 }
 
+/// Read one image CAPTCHA and report it, returning the process exit code.
+///
+/// Split out of the command handler so the printing paths and the rejected-answer
+/// rule can be tested with an injected tier: the handler itself exits the
+/// process on a non-zero code, which a test cannot survive.
+fn captcha_ocr(
+    image: &std::path::Path,
+    json: bool,
+    previous: &[String],
+    tier: &uc_captcha::ocr::LocalOcrTier,
+) -> Result<i32> {
+    let bytes = std::fs::read(image).with_context(|| format!("reading {}", image.display()))?;
+    let reading = tier.read(&bytes);
+    let rejected = reading.as_ref().is_some_and(|reading| {
+        previous.iter().any(|answer| {
+            uc_captcha::ocr::normalize_captcha_text(answer).eq_ignore_ascii_case(&reading.text)
+        })
+    });
+    match reading {
+        Some(reading) if !rejected => {
+            if json {
+                println!("{}", serde_json::to_string_pretty(&reading.to_json())?);
+            } else {
+                println!("{}", reading.text);
+            }
+            Ok(0)
+        }
+        Some(reading) => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "text": null,
+                        "reason": "already rejected",
+                        "reading": reading.text,
+                    }))?
+                );
+            } else {
+                eprintln!("{} was already rejected", reading.text);
+            }
+            Ok(1)
+        }
+        None => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "text": null,
+                        "reason": if tier.enabled() { "below gate or no text" } else { "tier disabled" },
+                    }))?
+                );
+            } else {
+                eprintln!("no reading cleared the gate");
+            }
+            Ok(1)
+        }
+    }
+}
+
 fn captcha(action: CaptchaAction) -> Result<()> {
     match action {
         CaptchaAction::Solve {
@@ -3799,7 +3872,7 @@ fn captcha(action: CaptchaAction) -> Result<()> {
                 ),
             }
         }
-        CaptchaAction::Health { url, json } => {
+        CaptchaAction::Health { url, json, probe } => {
             let base_url = url.unwrap_or_else(|| proxy_defaults().base_url);
             let client = reqwest::Client::new();
             let healthy = runtime()?.block_on(is_proxy_healthy_at(
@@ -3807,6 +3880,11 @@ fn captcha(action: CaptchaAction) -> Result<()> {
                 &base_url,
                 std::time::Duration::from_secs(3),
             ));
+            let ocr = uc_captcha::ocr::OcrConfig::from_env();
+            let warm = probe.then(|| {
+                let tier = uc_captcha::ocr::LocalOcrTier::from_env();
+                tier.prewarm()
+            });
             if json {
                 let config = healthy.then(|| build_proxy_config(None, Some(&base_url), None, None));
                 println!(
@@ -3815,11 +3893,57 @@ fn captcha(action: CaptchaAction) -> Result<()> {
                         "base_url": base_url,
                         "healthy": healthy,
                         "config": config,
+                        "ocr": {
+                            "enabled": ocr.enabled,
+                            "mode": ocr.mode,
+                            "min_confidence": ocr.min_confidence,
+                            "persistent": ocr.persistent,
+                            "command": ocr.command,
+                            "daemon_command": ocr.daemon_command,
+                            "warm": warm,
+                        },
                     }))?
                 );
             } else {
                 println!("proxy url : {base_url}");
                 println!("healthy   : {healthy}");
+                println!(
+                    "local ocr : {} (mode {}, gate {:.2}, {})",
+                    if ocr.enabled { "enabled" } else { "disabled" },
+                    ocr.mode,
+                    ocr.min_confidence,
+                    if ocr.persistent {
+                        "persistent"
+                    } else {
+                        "one-shot"
+                    }
+                );
+                println!(
+                    "ocr cmd   : {}",
+                    if ocr.persistent {
+                        &ocr.daemon_command
+                    } else {
+                        &ocr.command
+                    }
+                );
+                if let Some(warm) = warm {
+                    println!(
+                        "ocr probe : {}",
+                        if warm { "warm" } else { "cold (see the log)" }
+                    );
+                }
+            }
+            Ok(())
+        }
+        CaptchaAction::Ocr {
+            image,
+            json,
+            previous,
+        } => {
+            let tier = uc_captcha::ocr::LocalOcrTier::from_env();
+            let code = captcha_ocr(&image, json, &previous, &tier)?;
+            if code != 0 {
+                std::process::exit(code);
             }
             Ok(())
         }
@@ -4196,10 +4320,31 @@ impl uc_browser::SelectorAi for SelectorDiscoveryAi {
 struct VisionCaptchaSolver {
     client: uc_integrations::openrouter::OpenRouterClient,
     model: String,
+    /// Local CPU OCR tier, tried before any vision-model call is spent.
+    ///
+    /// Shared across every account in a run, so the OCR process and its loaded
+    /// model are paid for once rather than once per account.
+    ocr: std::sync::Arc<uc_captcha::ocr::LocalOcrTier>,
+    /// Store the local tier's attempts are recorded in.
+    ///
+    /// Injected rather than reached for, so a test can point it at a scratch
+    /// document instead of the operator's real `captcha_stats.json`.
+    stats: &'static uc_reporting::CaptchaStatsManager,
 }
 
 impl uc_browser::account::CaptchaSolver for VisionCaptchaSolver {
     async fn solve_image(&mut self, image_png: Vec<u8>, previous: &[String]) -> Option<String> {
+        let started = std::time::Instant::now();
+        let local = self.ocr.read_text(&image_png, previous);
+        let elapsed = started.elapsed().as_secs_f64();
+        // Every tier records its own attempt, so `uc stats` shows how often the
+        // local engine answered and how often it had to defer.
+        self.stats
+            .record_attempt("local-ocr", local.is_some(), elapsed);
+        if let Some(answer) = local {
+            tracing::info!("[Captcha] solved locally by OCR: {answer}");
+            return Some(answer);
+        }
         if !self.client.has_credentials() {
             return None;
         }
@@ -4293,6 +4438,20 @@ fn check_accounts(args: CheckArgs) -> Result<()> {
     } else {
         vision_model(&config)
     };
+    // The OCR tier is started once for the whole run: the process start and the
+    // model load are the expensive part, and every account after the first would
+    // otherwise pay them again. Dropping the handle at the end of the run kills
+    // the child, so nothing outlives the check.
+    let ocr = std::sync::Arc::new(uc_captcha::ocr::LocalOcrTier::from_env());
+    if ocr.enabled() {
+        // Warm on a background thread: the tier serialises its reads, so the
+        // first CAPTCHA waits for the warmup instead of the run waiting for it,
+        // and the model load overlaps with browser launch.
+        let warm = std::sync::Arc::clone(&ocr);
+        std::thread::spawn(move || {
+            warm.prewarm();
+        });
+    }
     let mut runner = ChromeRunner {
         binary,
         url: args.url.clone(),
@@ -4307,6 +4466,7 @@ fn check_accounts(args: CheckArgs) -> Result<()> {
             kind,
             forced,
         },
+        ocr,
     };
     let mut reporter = ConsoleReporter { json: args.json };
     let summary = runtime.block_on(async {
@@ -4401,6 +4561,8 @@ struct ChromeRunner {
     byok: Vec<uc_core::ai::ByokConfig>,
     headed: bool,
     solver_runtime: SolverRuntime,
+    /// Warm local OCR tier, shared by every account in the run.
+    ocr: std::sync::Arc<uc_captcha::ocr::LocalOcrTier>,
 }
 
 impl AccountRunner for ChromeRunner {
@@ -4518,6 +4680,8 @@ impl AccountRunner for ChromeRunner {
             client: uc_integrations::openrouter::OpenRouterClient::new(self.keys.clone())
                 .with_byok(self.byok.clone()),
             model: self.model.clone(),
+            ocr: std::sync::Arc::clone(&self.ocr),
+            stats: uc_reporting::global_stats(),
         };
         let mut discovery = NoDiscovery;
         let mut hooks = NoHooks;

@@ -40,7 +40,7 @@ for every Python file, ported or not.
 | **Login checks** | Per-account runs with selector fallback, human typing rhythm, rule hooks, result classification into `valid.txt` / `custom.txt` / diagnostics, and resumable `accounts.db` state |
 | **Selector resolution** | 9,936-entry heuristic corpus (3,585 email, 2,638 password, 2,388 submit, 1,325 next) composed from autofill tokens, test-id attributes, framework hooks, and localised copy; explicit-override tier, and AI discovery over the accessibility tree with an HTML fallback |
 | **Stealth** | Parametric Bézier cursor paths, fBm-modulated typing, Gaussian-copula network fingerprint parameters, Win32 `SendInput` injection, Cloudflare Turnstile click-through |
-| **CAPTCHA** | Eight Chrome Web Store solvers under a single-at-a-time rotation with cooldown gates, plus provider APIs (2Captcha, CapSolver, AntiCaptcha), the OCR Claude proxy bridge, and a local BYOK vision path |
+| **CAPTCHA** | Eight Chrome Web Store solvers under a single-at-a-time rotation with cooldown gates, plus a local RapidOCR CPU tier, the Claude proxy bridge, provider APIs (2Captcha, CapSolver, AntiCaptcha), and a local BYOK vision path |
 | **AI** | 23-provider BYOK registry over five wire protocols, OpenRouter key rotation with backoff, and live model discovery so `auto` resolves to what a provider serves today |
 | **Verification** | Formal checks over action sequences — coordinate bounds, click cooldowns, navigation order, text budgets, field-tag match — with failing step indices |
 | **Computation** | Structural entropy scan, persistence homology and Mapper, fractional-Langevin motion, EDF scheduling, M/G/1 queue modelling, vector clocks, Argon2id/AES-GCM crypto |
@@ -130,10 +130,80 @@ There are two independent paths, and they can both be on:
   `Extensions` domain, unloading the others so exactly one runs. Runtime
   switching needs Chrome started with `--enable-unsafe-extension-debugging`;
   without it, the launch-time planner still narrows `--load-extension` to one.
-- **Model-driven solving**: an image goes to a provider API
-  (`uc captcha solve`), the local Claude proxy, or a BYOK vision provider.
-  Solutions are cached so the same challenge is not paid for twice, and every
-  attempt lands in `captcha_stats.json`, which `uc stats` reports.
+- **Model-driven solving**: an image is read by the local RapidOCR CPU tier
+  first, then by the local Claude proxy, then by a provider API
+  (`uc captcha solve`) or a BYOK vision provider. Solutions are cached so the
+  same challenge is not paid for twice, and every attempt lands in
+  `captcha_stats.json`, which `uc stats` reports.
+
+#### The local OCR tier
+
+A text CAPTCHA is one line of text, so it is read on the CPU before any model
+call is spent. Two interchangeable packages provide the engine, and both expose
+the same `from rapidocr import RapidOCR` call:
+
+| Package | Engine | Install | Notes |
+|---|---|---|---|
+| `rapidocr` | ONNX Runtime, PP-OCRv6 models | `pip install -r requirements-ocr.txt` | Apache-2.0 models, downloaded once (~30 MB) |
+| `rapidocrlite` | native C++ PP-OCRv6, no ONNX Runtime, no OpenCV | `pip install rapidocrlite` | `UC_OCR_MODEL_TYPE=lite` uses ~17 MB of bundled weights under a modified OpenRAIL-M licence |
+
+Install one, never both: they write the same `rapidocr` package directory.
+
+The tier runs detection-free (`Global.use_det: False`) by default, because the
+PP-OCR detector is a *text-line* detector and merges or drops glyphs on rotated,
+overlapping characters. On a synthetic corpus of 14 noisy CAPTCHAs, detection-free
+recognition matched 10/14 exactly and 12/12 on the easier 12-image set, where the
+detector managed 3/12 — at ~30 ms per image instead of ~450 ms. `UC_OCR_MODE=detect`
+restores the detector for segmented or multi-line images.
+
+Readings below `UC_OCR_MIN_CONFIDENCE` (default `0.62`) are discarded rather than
+typed, and the answer is then requested from the Claude proxy. Answers the form
+already rejected are never offered twice. Every knob is an environment variable:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `UC_OCR_ENABLED` | on | `0`/`false`/`no`/`off` disables the tier |
+| `UC_OCR_MODE` | `line` | `line` (detection-free) or `detect` |
+| `UC_OCR_MIN_CONFIDENCE` | `0.62` | gate below which a reading is discarded |
+| `UC_OCR_EARLY_EXIT_SCORE` | `0.90` | stop the preprocessing ladder at this score |
+| `UC_OCR_MODEL_TYPE` | — | `lite` selects RapidOCRLite's bundled weights |
+| `UC_OCR_PERSISTENT` | on | `0` runs one OCR process per image instead of a daemon |
+| `UC_OCR_DAEMON_COMMAND` | `python -m ai_captcha.ocr_daemon --stdio` | the persistent command |
+| `UC_OCR_COMMAND` | `python -m ai_captcha.ocr_cli --stdin --json` | the one-shot command |
+
+The Rust engine does not link a C++ OCR library: `uc-captcha::ocr` drives an OCR
+process and applies the same normalisation, gate, and rejected-answer rule. Any
+binary that honours the contract can replace the reference.
+
+A process start plus a model load costs 1–2.5 s, and a check run meets several
+images, so the default transport keeps one process alive. `uc-captcha::ocr`
+spawns `UC_OCR_DAEMON_COMMAND` once and speaks a framed protocol with it — a
+4-byte big-endian length, then the image, and the same framing back with a JSON
+reading. The child exits when stdin closes, so a crashed solver cannot orphan it,
+and a dead or hung child is killed and respawned on the next read.
+
+`uc check` starts that process once, on a background thread before the first
+account, and exchanges a ping with it: the daemon warms its engine before
+answering anything, so the ping returning is proof that the model is loaded. The
+tier serialises its reads, so the first CAPTCHA waits for the warmup rather than
+the run waiting for it, and the model load overlaps with browser launch. Every
+account in the run shares the warm tier, and the handle is dropped when the run
+ends, which kills the child. The Python validator does the same thing
+in-process: `check_accounts_logic` warms the singleton engine on a background
+thread at the start of a run.
+
+`uc captcha health --probe` starts the tier and reports `warm` or `cold`, which
+is the fastest way to tell a missing package from a broken command line. Every
+tier records its own attempts, so `uc stats` shows how often `local-ocr` answered
+and how often it deferred to the proxy.
+
+Measured with RapidOCRLite 5.0.0a18: the warmup costs 2.0 s once, then every
+image — including the first CAPTCHA of the run — reads in 20–25 ms. Six images
+cost 1.87 s persistent against 9.16 s one-shot (1.3–2.0 s per image).
+
+`UC_OCR_PERSISTENT=0` falls back to one process per image and runs
+`UC_OCR_COMMAND`, the simpler one-shot contract (image on stdin, answer on
+stdout) for an operator-supplied binary that does not speak the framing.
 
 ### 5. Routing the AI calls
 
@@ -353,7 +423,8 @@ Every command speaks `--json` where a machine-readable answer is useful.
 | `uc solvers fetch` | Download the eight solver CRXs, verified against `verified_contents` |
 | `uc solvers activate --port 9222 --solver captcha-helper` | Activate exactly one solver in a running Chrome |
 | `uc captcha solve --task-type … [--params p.json]` | Create and poll a provider task |
-| `uc captcha health [--url …]` | Claude proxy health probe and resulting solver config |
+| `uc captcha health [--url …] [--probe]` | Claude proxy health probe, local OCR configuration, and `--probe` to start the OCR tier and report whether it came up warm |
+| `uc captcha ocr <image> [--json] [--previous …]` | Read an image CAPTCHA with the local CPU OCR tier |
 
 ### Browser kernel and stealth
 
@@ -419,7 +490,7 @@ rust/
 │   ├── uc-reporting/    CSV/JSON export, CAPTCHA statistics, Telegram composition
 │   ├── uc-personas/     circadian behavioural personas
 │   ├── uc-env/          Chrome and driver discovery, settings, overlays, solver catalogue
-│   ├── uc-captcha/      provider clients, dispatcher, Claude proxy bridge, rotation
+│   ├── uc-captcha/      provider clients, dispatcher, Claude proxy bridge, local OCR, rotation
 │   ├── uc-browser/      launch kernel, CDP session, interaction, sessions, stealth,
 │   │                    profile seeding, tab monitor, solver switchboard
 │   ├── uc-integrations/ OpenRouter and BYOK chat, the discovery pipeline

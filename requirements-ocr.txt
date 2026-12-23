@@ -1,0 +1,22 @@
+# Optional: the local CPU OCR tier for image CAPTCHAs.
+#
+# Install exactly one of the two engines. Both provide the same
+# `from rapidocr import RapidOCR` call and both write the same `rapidocr`
+# package directory, so installing them together breaks the import.
+#
+#   pip install -r requirements-ocr.txt
+#
+# The tier is optional: without either package the solver skips it and uses the
+# Claude proxy, exactly as before.
+
+# ── Option A (default): RapidOCR 3.x on ONNX Runtime ─────────────────────────
+# Apache-2.0 PP-OCRv6 models, downloaded once on first use (~30 MB).
+rapidocr>=3.10
+
+# ── Option B: RapidOCRLite 5.x, the native C++ engine ────────────────────────
+# No ONNX Runtime, no OpenCV, no PyTorch. `UC_OCR_MODEL_TYPE=lite` runs the
+# ~17 MB bundled Indra weights, which carry a modified OpenRAIL-M licence with
+# revenue and non-compete restrictions — read models/lite/LICENSE before using
+# them commercially. Without that variable the package downloads the same
+# Apache-2.0 PP-OCRv6 models as option A.
+# rapidocrlite>=5.0.0a18

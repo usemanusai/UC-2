@@ -4,12 +4,20 @@ ai_captcha/captcha_dispatcher.py
 Central dispatcher that routes captcha solve requests to the configured
 service (CapSolver, 2captcha, AntiCaptcha) and records telemetry in
 ``CaptchaStatsManager`` for every attempt.
+
+Image CAPTCHAs go through :meth:`CaptchaDispatcher.solve_image`, which tries
+three tiers in order and stops at the first answer: the local RapidOCR CPU
+engine (:mod:`ai_captcha.ocr_engine`), the local Claude proxy's vision model
+(:mod:`ai_captcha.claude_proxy_bridge`), and finally the paid vendor API. The
+local tiers are free and offline, so a text CAPTCHA normally never reaches a
+network call.
 """
 from __future__ import annotations
 
+import base64
 import time
 import logging
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from .capsolver_api import CapsolverAPI
 from .twocaptcha_api import TwoCaptchaAPI
@@ -27,6 +35,13 @@ TYPE_RECAPTCHA   = "recaptcha_v2"
 TYPE_HCAPTCHA    = "hcaptcha"
 TYPE_AUTO        = "auto"
 
+#: Service labels the image tiers record their telemetry under.
+SERVICE_LOCAL_OCR = "local-ocr"
+SERVICE_CLAUDE_PROXY = "claude-proxy"
+
+#: The vendor task type every one of the three services uses for "read this image".
+VENDOR_IMAGE_TASK = "ImageToTextTask"
+
 
 class CaptchaDispatcher:
     """
@@ -39,11 +54,32 @@ class CaptchaDispatcher:
         One of ``"capsolver"``, ``"2captcha"``, ``"anticaptcha"``.
     api_key : str
         API key for the selected service.
+    use_local_ocr : bool
+        Run the local RapidOCR CPU tier before any network call.
+    use_proxy : bool
+        Ask the local Claude proxy's vision model when the local tier declines.
+    proxy_model, proxy_base_url, proxy_token
+        Overrides for the proxy tier; ``None`` uses the bridge defaults.
     """
 
-    def __init__(self, service: str = "capsolver", api_key: str = "") -> None:
+    def __init__(
+        self,
+        service: str = "capsolver",
+        api_key: str = "",
+        *,
+        use_local_ocr: bool = True,
+        use_proxy: bool = True,
+        proxy_model: Optional[str] = None,
+        proxy_base_url: Optional[str] = None,
+        proxy_token: Optional[str] = None,
+    ) -> None:
         self.service = service
         self.api_key = api_key
+        self.use_local_ocr = use_local_ocr
+        self.use_proxy = use_proxy
+        self.proxy_model = proxy_model
+        self.proxy_base_url = proxy_base_url
+        self.proxy_token = proxy_token
 
         if service == "capsolver":
             self.api = CapsolverAPI(api_key)
@@ -119,6 +155,144 @@ class CaptchaDispatcher:
 
         return result
 
+    # ── Image CAPTCHAs: local OCR, then the proxy, then the vendor ────────────
+
+    def _record(self, service: str, success: bool, elapsed: float) -> None:
+        """Record one tier's outcome, swallowing telemetry failures."""
+        stats = self._get_stats()
+        if not stats:
+            return
+        try:
+            stats.record_request(service)
+            if success:
+                stats.record_success(service, elapsed)
+            else:
+                stats.record_failure(service, elapsed)
+        except Exception:
+            pass
+
+    def prewarm(self) -> bool:
+        """
+        Load the local OCR engine before the first image.
+
+        The engine is a process-wide singleton, so warming it once at the start
+        of a run keeps the model load off the first CAPTCHA. Returns ``True``
+        when the tier is warm, ``False`` when it is disabled, not installed, or
+        failed to start — none of which is fatal, because the next solve retries.
+        """
+        if not self.use_local_ocr:
+            return False
+        try:
+            from .ocr_engine import get_engine, is_available, ocr_enabled
+
+            if not (ocr_enabled() and is_available()):
+                return False
+            engine = get_engine()
+            engine.engine()
+            logger.info("[CaptchaDispatcher] local OCR engine warm")
+            return True
+        except Exception as exc:
+            logger.warning("[CaptchaDispatcher] local OCR warmup failed: %s", exc)
+            return False
+
+    def _solve_local_ocr(
+        self,
+        image_bytes: bytes,
+        previous: Sequence[str],
+    ) -> Optional[str]:
+        """Tier 1: the local RapidOCR CPU engine."""
+        if not self.use_local_ocr:
+            return None
+        try:
+            from .ocr_engine import read_captcha
+
+            answer = read_captcha(image_bytes, previous)
+        except Exception as exc:
+            logger.warning("[CaptchaDispatcher] local OCR tier failed: %s", exc)
+            return None
+        if answer:
+            logger.info("[CaptchaDispatcher] solved locally by RapidOCR: %r", answer)
+        return answer
+
+    def _solve_proxy(self, image_bytes: bytes, previous: Sequence[str]) -> Optional[str]:
+        """Tier 2: the local Claude proxy's vision model."""
+        if not self.use_proxy:
+            return None
+        try:
+            from .claude_proxy_bridge import solve_image_via_proxy
+
+            return solve_image_via_proxy(
+                image_bytes,
+                previous=previous,
+                model=self.proxy_model,
+                base_url=self.proxy_base_url,
+                auth_token=self.proxy_token,
+            )
+        except Exception as exc:
+            logger.warning("[CaptchaDispatcher] proxy tier failed: %s", exc)
+            return None
+
+    def _solve_vendor(self, image_bytes: bytes) -> Optional[str]:
+        """Tier 3: the paid vendor's image-to-text task."""
+        if not self.api or not (self.api_key or "").strip():
+            return None
+        body = base64.b64encode(image_bytes).decode("ascii")
+        try:
+            answer = self.api.solve(VENDOR_IMAGE_TASK, body=body)
+        except Exception as exc:
+            logger.error("[CaptchaDispatcher] vendor image task failed: %s", exc)
+            return None
+        if isinstance(answer, dict):
+            answer = answer.get("text") or answer.get("solution")
+        return str(answer) if answer else None
+
+    def solve_image(
+        self,
+        image_bytes: bytes,
+        captcha_type: str = TYPE_AUTO,
+        previous_attempts: Optional[Sequence[str]] = None,
+    ) -> Optional[str]:
+        """
+        Solve an image CAPTCHA through the three tiers, in cost order.
+
+        The local OCR tier is free and offline, the proxy tier costs one local
+        model call, and the vendor tier costs money; each runs only when the
+        one before it produced nothing. ``previous_attempts`` are the answers
+        the form already rejected — every tier is told about them so none of
+        them repeats a known-wrong answer.
+
+        Returns the answer, or ``None`` when every tier declined. Never raises.
+        """
+        if not image_bytes:
+            return None
+        previous = [str(item) for item in (previous_attempts or ()) if str(item).strip()]
+
+        for label, tier in (
+            (SERVICE_LOCAL_OCR, lambda: self._solve_local_ocr(image_bytes, previous)),
+            (SERVICE_CLAUDE_PROXY, lambda: self._solve_proxy(image_bytes, previous)),
+            (self.service, lambda: self._solve_vendor(image_bytes)),
+        ):
+            start = time.monotonic()
+            try:
+                answer = tier()
+            except Exception as exc:
+                logger.error("[CaptchaDispatcher] %s tier raised: %s", label, exc)
+                answer = None
+            elapsed = time.monotonic() - start
+            if answer:
+                self._record(label, True, elapsed)
+                logger.info(
+                    "[CaptchaDispatcher] %s solved the image CAPTCHA (%s) in %.0f ms",
+                    label,
+                    captcha_type,
+                    elapsed * 1000.0,
+                )
+                return answer
+            self._record(label, False, elapsed)
+
+        logger.warning("[CaptchaDispatcher] every image tier declined (%s)", captcha_type)
+        return None
+
 
 def get_dispatcher(
     service: str = "capsolver",
@@ -131,13 +305,14 @@ def get_dispatcher(
     Factory helper — returns a configured ``CaptchaDispatcher``.
 
     Key precedence matches the engine's CLI rule: an explicit ``api_key`` wins,
-    then the first entry of the ``api_keys`` rotation list. ``force_new`` and
-    ``force_proxy`` are accepted so callers can express their intent; the
-    dispatcher holds no cached instance and the vendor clients are constructed
-    per call, so neither flag changes construction here.
+    then the first entry of the ``api_keys`` rotation list. ``force_new`` is
+    accepted so callers can express their intent; the dispatcher holds no
+    cached instance and the vendor clients are constructed per call, so the flag
+    changes nothing here. ``force_proxy`` skips the local OCR tier, which is what
+    the GUI toggle means: send the image to the model, not to the CPU engine.
     """
     resolved_key = (api_key or "").strip()
     if not resolved_key and api_keys:
         resolved_key = str(api_keys[0] or "").strip()
-    return CaptchaDispatcher(service, resolved_key)
+    return CaptchaDispatcher(service, resolved_key, use_local_ocr=not force_proxy)
 

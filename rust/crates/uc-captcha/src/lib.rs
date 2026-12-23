@@ -12,9 +12,12 @@
 //! * `claude_proxy_bridge.py` — health-checked routing of solver HTTP calls
 //!   through the local Claude proxy, plus SMT verification of action sequences
 //!   returned by the model.
+//! * `ocr_engine.py` — the local CPU OCR tier that reads a text CAPTCHA before
+//!   any vision-model call is spent, over a stdin/stdout command contract.
 
 pub mod dispatcher;
 pub mod error;
+pub mod ocr;
 pub mod providers;
 pub mod proxy_bridge;
 pub mod solver_rotation;
@@ -24,6 +27,10 @@ pub use dispatcher::{
     TYPE_IMG_SELECT, TYPE_MATH, TYPE_RECAPTCHA, TYPE_TEXT,
 };
 pub use error::{CaptchaError, CaptchaResult};
+pub use ocr::{
+    normalize_captcha_text, CommandOcrBackend, LocalOcrTier, OcrBackend, OcrConfig, OcrReading,
+    DEFAULT_COMMAND, DEFAULT_EARLY_EXIT_SCORE, DEFAULT_MIN_CONFIDENCE, DEFAULT_MODE,
+};
 pub use providers::{
     AntiCaptchaApi, CapsolverApi, TaskApi, TwoCaptchaApi, ANTICAPTCHA_BASE_URL, CAPSOLVER_BASE_URL,
     DEFAULT_POLL_ATTEMPTS, DEFAULT_POLL_INTERVAL, TWOCAPTCHA_BASE_URL,
