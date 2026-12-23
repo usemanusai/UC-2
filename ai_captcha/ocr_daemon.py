@@ -83,12 +83,36 @@ def warmup(engine: LocalOcrEngine) -> bool:
 
 
 def handle_request(engine: LocalOcrEngine, image: bytes) -> Dict[str, Any]:
-    """Answer one frame: a ping for an empty image, otherwise a reading."""
+    """
+    Answer one frame: a ping for an empty image, otherwise a reading.
+
+    A refusal is not an empty answer: it carries the panel's shortlist, so the
+    parent can hand those strings to a model instead of asking it to read the
+    image blind.
+    """
     if not image:
         return {"ok": True}
-    reading = engine.read(image)
+    # An engine without `decide` is a stand-in, not a tier: it still answers
+    # through `read`, and the refusal simply carries no candidates.
+    decide = getattr(engine, "decide", None)
+    if callable(decide):
+        outcome = decide(image)
+        reading = outcome.reading
+        candidates = outcome.candidates
+        share = outcome.share
+    else:
+        reading = engine.read(image)
+        candidates = ()
+        share = 0.0
     if reading is None:
-        return {"text": None, "reason": engine.build_error or "below gate or no text"}
+        document: Dict[str, Any] = {
+            "text": None,
+            "reason": engine.build_error or "below gate or no text",
+        }
+        if candidates:
+            document["share"] = round(share, 3)
+            document["candidates"] = [candidate.as_dict() for candidate in candidates]
+        return document
     return reading.as_dict()
 
 

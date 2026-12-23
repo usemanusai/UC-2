@@ -49,6 +49,59 @@ def _reading(text="K7XQ2", score=0.93):
     return OcrReading(text=text, score=score, variant="raw", mode="line", elapsed_ms=18.0)
 
 
+class _PanelStub:
+    """An engine that decides with the panel, so a refusal carries candidates."""
+
+    build_error = None
+
+    def __init__(self, outcome):
+        self.outcome = outcome
+
+    def decide(self, image_bytes):
+        return self.outcome
+
+
+@pytest.mark.unit
+def test_a_refusal_carries_the_panels_candidates():
+    from ai_captcha.ocr_engine import OcrCandidate, PanelOutcome
+
+    outcome = PanelOutcome(
+        reading=None,
+        candidates=(
+            OcrCandidate(text="K7XQ2", weight=1.8, votes=2, best_score=0.71, best_variant="bin"),
+            OcrCandidate(text="6B5CJ", weight=0.9, votes=1, best_score=0.66, best_variant="band"),
+        ),
+        share=0.66,
+    )
+    out = io.BytesIO()
+
+    code = ocr_daemon.serve(
+        _PanelStub(outcome), io.BytesIO(_frame(b"png")), out, do_warmup=False
+    )
+
+    document = _decode(out)
+    assert code == 0
+    assert document["text"] is None
+    assert [candidate["text"] for candidate in document["candidates"]] == ["K7XQ2", "6B5CJ"]
+    assert document["share"] == pytest.approx(0.66)
+
+
+@pytest.mark.unit
+def test_a_refusal_without_candidates_stays_a_bare_refusal():
+    from ai_captcha.ocr_engine import PanelOutcome
+
+    out = io.BytesIO()
+
+    ocr_daemon.serve(
+        _PanelStub(PanelOutcome(reading=None)),
+        io.BytesIO(_frame(b"png")),
+        out,
+        do_warmup=False,
+    )
+
+    assert "candidates" not in _decode(out)
+
+
 @pytest.mark.unit
 def test_a_frame_is_answered_with_the_reading():
     engine = _StubEngine(_reading())
