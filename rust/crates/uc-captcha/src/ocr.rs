@@ -53,6 +53,7 @@
 //! | `UC_OCR_MIN_CONFIDENCE` | gate for a usable reading (default `0.62`) |
 //! | `UC_OCR_EARLY_EXIT_SCORE` | reported for parity; the child applies it |
 //! | `UC_OCR_MODE` | `line` (default) or `detect`, passed to the child |
+//! | `UC_OCR_CONSENSUS` | `1` requires two variants to agree (default off) |
 
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -76,6 +77,8 @@ pub const ENV_MIN_CONFIDENCE: &str = "UC_OCR_MIN_CONFIDENCE";
 pub const ENV_EARLY_EXIT_SCORE: &str = "UC_OCR_EARLY_EXIT_SCORE";
 /// Environment switch for the recognition mode.
 pub const ENV_MODE: &str = "UC_OCR_MODE";
+/// Environment switch that requires two variants to agree.
+pub const ENV_CONSENSUS: &str = "UC_OCR_CONSENSUS";
 
 /// Gate below which a reading is treated as no reading.
 pub const DEFAULT_MIN_CONFIDENCE: f64 = 0.62;
@@ -102,6 +105,28 @@ pub fn normalize_captcha_text(text: &str) -> String {
         .collect()
 }
 
+/// What a backend reports for one image, before the tier's gate is applied.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OcrAnswer {
+    /// Raw text the engine produced.
+    pub text: String,
+    /// Confidence reported by the engine, `0.0..=1.0`.
+    pub score: f64,
+    /// How many variants produced this answer (2 when consensus confirmed it).
+    pub agreement: u32,
+}
+
+impl OcrAnswer {
+    /// An answer from one variant.
+    pub fn new(text: impl Into<String>, score: f64) -> Self {
+        OcrAnswer {
+            text: text.into(),
+            score,
+            agreement: 1,
+        }
+    }
+}
+
 /// One accepted reading of a CAPTCHA image.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OcrReading {
@@ -115,6 +140,8 @@ pub struct OcrReading {
     pub mode: String,
     /// Wall time for the whole read.
     pub elapsed_ms: f64,
+    /// How many variants produced this answer (2 when consensus confirmed it).
+    pub agreement: u32,
 }
 
 impl OcrReading {
@@ -126,6 +153,7 @@ impl OcrReading {
             "variant": self.variant,
             "mode": self.mode,
             "elapsed_ms": (self.elapsed_ms * 10.0).round() / 10.0,
+            "agreement": self.agreement,
         })
     }
 }
@@ -147,6 +175,11 @@ pub struct OcrConfig {
     pub daemon_command: String,
     /// Whether the persistent transport is used.
     pub persistent: bool,
+    /// Whether the child must confirm an answer with a second variant.
+    ///
+    /// Applied inside the child, which owns the preprocessing ladder; carried
+    /// here so `uc captcha health` can report what the run will do.
+    pub consensus: bool,
 }
 
 impl Default for OcrConfig {
@@ -159,6 +192,7 @@ impl Default for OcrConfig {
             command: DEFAULT_COMMAND.to_string(),
             daemon_command: DEFAULT_DAEMON_COMMAND.to_string(),
             persistent: true,
+            consensus: false,
         }
     }
 }
@@ -199,6 +233,13 @@ impl OcrConfig {
             ),
             Err(_) => defaults.persistent,
         };
+        let consensus = match std::env::var(ENV_CONSENSUS) {
+            Ok(raw) => matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            ),
+            Err(_) => defaults.consensus,
+        };
         OcrConfig {
             enabled,
             mode,
@@ -207,6 +248,7 @@ impl OcrConfig {
             command,
             daemon_command,
             persistent,
+            consensus,
         }
     }
 
@@ -227,8 +269,9 @@ fn env_f64(name: &str) -> Option<f64> {
 
 /// Something that can read a CAPTCHA image and report text plus confidence.
 pub trait OcrBackend: Send + Sync {
-    /// Read `image`, returning the raw text and its score.
-    fn read(&self, image: &[u8]) -> Option<(String, f64)>;
+    /// Read `image`, returning the raw text, its score, and how many variants
+    /// agreed on it.
+    fn read(&self, image: &[u8]) -> Option<OcrAnswer>;
 
     /// Start the backend and pay its one-time cost, before the first image.
     ///
@@ -311,7 +354,7 @@ impl CommandOcrBackend {
     }
 
     /// Parse a child's stdout: JSON first, then a bare first line.
-    pub fn parse(stdout: &str) -> Option<(String, f64)> {
+    pub fn parse(stdout: &str) -> Option<OcrAnswer> {
         let trimmed = stdout.trim();
         if trimmed.is_empty() {
             return None;
@@ -322,19 +365,28 @@ impl CommandOcrBackend {
                 return None;
             }
             let score = value.get("score").and_then(Value::as_f64).unwrap_or(1.0);
-            return Some((text.to_string(), score));
+            let agreement = value
+                .get("agreement")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .max(1) as u32;
+            return Some(OcrAnswer {
+                text: text.to_string(),
+                score,
+                agreement,
+            });
         }
         let line = trimmed.lines().next().unwrap_or("").trim();
         if line.is_empty() {
             None
         } else {
-            Some((line.to_string(), 1.0))
+            Some(OcrAnswer::new(line, 1.0))
         }
     }
 }
 
 impl OcrBackend for CommandOcrBackend {
-    fn read(&self, image: &[u8]) -> Option<(String, f64)> {
+    fn read(&self, image: &[u8]) -> Option<OcrAnswer> {
         let mut parts = split_command(&self.command).into_iter();
         let program = parts.next()?;
         let mut child = Command::new(program)
@@ -548,7 +600,7 @@ impl OcrBackend for StdioOcrBackend {
         self.start()
     }
 
-    fn read(&self, image: &[u8]) -> Option<(String, f64)> {
+    fn read(&self, image: &[u8]) -> Option<OcrAnswer> {
         if image.len() > MAX_FRAME_BYTES {
             tracing::warn!(
                 "[LocalOCR] image of {} bytes exceeds the {} byte frame limit",
@@ -680,26 +732,32 @@ impl LocalOcrTier {
             return None;
         }
         let started = Instant::now();
-        let (raw_text, score) = self.backend.read(image)?;
-        let text = normalize_captcha_text(&raw_text);
+        let answer = self.backend.read(image)?;
+        let text = normalize_captcha_text(&answer.text);
         if text.is_empty() {
             return None;
         }
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-        if score < self.config.min_confidence {
+        if answer.score < self.config.min_confidence {
             tracing::info!(
-                "[LocalOCR] {text:?} scored {score:.2} below the {:.2} gate; deferring",
+                "[LocalOCR] {text:?} scored {:.2} below the {:.2} gate; deferring",
+                answer.score,
                 self.config.min_confidence
             );
             return None;
         }
-        tracing::info!("[LocalOCR] {text:?} (score {score:.2}, {elapsed_ms:.0} ms)");
+        tracing::info!(
+            "[LocalOCR] {text:?} (score {:.2}, agreement {}, {elapsed_ms:.0} ms)",
+            answer.score,
+            answer.agreement
+        );
         Some(OcrReading {
             text,
-            score,
+            score: answer.score,
             variant: "command".to_string(),
             mode: self.config.mode.clone(),
             elapsed_ms,
+            agreement: answer.agreement,
         })
     }
 
@@ -735,21 +793,21 @@ mod tests {
     use super::*;
 
     struct FixedBackend {
-        answer: Option<(String, f64)>,
+        answer: Option<OcrAnswer>,
         calls: std::sync::atomic::AtomicUsize,
     }
 
     impl FixedBackend {
         fn new(answer: Option<(&str, f64)>) -> Self {
             FixedBackend {
-                answer: answer.map(|(text, score)| (text.to_string(), score)),
+                answer: answer.map(|(text, score)| OcrAnswer::new(text, score)),
                 calls: std::sync::atomic::AtomicUsize::new(0),
             }
         }
     }
 
     impl OcrBackend for FixedBackend {
-        fn read(&self, _image: &[u8]) -> Option<(String, f64)> {
+        fn read(&self, _image: &[u8]) -> Option<OcrAnswer> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.answer.clone()
         }
@@ -843,7 +901,21 @@ mod tests {
     #[test]
     fn json_output_is_parsed_with_its_score() {
         let parsed = CommandOcrBackend::parse(r#"{"text":"K7XQ2","score":0.93,"variant":"raw"}"#);
-        assert_eq!(parsed, Some(("K7XQ2".to_string(), 0.93)));
+        assert_eq!(parsed, Some(OcrAnswer::new("K7XQ2", 0.93)));
+    }
+
+    #[test]
+    fn the_agreement_count_survives_the_transport() {
+        let parsed = CommandOcrBackend::parse(
+            r#"{"text":"K7XQ2","score":0.98,"variant":"raw","agreement":2}"#,
+        );
+        assert_eq!(parsed.map(|answer| answer.agreement), Some(2));
+    }
+
+    #[test]
+    fn a_missing_agreement_defaults_to_one() {
+        let parsed = CommandOcrBackend::parse(r#"{"text":"K7XQ2","score":0.98}"#);
+        assert_eq!(parsed.map(|answer| answer.agreement), Some(1));
     }
 
     #[test]
@@ -859,7 +931,7 @@ mod tests {
     fn a_bare_line_is_an_answer_with_full_confidence() {
         assert_eq!(
             CommandOcrBackend::parse("K7XQ2\n"),
-            Some(("K7XQ2".to_string(), 1.0))
+            Some(OcrAnswer::new("K7XQ2", 1.0))
         );
     }
 
@@ -892,7 +964,7 @@ mod tests {
             "python -c \"import sys;sys.stdin.buffer.read();print('K7XQ2')\"",
         );
         let parsed = backend.read(b"png");
-        assert_eq!(parsed, Some(("K7XQ2".to_string(), 1.0)));
+        assert_eq!(parsed, Some(OcrAnswer::new("K7XQ2", 1.0)));
     }
 
     #[test]
@@ -956,7 +1028,10 @@ time.sleep(30)
         let first = backend.read(b"png").expect("first reading");
         let second = backend.read(b"png").expect("second reading");
 
-        assert_eq!(first.0, second.0, "the same child must answer both reads");
+        assert_eq!(
+            first.text, second.text,
+            "the same child must answer both reads"
+        );
         assert!(backend.is_running());
     }
 
@@ -966,7 +1041,7 @@ time.sleep(30)
         let first = backend.read(b"png").expect("first reading");
         let second = backend.read(b"png").expect("second reading");
 
-        assert_ne!(first.0, second.0, "a new child must answer the retry");
+        assert_ne!(first.text, second.text, "a new child must answer the retry");
     }
 
     #[test]
@@ -995,7 +1070,10 @@ time.sleep(30)
         assert!(backend.is_running());
         let first = backend.read(b"png").expect("reading after prewarm");
         let second = backend.read(b"png").expect("second reading");
-        assert_eq!(first.0, second.0, "prewarm and both reads share one child");
+        assert_eq!(
+            first.text, second.text,
+            "prewarm and both reads share one child"
+        );
     }
 
     #[test]
@@ -1011,7 +1089,7 @@ time.sleep(30)
         struct WarmBackend(bool);
 
         impl OcrBackend for WarmBackend {
-            fn read(&self, _image: &[u8]) -> Option<(String, f64)> {
+            fn read(&self, _image: &[u8]) -> Option<OcrAnswer> {
                 None
             }
 
@@ -1032,7 +1110,7 @@ time.sleep(30)
         struct Exploding;
 
         impl OcrBackend for Exploding {
-            fn read(&self, _image: &[u8]) -> Option<(String, f64)> {
+            fn read(&self, _image: &[u8]) -> Option<OcrAnswer> {
                 panic!("a disabled tier must not touch the backend");
             }
 
@@ -1064,7 +1142,17 @@ time.sleep(30)
         assert!(poisoned.is_err());
 
         let reading = backend.read(b"png").expect("the tier must recover");
-        assert!(!reading.0.is_empty());
+        assert!(!reading.text.is_empty());
+    }
+
+    #[test]
+    fn the_consensus_switch_is_read_from_the_environment() {
+        std::env::set_var(ENV_CONSENSUS, "1");
+        assert!(OcrConfig::from_env().consensus);
+        std::env::set_var(ENV_CONSENSUS, "0");
+        assert!(!OcrConfig::from_env().consensus);
+        std::env::remove_var(ENV_CONSENSUS);
+        assert!(!OcrConfig::from_env().consensus);
     }
 
     #[test]
@@ -1084,6 +1172,7 @@ time.sleep(30)
             variant: "raw".to_string(),
             mode: "line".to_string(),
             elapsed_ms: 31.25,
+            agreement: 1,
         };
         let document = reading.to_json();
         assert_eq!(document["text"], "K7XQ2");

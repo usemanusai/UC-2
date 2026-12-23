@@ -876,3 +876,56 @@ flowchart TB
 - **The honest result:** the first CAPTCHA read of a run missed (`L47QS` read as `Z4UQQ` at 0.94 confidence) and the second was correct. In-process accuracy on the same generator is 20/20, so this is one recognition miss rather than a wiring fault, and the rejected-answer escalation plus the fresh challenge recovered it without operator input.
 - **Cost, measured live:** 14-26 ms per read with the daemon warm, and the warmup finished 0.4 s into browser launch, so it never delayed the run.
 - **Impact:** `uc check` now solves an image CAPTCHA end to end on the CPU with no model call, and the account is classified `valid` from the resulting session.
+
+---
+
+## Section 16: Consensus reads for the OCR tier (Completed: 2026-12-23 14:35)
+
+- [x] 16.1 Added the consensus mode the live run argued for: `UC_OCR_CONSENSUS=1` runs the whole preprocessing ladder and accepts an answer only when the two best variants agree, declining on a disagreement so the next solver tries rather than a wrong answer being typed.
+- [x] 16.2 Kept it off by default. This tier is one of several solvers — eight Web Store solvers, the Claude proxy, the vendor APIs, the BYOK vision path — so declining is cheap and 80 ms of ladder belongs behind a switch, not on every read.
+- [x] 16.3 Carried the agreement count end to end: the engine reports it, the daemon puts it in the reading document, the Rust transport parses it, and `uc captcha ocr --json` and `uc captcha health` both surface it.
+- [x] 16.4 Verified live with consensus on: the tier read `6B5CJ` (score 0.99, agreement 2, 81 ms) and `USPF8` (score 1.00, agreement 2, 74 ms); the second solved the challenge and the verdict was `valid`.
+- [x] 16.5 Recorded the honest limit: the server's ground truth shows the first challenge was `9D9ER` and both variants agreed on the wrong reading `6B5CJ`. Consensus raises the bar against a single variant's noise; it cannot catch a systematic misread that both variants share, which is why the retry path stays the real safety net.
+
+### Architectural Integration Diagram — Section 16
+
+```mermaid
+flowchart TB
+  classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+  classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+  classDef limit fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+  classDef verified fill:#1e1b4b,stroke:#6366f1,color:#e0e7ff,stroke-width:2px;
+  subgraph Existing ["Sections 11 to 15 reused"]
+    LADDER["Preprocessing ladder<br/>raw, grey, 2x, grey 2x"];
+    GATE["Confidence gate<br/>0.62"];
+    REJECT["Rejected-answer rule"];
+    SOLVERS["Other solver tiers<br/>extensions, proxy, vendors"];
+  end
+  subgraph Added ["Added in Section 16"]
+    CONS["Consensus mode<br/>two best variants must agree"];
+    AGREEMENT["Agreement count<br/>engine, daemon, transport, CLI"];
+    SWITCH["UC_OCR_CONSENSUS<br/>off by default"];
+  end
+  subgraph Limit ["Measured limit"]
+    MISREAD["Both variants agreed<br/>on a wrong reading"];
+    RETRY["Retry with a fresh challenge<br/>recovered the run"];
+  end
+  CONS -->|"uses"| LADDER;
+  CONS -->|"then"| GATE;
+  CONS -->|"or declines to"| SOLVERS;
+  CONS -->|"reports"| AGREEMENT;
+  SWITCH -->|"enables"| CONS;
+  CONS -.->|"cannot catch"| MISREAD;
+  MISREAD -.->|"so the run falls back to"| RETRY;
+  RETRY -->|"which re-enters"| LADDER;
+  class LADDER,GATE,REJECT,SOLVERS existing;
+  class CONS,AGREEMENT,SWITCH added;
+  class MISREAD,RETRY limit;
+```
+
+#### Section 16 Review Summary
+
+- **Existing code reused (95% rule):** the ladder, the gate, the rejected-answer rule, and every other solver tier are untouched. Consensus is a decision on top of readings the ladder already produced, plus one field on the reading document.
+- **Off by default, deliberately:** the user's framing is the design constraint — this is the fallback tier among several solvers, so it should be fast and decline freely. The switch costs 80 ms when an operator wants the stricter bar.
+- **The limit, stated plainly:** live, both variants agreed on `6B5CJ` for a challenge that was `9D9ER`. Consensus protects against one variant's noise, not against a shared systematic misread; the fresh-challenge retry remains the real safety net, and it worked.
+- **Impact and verification:** 187 Python cases and 34 Rust OCR cases pass, and the live run with consensus on solved the challenge in two attempts and classified the account `valid`.

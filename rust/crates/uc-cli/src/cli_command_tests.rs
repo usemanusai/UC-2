@@ -493,8 +493,9 @@ fn convert_round_trips_a_native_configuration() {
 struct FixedOcrBackend(Option<(&'static str, f64)>);
 
 impl uc_captcha::ocr::OcrBackend for FixedOcrBackend {
-    fn read(&self, _image: &[u8]) -> Option<(String, f64)> {
-        self.0.map(|(text, score)| (text.to_string(), score))
+    fn read(&self, _image: &[u8]) -> Option<uc_captcha::ocr::OcrAnswer> {
+        self.0
+            .map(|(text, score)| uc_captcha::ocr::OcrAnswer::new(text, score))
     }
 }
 
@@ -584,8 +585,9 @@ fn captcha_health_probes_the_ocr_tier_without_failing() {
 struct FixedOcr(Option<(&'static str, f64)>);
 
 impl uc_captcha::ocr::OcrBackend for FixedOcr {
-    fn read(&self, _image: &[u8]) -> Option<(String, f64)> {
-        self.0.map(|(text, score)| (text.to_string(), score))
+    fn read(&self, _image: &[u8]) -> Option<uc_captcha::ocr::OcrAnswer> {
+        self.0
+            .map(|(text, score)| uc_captcha::ocr::OcrAnswer::new(text, score))
     }
 }
 

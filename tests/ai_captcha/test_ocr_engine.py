@@ -353,4 +353,79 @@ def test_a_reading_serialises_for_the_cli():
         "variant": "raw",
         "mode": "line",
         "elapsed_ms": 31.2,
+        "agreement": 1,
     }
+
+
+# ── Consensus ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.unit
+def test_consensus_accepts_two_variants_that_agree():
+    engine = _FakeEngine([(("K7XQ2",), (0.80,)), (("k7xq2",), (0.95,))])
+    reading = LocalOcrEngine(engine=engine, consensus=True).read(_png())
+
+    assert reading is not None
+    assert reading.text == "k7xq2"
+    assert reading.agreement == 2
+    # Consensus runs the whole ladder, so the two agreeing readings are the best
+    # of every variant rather than the first two that happened to answer.
+    assert len(engine.calls) == len(ocr_engine.VARIANTS)
+
+
+@pytest.mark.unit
+def test_consensus_declines_when_the_variants_disagree():
+    engine = _FakeEngine([(("K7XQ2",), (0.94,)), (("Z4UQQ",), (0.93,))])
+
+    assert LocalOcrEngine(engine=engine, consensus=True).read(_png()) is None
+
+
+@pytest.mark.unit
+def test_consensus_runs_the_whole_ladder():
+    engine = _FakeEngine(
+        [
+            (("K7XQ2",), (0.99,)),
+            (("K7XQ2",), (0.98,)),
+            (("K7XQ2",), (0.97,)),
+            (("K7XQ2",), (0.96,)),
+        ]
+    )
+    reading = LocalOcrEngine(engine=engine, consensus=True).read(_png())
+
+    assert reading is not None
+    assert len(engine.calls) == len(ocr_engine.VARIANTS)
+
+
+@pytest.mark.unit
+def test_consensus_accepts_a_single_reading():
+    engine = _FakeEngine([(("K7XQ2",), (0.95,)), ((), ()), ((), ()), ((), ())])
+    reading = LocalOcrEngine(engine=engine, consensus=True).read(_png())
+
+    assert reading is not None
+    assert reading.agreement == 1
+
+
+@pytest.mark.unit
+def test_consensus_still_applies_the_confidence_gate():
+    engine = _FakeEngine([(("K7XQ2",), (0.40,)), (("K7XQ2",), (0.41,))])
+
+    assert LocalOcrEngine(engine=engine, consensus=True).read(_png()) is None
+
+
+@pytest.mark.unit
+def test_consensus_is_off_by_default():
+    assert LocalOcrEngine().consensus is False
+
+
+@pytest.mark.unit
+def test_consensus_can_be_switched_on_from_the_environment(monkeypatch):
+    monkeypatch.setenv("UC_OCR_CONSENSUS", "1")
+
+    assert LocalOcrEngine().consensus is True
+
+
+@pytest.mark.unit
+def test_describe_reports_the_consensus_mode():
+    reset_engine(LocalOcrEngine(consensus=True))
+
+    assert describe()["consensus"] is True

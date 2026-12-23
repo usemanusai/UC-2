@@ -3898,6 +3898,7 @@ fn captcha(action: CaptchaAction) -> Result<()> {
                             "mode": ocr.mode,
                             "min_confidence": ocr.min_confidence,
                             "persistent": ocr.persistent,
+                            "consensus": ocr.consensus,
                             "command": ocr.command,
                             "daemon_command": ocr.daemon_command,
                             "warm": warm,
@@ -3908,7 +3909,7 @@ fn captcha(action: CaptchaAction) -> Result<()> {
                 println!("proxy url : {base_url}");
                 println!("healthy   : {healthy}");
                 println!(
-                    "local ocr : {} (mode {}, gate {:.2}, {})",
+                    "local ocr : {} (mode {}, gate {:.2}, {}{})",
                     if ocr.enabled { "enabled" } else { "disabled" },
                     ocr.mode,
                     ocr.min_confidence,
@@ -3916,7 +3917,8 @@ fn captcha(action: CaptchaAction) -> Result<()> {
                         "persistent"
                     } else {
                         "one-shot"
-                    }
+                    },
+                    if ocr.consensus { ", consensus" } else { "" }
                 );
                 println!(
                     "ocr cmd   : {}",
