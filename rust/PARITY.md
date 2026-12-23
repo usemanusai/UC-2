@@ -65,6 +65,9 @@ the Tkinter surface, or scripts that were never part of the engine.
 | `ai_captcha/capsolver_api.py`, `twocaptcha_api.py`, `anticaptcha_api.py` | `uc-captcha::providers` | Shared task contract: `createTask` → 30 × 2 s `getTaskResult`; `errorId` rejection with code/description; string or numeric `taskId`; `solution` extraction; one reusable HTTP client |
 | `ai_captcha/captcha_dispatcher.py` | `uc-captcha::dispatcher` | Eight type constants, provider selection with Python's unknown-service warning, `api_keys[0]` precedence, request/success/failure telemetry with elapsed time, `None` on failure |
 | `ai_captcha/claude_proxy_bridge.py` | `uc-captcha::proxy_bridge` | Env defaults, chat/health endpoints, health probe, solver config document with `extra` overrides, proxy selection tree, SMT verification of model action sequences, markdown-fence extraction |
+| `ai_captcha/ocr_engine.py` | `uc-captcha::ocr` | Local CPU OCR tier: same normalisation (alphanumerics, case preserved), same `0.62` gate and `0.90` early-exit default, same rejected-answer rule, same `UC_OCR_*` switches. The engine itself is a process contract (image on stdin, answer on stdout, JSON or a bare line) rather than a linked C++ library, because neither RapidOCR package has a Rust crate; the Python reference is the default command |
+| `ai_captcha/ocr_cli.py` | `uc captcha ocr` | The same read, exposed as a command: bare answer or `--json` reading, `--previous` filtering, exit 1 when nothing clears the gate |
+| `ai_captcha/ocr_daemon.py` | `uc-captcha::ocr::StdioOcrBackend` | The persistent transport: same 4-byte big-endian framing, same 16 MB frame cap, same zero-length ping, same exit-on-stdin-close, same JSON reading document. The Rust side adds the respawn-on-death and kill-on-timeout rules the parent needs |
 
 | `extension_configurator.py` (LLM storage rule) + Auto CAPTCHA with LLM bundle | `uc-core::ai`, `uc-env::solvers` | The dashboard's Gemini/Cloud Vision-only rule becomes a universal BYOK document (`ucProvider`, `ucApiKey`, `ucBaseUrl`, `ucModel`, `ucProtocol`, `ucPrompt`, `ucProviderChain`, plus the legacy `geminiApiKey`/`cloudVisionApiKey`/`customModel` mirrors). The same 23-provider table, precedence rules, and placeholder expansion are generated into `extension_configurator.py`, and the unpacked bundle's `recognizeCaptcha` body is replaced with a dispatcher for all five protocols |
 | `engine/kernel/browser_factory.py` (launch + hygiene slice) | `uc-browser` | Flag assembly, profile isolation guard, singleton-lock/Preferences/session hygiene, random debug port, DevTools readiness, `/json` target listing and pruning, profile-scoped process kill, the retry ladder with its between-attempt hygiene pass, and 8.3 short-path matching for the kill. The Selenium/undetected-chromedriver fallbacks and the camoufox/patchright/stealth engine branches remain |
@@ -146,6 +149,9 @@ listed one by one. Status letters:
 | `engine/registry/captcha_stats.py` | 174 | P | `uc-reporting::captcha_stats` | |
 | `engine/utils/profile_editor.py` | 172 | P | `uc-env::profile` | |
 | `ai_captcha/claude_proxy_bridge.py` | 171 | P | `uc-captcha::proxy_bridge` | |
+| `ai_captcha/ocr_engine.py` | 430 | P | `uc-captcha::ocr` | Engine reached over a stdin/stdout command contract; the tier's own gate and normalisation are native |
+| `ai_captcha/ocr_cli.py` | 142 | P | `uc captcha ocr` | |
+| `ai_captcha/ocr_daemon.py` | 175 | P | `uc-captcha::ocr` | Framing and lifecycle native; the engine stays in the child |
 | `engine/core/app_config.py` | 163 | P | `uc-core::config` | |
 | `engine/utils/driver_updater.py` | 151 | P | `uc-env::driver_updater` | |
 | `ai_captcha/captcha_dispatcher.py` | 135 | P | `uc-captcha::dispatcher` | |

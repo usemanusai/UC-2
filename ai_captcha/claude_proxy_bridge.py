@@ -6,14 +6,21 @@ Routes all captcha workflow HTTP calls through the antigravity-claude-proxy
 at http://localhost:8080 instead of OpenRouter.ai, when the proxy is running
 and no OpenRouter key is available (or when the GUI toggle is ON).
 Integrated with Z3ActionVerifier for SMT logic verification on action outputs.
+
+Image CAPTCHAs are solved in two tiers: the local RapidOCR CPU engine first
+(:mod:`ai_captcha.ocr_engine`, no network, ~30 ms), and this proxy's vision
+model only when the local reading is missing or below its confidence gate. The
+tiering lives in :func:`solve_captcha_image` so every caller — the validator's
+solve loop, the dispatcher, the CLI — escalates the same way.
 """
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 import json
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Sequence
 
 from engine.utils.ai_models import provider_static_default
 
@@ -113,6 +120,149 @@ def get_proxy_config_if_available(
             return None
 
     return None
+
+
+# ── Image CAPTCHA solving: local OCR, then the proxy's vision model ─────────────
+
+#: Prompt sent with the image. The rejected-answer clause is appended per call.
+_VISION_PROMPT = (
+    "Read the text in this CAPTCHA image. Reply with the characters only, "
+    "no spaces, no punctuation, no explanation."
+)
+
+
+def _clean_vision_answer(content: str) -> str:
+    """Reduce a model reply to the characters a CAPTCHA answer can hold."""
+    from .ocr_engine import normalize_captcha_text
+
+    text = (content or "").strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if "\n" in text:
+            text = text.split("\n", 1)[1]
+    return normalize_captcha_text(text)
+
+
+def solve_image_via_proxy(
+    image_bytes: bytes,
+    *,
+    previous: Sequence[str] = (),
+    model: Optional[str] = None,
+    base_url: Optional[str] = None,
+    auth_token: Optional[str] = None,
+    timeout: float = 60.0,
+) -> Optional[str]:
+    """
+    Ask the proxy's vision model to read a CAPTCHA image.
+
+    Returns the cleaned answer, or ``None`` when the proxy is unreachable, the
+    reply carries no usable characters, or the answer repeats one the form
+    already rejected. Never raises: a failed tier is a missing answer, not an
+    error the solve loop has to handle.
+    """
+    if not image_bytes:
+        return None
+
+    resolved_base = (base_url or _PROXY_DEFAULT_URL).rstrip("/")
+    endpoint = f"{resolved_base}/v1/chat/completions"
+    prompt = _VISION_PROMPT
+    if previous:
+        prompt += f" These answers were already rejected: {', '.join(previous)}."
+
+    payload = {
+        "model": model or _PROXY_DEFAULT_MODEL,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": "data:image/png;base64,"
+                            + base64.b64encode(image_bytes).decode("ascii")
+                        },
+                    },
+                    {"type": "text", "text": prompt},
+                ],
+            }
+        ],
+        "temperature": 0.1,
+        "max_tokens": 32,
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {auth_token or _PROXY_DEFAULT_TOKEN}",
+    }
+
+    try:
+        import httpx
+
+        response = httpx.post(endpoint, json=payload, headers=headers, timeout=timeout)
+        status = response.status_code
+        body = response.json() if status == 200 else None
+    except Exception as exc:
+        logger.warning("[CaptchaProxyBridge] vision call failed: %s", exc)
+        return None
+
+    if status != 200 or not isinstance(body, dict):
+        logger.warning("[CaptchaProxyBridge] vision call returned HTTP %s", status)
+        return None
+
+    try:
+        content = body["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        logger.warning("[CaptchaProxyBridge] vision reply had no message content")
+        return None
+
+    answer = _clean_vision_answer(content)
+    if not answer:
+        logger.info("[CaptchaProxyBridge] vision reply carried no characters")
+        return None
+    if answer.lower() in {str(item).strip().lower() for item in previous}:
+        logger.info("[CaptchaProxyBridge] vision repeated a rejected answer %r", answer)
+        return None
+    logger.info("[CaptchaProxyBridge] vision answer %r", answer)
+    return answer
+
+
+def solve_captcha_image(
+    image_bytes: bytes,
+    *,
+    previous: Sequence[str] = (),
+    prefer_local_ocr: bool = True,
+    model: Optional[str] = None,
+    base_url: Optional[str] = None,
+    auth_token: Optional[str] = None,
+    timeout: float = 60.0,
+) -> Optional[str]:
+    """
+    Solve an image CAPTCHA: local CPU OCR first, the proxy's vision model second.
+
+    The local tier is free and offline, so it runs first whenever it is enabled
+    and installed; the proxy is asked only when that tier declines. Set
+    ``prefer_local_ocr=False`` to go straight to the model, which is what the
+    GUI's "force proxy" toggle means.
+    """
+    if prefer_local_ocr:
+        try:
+            from .ocr_engine import read_captcha
+
+            local = read_captcha(image_bytes, previous)
+        except Exception as exc:
+            logger.warning("[CaptchaProxyBridge] local OCR tier failed: %s", exc)
+            local = None
+        if local:
+            logger.info("[CaptchaProxyBridge] solved locally by RapidOCR: %r", local)
+            return local
+
+    return solve_image_via_proxy(
+        image_bytes,
+        previous=previous,
+        model=model,
+        base_url=base_url,
+        auth_token=auth_token,
+        timeout=timeout,
+    )
 
 
 # ── Z3 Neuro-Symbolic Verification Integration ──────────────────────────────────

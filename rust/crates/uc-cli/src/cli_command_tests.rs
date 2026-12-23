@@ -487,3 +487,185 @@ fn convert_round_trips_a_native_configuration() {
     )
     .is_err());
 }
+
+// ── Local OCR tier ────────────────────────────────────────────────────────
+
+struct FixedOcrBackend(Option<(&'static str, f64)>);
+
+impl uc_captcha::ocr::OcrBackend for FixedOcrBackend {
+    fn read(&self, _image: &[u8]) -> Option<(String, f64)> {
+        self.0.map(|(text, score)| (text.to_string(), score))
+    }
+}
+
+fn ocr_tier(answer: Option<(&'static str, f64)>) -> uc_captcha::ocr::LocalOcrTier {
+    uc_captcha::ocr::LocalOcrTier::with_backend(
+        uc_captcha::ocr::OcrConfig::default(),
+        Box::new(FixedOcrBackend(answer)),
+    )
+}
+
+#[test]
+fn captcha_ocr_reports_a_reading_and_exits_zero() {
+    let scratch = Scratch::new("ocr");
+    let image = scratch.file("captcha.png", "not really a png");
+
+    let code = captcha_ocr(&image, true, &[], &ocr_tier(Some(("K7XQ2", 0.93)))).expect("read");
+
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn captcha_ocr_reports_a_declined_reading_and_exits_one() {
+    let scratch = Scratch::new("ocr-declined");
+    let image = scratch.file("captcha.png", "not really a png");
+
+    let code = captcha_ocr(&image, true, &[], &ocr_tier(None)).expect("read");
+
+    assert_eq!(code, 1);
+}
+
+#[test]
+fn captcha_ocr_refuses_an_answer_the_form_already_rejected() {
+    let scratch = Scratch::new("ocr-rejected");
+    let image = scratch.file("captcha.png", "not really a png");
+
+    let code = captcha_ocr(
+        &image,
+        false,
+        &["k7xq2".to_string()],
+        &ocr_tier(Some(("K7XQ2", 0.93))),
+    )
+    .expect("read");
+
+    assert_eq!(code, 1);
+}
+
+#[test]
+fn captcha_ocr_reports_a_missing_image_as_an_error() {
+    let scratch = Scratch::new("ocr-missing");
+    let image = scratch.path.join("absent.png");
+
+    assert!(captcha_ocr(&image, true, &[], &ocr_tier(Some(("K7XQ2", 0.93)))).is_err());
+}
+
+#[test]
+fn captcha_health_reports_the_local_ocr_configuration() {
+    captcha(CaptchaAction::Health {
+        url: Some("http://127.0.0.1:1".to_string()),
+        json: true,
+        probe: false,
+    })
+    .expect("health json");
+
+    captcha(CaptchaAction::Health {
+        url: Some("http://127.0.0.1:1".to_string()),
+        json: false,
+        probe: false,
+    })
+    .expect("health text");
+}
+
+#[test]
+fn captcha_health_probes_the_ocr_tier_without_failing() {
+    // The probe starts whatever `UC_OCR_DAEMON_COMMAND` names; with the default
+    // command and no Python on the test host it reports cold, which must not be
+    // an error.
+    captcha(CaptchaAction::Health {
+        url: Some("http://127.0.0.1:1".to_string()),
+        json: true,
+        probe: true,
+    })
+    .expect("health json with probe");
+}
+
+// ── Solver tier order ─────────────────────────────────────────────────────
+
+struct FixedOcr(Option<(&'static str, f64)>);
+
+impl uc_captcha::ocr::OcrBackend for FixedOcr {
+    fn read(&self, _image: &[u8]) -> Option<(String, f64)> {
+        self.0.map(|(text, score)| (text.to_string(), score))
+    }
+}
+
+fn solver_with_ocr(
+    answer: Option<(&'static str, f64)>,
+    stats: &'static uc_reporting::CaptchaStatsManager,
+) -> VisionCaptchaSolver {
+    let tier = uc_captcha::ocr::LocalOcrTier::with_backend(
+        uc_captcha::ocr::OcrConfig::default(),
+        Box::new(FixedOcr(answer)),
+    );
+    VisionCaptchaSolver {
+        client: uc_integrations::openrouter::OpenRouterClient::new(Vec::new()),
+        model: String::new(),
+        ocr: std::sync::Arc::new(tier),
+        stats,
+    }
+}
+
+/// A statistics store in a scratch directory, leaked for the solver's lifetime.
+fn scratch_stats(label: &str) -> &'static uc_reporting::CaptchaStatsManager {
+    let scratch = Scratch::new(label);
+    let manager = uc_reporting::CaptchaStatsManager::new(scratch.path.join("captcha_stats.json"));
+    Box::leak(Box::new(manager))
+}
+
+#[test]
+fn the_solver_answers_from_the_local_tier_before_the_vision_client() {
+    let stats = scratch_stats("solver-local");
+    let mut solver = solver_with_ocr(Some(("K7XQ2", 0.95)), stats);
+
+    let answer =
+        runtime()
+            .expect("runtime")
+            .block_on(uc_browser::account::CaptchaSolver::solve_image(
+                &mut solver,
+                b"png".to_vec(),
+                &[],
+            ));
+
+    assert_eq!(answer.as_deref(), Some("K7XQ2"));
+    let recorded = stats.get_stats();
+    assert_eq!(recorded.service_stats["local-ocr"].successes, 1);
+    assert_eq!(recorded.service_stats["local-ocr"].failures, 0);
+}
+
+#[test]
+fn the_solver_declines_when_the_tier_declines_and_no_client_is_configured() {
+    let stats = scratch_stats("solver-declined");
+    let mut solver = solver_with_ocr(None, stats);
+
+    let answer =
+        runtime()
+            .expect("runtime")
+            .block_on(uc_browser::account::CaptchaSolver::solve_image(
+                &mut solver,
+                b"png".to_vec(),
+                &[],
+            ));
+
+    assert!(answer.is_none());
+    let recorded = stats.get_stats();
+    assert_eq!(recorded.service_stats["local-ocr"].failures, 1);
+    assert_eq!(recorded.service_stats["local-ocr"].successes, 0);
+}
+
+#[test]
+fn the_solver_skips_an_answer_the_form_already_rejected() {
+    let stats = scratch_stats("solver-rejected");
+    let mut solver = solver_with_ocr(Some(("K7XQ2", 0.95)), stats);
+
+    let answer =
+        runtime()
+            .expect("runtime")
+            .block_on(uc_browser::account::CaptchaSolver::solve_image(
+                &mut solver,
+                b"png".to_vec(),
+                &["k7xq2".to_string()],
+            ));
+
+    assert!(answer.is_none());
+    assert_eq!(stats.get_stats().service_stats["local-ocr"].failures, 1);
+}

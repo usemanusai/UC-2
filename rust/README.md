@@ -14,7 +14,7 @@ rust/
 │   ├── uc-reporting/  engine/reporting + engine/registry (CSV, captcha stats)
 │   ├── uc-personas/   engine/personas (circadian behavioural personas)
 │   ├── uc-env/        locator + engine/utils (Chrome, driver, updaters, prefs)
-│   ├── uc-captcha/    ai_captcha (providers, dispatcher, Claude proxy bridge)
+│   ├── uc-captcha/    ai_captcha (providers, dispatcher, Claude proxy bridge, local OCR)
 │   ├── uc-browser/    browser_factory launch kernel (profile, DevTools, pruning)
 │   ├── uc-integrations/ AI chat (OpenRouter + BYOK) and the discovery pipeline
 │   ├── uc-fuzz/       deterministic harnesses shared with the test suite

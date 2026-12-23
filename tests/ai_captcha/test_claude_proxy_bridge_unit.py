@@ -228,3 +228,139 @@ def test_interception_extracts_actions_from_named_keys():
         content = json.dumps({key: [{"action": "type", "target": "email", "value": "a@b.co"}]})
         payload = {"choices": [{"message": {"content": content}}]}
         assert bridge.intercept_and_verify_response(payload) is payload
+
+
+# ── Image CAPTCHA solving ───────────────────────────────────────────────────
+
+
+class _ChatServer:
+    """A proxy stand-in that records the posted body and answers with a completion."""
+
+    def __init__(self, content="K7XQ2", status=200):
+        self.content = content
+        self.status = status
+        self.requests = []
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):  # noqa: N802 - http.server API
+                length = int(self.headers.get("Content-Length", "0"))
+                server.requests.append(json.loads(self.rfile.read(length) or b"{}"))
+                body = json.dumps(
+                    {"choices": [{"message": {"content": server.content}}]}
+                ).encode("utf-8")
+                self.send_response(server.status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                return
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_exc):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=5)
+
+    @property
+    def url(self) -> str:
+        host, port = self.httpd.server_address[:2]
+        return f"http://{host}:{port}"
+
+
+def test_the_vision_call_sends_the_image_and_returns_the_answer():
+    with _ChatServer("K7XQ2") as server:
+        answer = bridge.solve_image_via_proxy(b"\x89PNG", base_url=server.url)
+
+    assert answer == "K7XQ2"
+    message = server.requests[0]["messages"][0]["content"]
+    assert message[0]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert message[1]["type"] == "text"
+
+
+def test_the_vision_call_names_the_rejected_answers():
+    with _ChatServer("a9Bd4") as server:
+        bridge.solve_image_via_proxy(b"\x89PNG", previous=["K7XQ2"], base_url=server.url)
+
+    prompt = server.requests[0]["messages"][0]["content"][1]["text"]
+    assert "K7XQ2" in prompt
+
+
+def test_the_vision_answer_is_reduced_to_alphanumerics():
+    with _ChatServer("  K7-XQ 2. ") as server:
+        assert bridge.solve_image_via_proxy(b"\x89PNG", base_url=server.url) == "K7XQ2"
+
+
+def test_a_fenced_vision_answer_is_unwrapped():
+    with _ChatServer("```\nK7XQ2\n```") as server:
+        assert bridge.solve_image_via_proxy(b"\x89PNG", base_url=server.url) == "K7XQ2"
+
+
+def test_a_repeated_vision_answer_is_refused():
+    with _ChatServer("K7XQ2") as server:
+        assert bridge.solve_image_via_proxy(b"\x89PNG", previous=["k7xq2"], base_url=server.url) is None
+
+
+def test_a_failed_vision_status_is_no_answer():
+    with _ChatServer("K7XQ2", status=500) as server:
+        assert bridge.solve_image_via_proxy(b"\x89PNG", base_url=server.url) is None
+
+
+def test_an_unreachable_proxy_is_no_answer():
+    assert bridge.solve_image_via_proxy(b"\x89PNG", base_url="http://127.0.0.1:1", timeout=1.0) is None
+
+
+def test_an_empty_image_is_never_sent():
+    assert bridge.solve_image_via_proxy(b"") is None
+
+
+def test_the_local_tier_answers_before_the_proxy(monkeypatch):
+    from ai_captcha import ocr_engine
+
+    monkeypatch.setattr(ocr_engine, "read_captcha", lambda image, previous=(): "K7XQ2")
+
+    def explode(*_args, **_kwargs):
+        raise AssertionError("the proxy must not be called when OCR answers")
+
+    monkeypatch.setattr(bridge, "solve_image_via_proxy", explode)
+    assert bridge.solve_captcha_image(b"\x89PNG") == "K7XQ2"
+
+
+def test_the_proxy_answers_when_the_local_tier_declines(monkeypatch):
+    from ai_captcha import ocr_engine
+
+    monkeypatch.setattr(ocr_engine, "read_captcha", lambda image, previous=(): None)
+    with _ChatServer("a9Bd4") as server:
+        assert bridge.solve_captcha_image(b"\x89PNG", base_url=server.url) == "a9Bd4"
+
+
+def test_prefer_local_ocr_false_goes_straight_to_the_model(monkeypatch):
+    from ai_captcha import ocr_engine
+
+    def explode(*_args, **_kwargs):
+        raise AssertionError("the local tier must be skipped")
+
+    monkeypatch.setattr(ocr_engine, "read_captcha", explode)
+    with _ChatServer("58321") as server:
+        assert bridge.solve_captcha_image(b"\x89PNG", prefer_local_ocr=False, base_url=server.url) == "58321"
+
+
+def test_a_broken_local_tier_falls_through_to_the_proxy(monkeypatch):
+    from ai_captcha import ocr_engine
+
+    def explode(*_args, **_kwargs):
+        raise RuntimeError("engine crashed")
+
+    monkeypatch.setattr(ocr_engine, "read_captcha", explode)
+    with _ChatServer("mN4Tz") as server:
+        assert bridge.solve_captcha_image(b"\x89PNG", base_url=server.url) == "mN4Tz"
