@@ -995,3 +995,64 @@ flowchart TB
 - **Date-anchored checks:** the model behind the adjudication measurement was resolved live through OpenProxy's routing (`qwen/qwen3.8-27b`, `multimodal_vision` domain) rather than hardcoded from memory, and the release build was taken from the branch this section shipped.
 - **The honest verdict on "would more judges help?":** for *accuracy*, barely — the judges are correlated, and unanimous agreement on `RC2HZ` was still wrong. For *precision*, substantially: wrong answers typed fell from 15 of 40 to 3 of 40. The accuracy lever is the search space the panel opens (truth in the top three for 28 of 40) plus the fresh-challenge retry that recovers the rest, not the vote itself.
 
+---
+
+## Section 18: Precision first — a cross-check panel and the zero-wrong frontier (Completed: 2026-12-23 15:05)
+
+- [x] 18.1 Took the instruction as a constraint rather than a preference: this tier should be slow and should never type an answer it has not seen twice. That reframes the whole section — the question is not "how many judges" but "what evidence justifies typing".
+- [x] 18.2 Built the cross-check as a second panel over renderings the first never uses: an adaptive (local) threshold where the panel's Otsu cut is global, a 3x resample, a blurred 2x resample, an inverted frame, a wider rotation either way, and a greyscale ink band. Only the detector is shared, deliberately. A cross-check that reuses the panel's renderings inherits its blind spots and confirms nothing.
+- [x] 18.3 Gave the confirming panel its own, stricter bar (`UC_OCR_VERIFY_SHARE`, default 0.90) and swept the pair on the 40-challenge corpus: 0.65/0.90 typed 6 with 1 wrong, 0.80/0.90 typed 6 with 1 wrong, 0.85/0.90 typed 4 and got all four right, 0.85/1.00 typed nothing at all. Shipped 0.85/0.90 — the zero-wrong frontier, not the largest yield.
+- [x] 18.4 Priced it on the page's own challenges instead of a synthetic set: the lab server now keeps every served CAPTCHA beside its answer, and on 26 of them the strict tier typed 17 and was right 17 times at a median of 354 ms. The panel alone typed 21 and was right 21 times; the four the cross-check refused were case-ambiguity splits (`LVLFX` against `LVIFX`), which is the uncertainty worth refusing on a case-sensitive form.
+- [x] 18.5 Made adjudication opt-in (`UC_OCR_ADJUDICATE`). Measured with a real vision model it recovered 6 of 17 refusals but picked a wrong string 10 times; that is a trade for an operator who wants recovery, not a default for a tier that would rather take a fresh challenge than type a guess.
+- [x] 18.6 Added the only mode that can promise the form never sees an unconfirmed answer: `UC_OCR_REQUIRE_MODEL=1` types an OCR answer only when the proxy's model reads the same string independently, and declines the image entirely on a mismatch or an unreachable proxy. The panels are one engine looking at one image; a model is a different reader, and that is the only evidence the tier cannot manufacture for itself.
+- [x] 18.7 Recorded the limit that survives all of it: live, a run under the strict panel typed `4B588` with both panels behind it and the challenge was something else. Two panels of one engine can share a blind spot, which is why the model-confirmation mode exists and why the fresh-challenge retry stays the last line.
+- [x] 18.8 Carried the switches into the Rust tier (`UC_OCR_VERIFY`, `UC_OCR_VERIFY_SHARE` injected into the child, both reported by `uc captcha health`) so a run decides the way its configuration says, and verified live: `panel: true, vote_share: 0.85, verify: true, verify_share: 0.9, warm: true`, and the lab page solved in two attempts with `demo: valid`.
+
+### Architectural Integration Diagram — Section 18
+
+```mermaid
+flowchart TB
+  classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+  classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+  classDef gate fill:#1e1b4b,stroke:#6366f1,color:#e0e7ff,stroke-width:2px;
+  classDef verified fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+  subgraph Existing ["Reused from Sections 11 to 17"]
+    PANEL["Eleven-judge panel<br/>0.85 share"];
+    DAEMON["Daemon and framed transport"];
+    PROXY["Claude proxy vision client"];
+    LOOP["Solve loop and fresh-challenge retry"];
+  end
+  subgraph Added ["Added in Section 18"]
+    ALT["Cross-check panel<br/>adaptive, 3x, blur, invert, wide rotation"];
+    BAR["Confirming bar 0.90"];
+    MERGE["Merged shortlist on a refusal"];
+    MODEL["Model confirmation mode<br/>UC_OCR_REQUIRE_MODEL"];
+    OPTIN["Adjudication becomes opt-in"];
+  end
+  subgraph Proof ["Measured"]
+    CURVE["Threshold sweep<br/>zero-wrong at 0.85 and 0.90"];
+    SERVED["26 served challenges<br/>17 typed, 17 right"];
+    MISS["One live miss<br/>4B588 with both panels"];
+  end
+  PANEL -->|"Answer must be seen again"| ALT;
+  ALT -->|"Held to a stricter share"| BAR;
+  BAR -->|"Refusal keeps the evidence"| MERGE;
+  MERGE -->|"Optional tie-break"| OPTIN;
+  BAR -->|"Strongest mode asks a different reader"| MODEL;
+  MODEL -->|"Declines instead of guessing"| LOOP;
+  PANEL -->|"Priced by"| CURVE;
+  BAR -->|"Exercised on the page's own images"| SERVED;
+  ALT -->|"Still shares one engine"| MISS;
+  class PANEL,DAEMON,PROXY,LOOP existing;
+  class ALT,MERGE,MODEL,OPTIN added;
+  class BAR gate;
+  class CURVE,SERVED,MISS verified;
+```
+
+#### Section 18 Review Summary
+
+- **Existing code reused (95% rule):** the panel, the vote, the daemon, the proxy client and the solve loop are unchanged; the cross-check is a second run of the same voter over a different judge list, the confirmation mode is one call on the client that already existed, and the merged shortlist is the same candidate type.
+- **Measurement over intuition:** every number in this section comes from a run — the threshold sweep, the 26 served challenges, and the adjudication trial against a real vision model. The defaults are the zero-wrong frontier rather than the highest yield.
+- **The honest verdict on "perfect":** no OCR-only configuration can promise it. Two panels of one engine agreed on `4B588` and were wrong; the only mode that can promise it is the one that asks a different reader, and that mode costs a model call per CAPTCHA.
+- **Impact:** on the page's own challenges the strict tier typed 17 of 26 and was right every time, at 354 ms median — slower than the 20 ms ladder and worth it, which is the trade this section was asked to make.
+

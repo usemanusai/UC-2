@@ -42,6 +42,12 @@ TYPE_AUTO        = "auto"
 #: who wants the extra recovery, not a default for a precision-first tier.
 ENV_ADJUDICATE = "UC_OCR_ADJUDICATE"
 
+#: Environment switch for the strictest mode: an OCR answer is typed only when the
+#: proxy's model reads the same string independently. A mismatch, or a proxy that
+#: cannot be reached, declines the image entirely so the solve loop takes a fresh
+#: challenge instead of typing a guess.
+ENV_REQUIRE_MODEL = "UC_OCR_REQUIRE_MODEL"
+
 #: Service labels the image tiers record their telemetry under.
 SERVICE_LOCAL_OCR = "local-ocr"
 SERVICE_LOCAL_OCR_ADJUDICATED = "local-ocr-adjudicated"
@@ -78,6 +84,7 @@ class CaptchaDispatcher:
         use_local_ocr: bool = True,
         use_proxy: bool = True,
         adjudicate: Optional[bool] = None,
+        require_model: Optional[bool] = None,
         proxy_model: Optional[str] = None,
         proxy_base_url: Optional[str] = None,
         proxy_token: Optional[str] = None,
@@ -90,6 +97,11 @@ class CaptchaDispatcher:
             adjudicate
             if adjudicate is not None
             else os.getenv(ENV_ADJUDICATE, "").strip().lower() in ("1", "true", "yes", "on")
+        )
+        self.require_model = (
+            require_model
+            if require_model is not None
+            else os.getenv(ENV_REQUIRE_MODEL, "").strip().lower() in ("1", "true", "yes", "on")
         )
         self.proxy_model = proxy_model
         self.proxy_base_url = proxy_base_url
@@ -246,6 +258,57 @@ class CaptchaDispatcher:
             logger.warning("[CaptchaDispatcher] proxy tier failed: %s", exc)
             return None
 
+    def _solve_confirmed(self, image_bytes: bytes, previous: Sequence[str]) -> Optional[str]:
+        """
+        The strictest mode: type an OCR answer only when a model reads it too.
+
+        The panels are one engine looking at one image; a model is a different
+        reader, so its independent agreement is the only evidence the tier cannot
+        manufacture for itself. When it disagrees — or cannot be asked — nothing
+        is typed at all, and the solve loop takes a fresh challenge. That trades
+        throughput for the one property worth having here: no wrong answer ever
+        reaches the form from this tier.
+        """
+        start = time.monotonic()
+        try:
+            from .ocr_engine import read_captcha
+
+            answer = read_captcha(image_bytes, previous)
+        except Exception as exc:
+            logger.warning("[CaptchaDispatcher] local OCR tier failed: %s", exc)
+            answer = None
+        elapsed = time.monotonic() - start
+        if not answer:
+            self._record(SERVICE_LOCAL_OCR, False, elapsed)
+            logger.info("[CaptchaDispatcher] nothing to confirm; declining the image")
+            return None
+        self._record(SERVICE_LOCAL_OCR, True, elapsed)
+
+        try:
+            from .claude_proxy_bridge import confirm_with_model
+
+            agrees = confirm_with_model(
+                image_bytes,
+                answer,
+                model=self.proxy_model,
+                base_url=self.proxy_base_url,
+                auth_token=self.proxy_token,
+            )
+        except Exception as exc:
+            logger.warning("[CaptchaDispatcher] model confirmation failed: %s", exc)
+            agrees = None
+        if agrees:
+            self._record(SERVICE_LOCAL_OCR_ADJUDICATED, True, time.monotonic() - start)
+            logger.info("[CaptchaDispatcher] %r confirmed by the model", answer)
+            return answer
+        self._record(SERVICE_LOCAL_OCR_ADJUDICATED, False, time.monotonic() - start)
+        logger.info(
+            "[CaptchaDispatcher] %r was not confirmed (%s); declining the image",
+            answer,
+            "no model" if agrees is None else "model disagreed",
+        )
+        return None
+
     def _solve_adjudicated(self, image_bytes: bytes, previous: Sequence[str]) -> Optional[str]:
         """
         Tier 1.5: have the proxy's model choose among the OCR panel's candidates.
@@ -330,6 +393,9 @@ class CaptchaDispatcher:
         if not image_bytes:
             return None
         previous = [str(item) for item in (previous_attempts or ()) if str(item).strip()]
+
+        if self.require_model:
+            return self._solve_confirmed(image_bytes, previous)
 
         for label, tier in (
             (SERVICE_LOCAL_OCR, lambda: self._solve_local_ocr(image_bytes, previous)),

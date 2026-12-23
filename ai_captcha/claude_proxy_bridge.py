@@ -330,6 +330,56 @@ def adjudicate_candidates(
     return None
 
 
+def confirm_with_model(
+    image_bytes: bytes,
+    expected: str,
+    *,
+    model: Optional[str] = None,
+    base_url: Optional[str] = None,
+    auth_token: Optional[str] = None,
+    timeout: float = 60.0,
+) -> Optional[bool]:
+    """
+    Ask the model to read the image independently and say whether it agrees.
+
+    This is the last precision lever the stack has: the OCR panels can agree with
+    each other and still share a blind spot, because they are the same engine
+    looking at the same pixels. A model that reads the image on its own is a
+    different reader, so its agreement is evidence the panels cannot produce for
+    themselves.
+
+    Returns ``True`` when the model's own reading matches ``expected``, ``False``
+    when it reads something else, and ``None`` when the proxy could not be asked
+    at all — a caller that requires confirmation must treat ``None`` as "not
+    confirmed" rather than as agreement.
+    """
+    if not image_bytes or not expected:
+        return None
+    content = _chat_vision(
+        image_bytes,
+        _VISION_PROMPT,
+        model=model,
+        base_url=base_url,
+        auth_token=auth_token,
+        timeout=timeout,
+        temperature=0.0,
+        max_tokens=32,
+    )
+    if content is None:
+        return None
+    answer = _clean_vision_answer(content)
+    if not answer:
+        return None
+    agrees = answer.lower() == expected.strip().lower()
+    logger.info(
+        "[CaptchaProxyBridge] model read %r against the tier's %r: %s",
+        answer,
+        expected,
+        "agrees" if agrees else "disagrees",
+    )
+    return agrees
+
+
 def solve_captcha_image(
     image_bytes: bytes,
     *,
