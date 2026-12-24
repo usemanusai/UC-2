@@ -41,6 +41,7 @@ from ai_captcha.puzzle_router import (
     PuzzleRouter,
     evaluate_arithmetic,
     extract_arithmetic_expression,
+    normalize_vision_answer,
     png_dimensions,
     puzzle_from_config,
     puzzle_kind,
@@ -406,10 +407,21 @@ def test_math_verifier_checks_the_arithmetic():
 
 
 @pytest.mark.unit
-def test_math_verifier_without_an_expression_accepts_digits():
+def test_math_verifier_evaluates_an_expression_reading():
+    puzzle = Puzzle(kind=KIND_MATH, prompt="3 + 4 = ?")
+    result = verify_answer(puzzle, "3 + 4 = ?")
+    assert result.ok
+    assert result.value == "7"
+    assert not verify_answer(puzzle, "3 + 5 = ?").ok
+    assert not verify_answer(puzzle, "3 +").ok
+
+
+@pytest.mark.unit
+def test_math_verifier_without_an_expression_accepts_digits_and_expressions():
     puzzle = Puzzle(kind=KIND_MATH, prompt="Enter the result")
     assert verify_answer(puzzle, "42").ok
-    assert not verify_answer(puzzle, "4x2").ok
+    assert verify_answer(puzzle, "4x2").value == "8"
+    assert not verify_answer(puzzle, "4x").ok
 
 
 @pytest.mark.unit
@@ -588,17 +600,55 @@ def test_vision_prompts_carry_the_instruction_and_the_shape():
     assert "Select all buses" in prompt
     assert "3x3" in prompt
     assert "JSON list" in prompt
+    assert "for example" not in prompt
 
     point = Puzzle(kind=KIND_IMAGE_POINT, prompt="Click the cat")
     assert "Click the cat" in vision_prompt(point)
     assert "[x, y]" in vision_prompt(point)
+    assert "0-1000" in vision_prompt(point)
+    assert "for example" not in vision_prompt(point)
+
+    order = Puzzle(kind=KIND_CLICK_ORDER, prompt="Click the circles in order from 1 to 3.")
+    assert "0-1000" in vision_prompt(order)
+    assert "click order" in vision_prompt(order)
 
     slider = Puzzle(kind=KIND_SLIDER)
     assert '"offset"' in vision_prompt(slider)
+    assert "0-1000" in vision_prompt(slider)
     rotate = Puzzle(kind=KIND_ROTATE)
     assert '"angle"' in vision_prompt(rotate)
+    assert "clockwise" in vision_prompt(rotate)
     assert "arithmetic" in vision_prompt(Puzzle(kind=KIND_MATH))
     assert "number" in vision_prompt(Puzzle(kind=KIND_NUMERIC))
+
+
+@pytest.mark.unit
+def test_normalize_vision_answer_scales_normalized_coordinates_to_pixels():
+    point = Puzzle(kind=KIND_IMAGE_POINT, images=(_png(300, 200),))
+    assert normalize_vision_answer(point, "[[500, 500]]") == [[150, 100]]
+    assert normalize_vision_answer(point, '{"points": [[1000, 1000]]}') == [[300, 200]]
+    assert normalize_vision_answer(point, "no points") == "no points"
+
+    order = Puzzle(kind=KIND_CLICK_ORDER, images=(_png(400, 200),))
+    assert normalize_vision_answer(order, "[[250, 250], [750, 750]]") == [[100, 50], [300, 150]]
+    assert normalize_vision_answer(order, "[2, 0, 1]") == "[2, 0, 1]"
+
+    slider = Puzzle(kind=KIND_SLIDER, images=(_png(300, 60),), track_width=300)
+    assert normalize_vision_answer(slider, '{"offset": 290}') == {"offset": 87}
+    assert normalize_vision_answer(slider, "no offset") == "no offset"
+
+    grid = Puzzle(kind=KIND_IMAGE_GRID, images=(_png(300, 300),), grid_rows=3, grid_cols=3)
+    assert normalize_vision_answer(grid, "[0, 4, 8]") == "[0, 4, 8]"
+
+
+@pytest.mark.unit
+def test_parse_points_accepts_pointing_objects_and_orders_by_label():
+    raw = (
+        '[{"point_2d": [300, 400], "label": "2"}, '
+        '{"point_2d": [100, 200], "label": "1"}]'
+    )
+    assert router._parse_points(raw) == [(100, 200), (300, 400)]
+    assert router._parse_points('[{"point": [10, 20]}]') == [(10, 20)]
 
 
 # ── Router ──────────────────────────────────────────────────────────────────
@@ -793,13 +843,29 @@ def test_the_router_declines_a_grid_the_model_got_wrong():
 
 @pytest.mark.unit
 def test_the_router_solves_a_slider_and_a_rotate_puzzle():
-    slider = PuzzleRouter(vision_reader=lambda puzzle, prompt: '{"offset": 87}')
-    answer = slider.solve(Puzzle(kind=KIND_SLIDER, images=(_png(300, 60),)))
+    slider = PuzzleRouter(vision_reader=lambda puzzle, prompt: '{"offset": 290}')
+    answer = slider.solve(
+        Puzzle(kind=KIND_SLIDER, images=(_png(300, 60),), track_width=300)
+    )
     assert answer.answer == 87
 
     rotate = PuzzleRouter(vision_reader=lambda puzzle, prompt: '{"angle": -90}')
     answer = rotate.solve(Puzzle(kind=KIND_ROTATE, images=(_png(200, 200),)))
     assert answer.answer == -90
+
+
+@pytest.mark.unit
+def test_the_router_scales_a_vision_point_answer_to_pixels():
+    router_ = PuzzleRouter(vision_reader=lambda puzzle, prompt: "[[500, 500]]")
+    puzzle = Puzzle(
+        kind=KIND_IMAGE_POINT,
+        images=(_png(300, 200),),
+        prompt="Click the star.",
+        expected_count=1,
+    )
+    answer = router_.solve(puzzle)
+    assert answer.route == ROUTE_LOCAL_VISION
+    assert answer.answer == [[150, 100]]
 
 
 @pytest.mark.unit

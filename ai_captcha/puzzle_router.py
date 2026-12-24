@@ -646,7 +646,13 @@ def _parse_index_list(raw: Any) -> Optional[list[int]]:
 
 
 def _parse_points(raw: Any) -> Optional[list[tuple[int, int]]]:
-    """Parse click coordinates from a model reply or vendor solution."""
+    """Parse click coordinates from a model reply or vendor solution.
+
+    Accepts ``[x, y]`` pairs, ``{"x": .., "y": ..}`` objects, and the
+    ``{"point_2d": [x, y], "label": "1"}`` objects vision-language models emit
+    for pointing tasks. When every object carries a numeric label the points
+    are ordered by it, which is the click order a numbered puzzle asks for.
+    """
     data = _extract_json(raw)
     if isinstance(data, dict):
         for key in ("points", "clicks", "coordinates", "coords", "answer", "value"):
@@ -654,15 +660,24 @@ def _parse_points(raw: Any) -> Optional[list[tuple[int, int]]]:
                 data = data[key]
                 break
     points: list[tuple[int, int]] = []
+    labels: list[float] = []
     if isinstance(data, list):
         for item in data:
             if isinstance(item, dict):
-                x = item.get("x")
-                y = item.get("y")
-                if isinstance(x, (int, float)) and isinstance(y, (int, float)):
-                    points.append((int(round(x)), int(round(y))))
+                pair = item.get("point_2d") or item.get("point")
+                if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                    x, y = pair
                 else:
+                    x = item.get("x")
+                    y = item.get("y")
+                if not (isinstance(x, (int, float)) and isinstance(y, (int, float))):
                     return None
+                points.append((int(round(x)), int(round(y))))
+                label = item.get("label")
+                if isinstance(label, (int, float)) and not isinstance(label, bool):
+                    labels.append(float(label))
+                elif isinstance(label, str) and label.strip().lstrip("-").isdigit():
+                    labels.append(float(label.strip()))
             elif isinstance(item, (list, tuple)) and len(item) == 2:
                 x, y = item
                 if isinstance(x, (int, float)) and isinstance(y, (int, float)):
@@ -671,6 +686,9 @@ def _parse_points(raw: Any) -> Optional[list[tuple[int, int]]]:
                     return None
             else:
                 return None
+        if len(labels) == len(points) and len(points) > 1:
+            order = sorted(range(len(points)), key=lambda index: labels[index])
+            points = [points[index] for index in order]
         return points
     if isinstance(raw, str):
         pairs = re.findall(r"\(?\s*(-?\d+)\s*[,;]\s*(-?\d+)\s*\)?", raw)
@@ -740,20 +758,29 @@ def _verify_text(puzzle: Puzzle, raw: Any) -> Verification:
 
 
 def _verify_math(puzzle: Puzzle, raw: Any) -> Verification:
-    text = normalize_captcha_text(_as_text(raw))
+    text = _as_text(raw).strip()
     if not text:
         return Verification(False, None, "empty reading")
-    if not text.isdigit():
-        return Verification(False, None, "math answer is not a number")
-    if len(text) > MAX_NUMERIC_DIGITS:
+    compact = "".join(character for character in text if not character.isspace())
+    if compact.isdigit():
+        value = int(compact)
+    else:
+        expression = extract_arithmetic_expression(text)
+        if expression is None:
+            return Verification(False, None, "math answer is not a number")
+        evaluated = evaluate_arithmetic(expression)
+        if evaluated is None:
+            return Verification(False, None, "math expression cannot be evaluated")
+        value = evaluated
+    answer = str(value)
+    if len(answer) > MAX_NUMERIC_DIGITS:
         return Verification(False, None, "math answer too long")
-    value = int(text)
     expression = extract_arithmetic_expression(puzzle.prompt)
     if expression is not None:
         expected = evaluate_arithmetic(expression)
         if expected is not None and value != expected:
             return Verification(False, None, f"{value} != {expected}")
-    return Verification(True, text, "math")
+    return Verification(True, answer, "math")
 
 
 def _verify_numeric(puzzle: Puzzle, raw: Any) -> Verification:
@@ -982,34 +1009,77 @@ def vision_prompt(puzzle: Puzzle) -> str:
         return (
             f"This is a {rows}x{cols} grid of CAPTCHA tiles. {instruction} "
             f"Reply with a JSON list of the {base}-based tile indices in row-major "
-            f"order (top-left is {base}), for example [0, 4, 8]. No explanation."
+            f"order (top-left is {base}). No explanation."
         )
     if kind == KIND_IMAGE_POINT:
         return (
             f"This is a CAPTCHA image. {instruction} Reply with a JSON list of "
-            "click coordinates as [x, y] pixel pairs, for example [[120, 45]]. "
-            "No explanation."
+            "click coordinates as [x, y] in a 0-1000 normalized grid (x from the "
+            "left edge, y from the top edge). No explanation."
         )
     if kind == KIND_CLICK_ORDER:
-        base = puzzle.grid_base
         return (
-            f"This is a CAPTCHA image. {instruction} Reply with a JSON list of "
-            f"the {base}-based indices in the order they must be clicked, for "
-            "example [2, 0, 1]. No explanation."
+            f"This is a CAPTCHA image with numbered circles. {instruction} "
+            "Reply with a JSON list of their centers as [x, y] in a 0-1000 "
+            "normalized grid, in click order. No explanation."
         )
     if kind == KIND_SLIDER:
         return (
-            "This is a slide-to-verify CAPTCHA. Reply with a JSON object "
-            '{"offset": N} giving the horizontal distance in pixels to drag the '
-            "slider so the piece fills the gap. No explanation."
+            "This is a slide-to-verify CAPTCHA. A dark square sits at the left "
+            "edge and an outlined square marks the gap. Reply with a JSON object "
+            '{"offset": N} where N is the horizontal distance the dark square '
+            "must be dragged to fill the gap, in a 0-1000 normalized grid "
+            "(0 = left edge, 1000 = right edge of the track). No explanation."
         )
     if kind == KIND_ROTATE:
         return (
-            "This is a rotate CAPTCHA. Reply with a JSON object "
-            '{"angle": N} giving the rotation in degrees needed to make the '
-            "image upright. No explanation."
+            "The arrow in this image points in a direction. Reply with a JSON "
+            'object {"angle": N} where N is the angle of the arrow in degrees '
+            "clockwise from straight up (0 = up, 90 = right, 180 = down, "
+            "270 = left). No explanation."
         )
     return instruction or _TEXT_PROMPT
+
+
+#: The normalized coordinate grid the vision prompts ask for. Vision-language
+#: models report positions on a 0-1000 grid, so the prompts ask in that space
+#: and :func:`normalize_vision_answer` converts the reply back to pixels.
+NORMALIZED_GRID = 1000.0
+
+
+def normalize_vision_answer(puzzle: Puzzle, raw: Any) -> Any:
+    """Convert a vision model's normalized coordinates to pixels.
+
+    The vision prompts ask for coordinates and distances on a 0-1000 grid
+    because that is the space vision-language models report positions in; the
+    verifiers and the click targets work in pixels. The vision route's reply is
+    converted here using the puzzle's own geometry. Other kinds and other
+    routes pass through unchanged.
+    """
+    kind = puzzle.canonical_kind
+    if kind in (KIND_IMAGE_POINT, KIND_CLICK_ORDER):
+        points = _parse_points(raw)
+        if points is None:
+            return raw
+        width, height = puzzle.image_size_or_png()
+        if width <= 0 or height <= 0:
+            return raw
+        return [
+            [
+                int(round(x * width / NORMALIZED_GRID)),
+                int(round(y * height / NORMALIZED_GRID)),
+            ]
+            for x, y in points
+        ]
+    if kind == KIND_SLIDER:
+        value = _parse_number(raw, ("offset", "x", "distance", "value", "answer"))
+        if value is None:
+            return raw
+        width = puzzle.track_width or puzzle.image_size_or_png()[0]
+        if width <= 0:
+            return raw
+        return {"offset": int(round(value * width / NORMALIZED_GRID))}
+    return raw
 
 
 # ── Vendor task mapping ──────────────────────────────────────────────────────
@@ -1242,6 +1312,8 @@ class PuzzleRouter:
             if raw is None:
                 attempts.append(RouteAttempt(route, False, "no answer", elapsed_ms))
                 continue
+            if route == ROUTE_LOCAL_VISION:
+                raw = normalize_vision_answer(puzzle, raw)
             verification = verify_answer(puzzle, raw)
             if not verification.ok:
                 attempts.append(RouteAttempt(route, False, verification.reason, elapsed_ms))

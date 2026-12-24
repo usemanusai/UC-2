@@ -43,10 +43,10 @@ pub use proxy_bridge::{
     is_proxy_healthy, proxy_defaults, verify_llm_action_sequence, ProxyDefaults,
 };
 pub use puzzle::{
-    evaluate_arithmetic, extract_arithmetic_expression, png_dimensions, puzzle_kind,
-    required_capability, route_plan, vendor_task, verify_answer, vision_prompt, BoxFuture,
-    Confirmer, ExtensionSolver, OcrReader, Puzzle, PuzzleAnswer, PuzzleRouter, Route, RouteAttempt,
-    VendorSolver, Verification, VisionReader, ALL_KINDS,
+    evaluate_arithmetic, extract_arithmetic_expression, normalize_vision_answer, png_dimensions,
+    puzzle_kind, required_capability, route_plan, vendor_task, verify_answer, vision_prompt,
+    BoxFuture, Confirmer, ExtensionSolver, OcrReader, Puzzle, PuzzleAnswer, PuzzleRouter, Route,
+    RouteAttempt, VendorSolver, Verification, VisionReader, ALL_KINDS, NORMALIZED_GRID,
 };
 pub use solver_rotation::{
     cooldown_for, host_is_scoped, host_specific_solver, now_ms, RotationAction, RotationError,

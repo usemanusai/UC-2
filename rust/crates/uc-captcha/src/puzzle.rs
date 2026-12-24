@@ -734,13 +734,28 @@ fn parse_points(raw: &Value) -> Option<Vec<(i64, i64)>> {
     };
     match data {
         Value::Array(items) => {
-            let mut points = Vec::with_capacity(items.len());
+            let mut points: Vec<(i64, i64)> = Vec::with_capacity(items.len());
+            let mut labels: Vec<f64> = Vec::with_capacity(items.len());
             for item in items {
                 match item {
                     Value::Object(object) => {
-                        let x = object.get("x")?.as_f64()?;
-                        let y = object.get("y")?.as_f64()?;
+                        let pair = object
+                            .get("point_2d")
+                            .or_else(|| object.get("point"))
+                            .and_then(Value::as_array)
+                            .filter(|pair| pair.len() == 2);
+                        let (x, y) = match pair {
+                            Some(pair) => (pair[0].as_f64()?, pair[1].as_f64()?),
+                            None => (object.get("x")?.as_f64()?, object.get("y")?.as_f64()?),
+                        };
                         points.push((x.round() as i64, y.round() as i64));
+                        match object.get("label") {
+                            Some(Value::Number(number)) => labels.push(number.as_f64()?),
+                            Some(Value::String(text)) => {
+                                labels.push(text.trim().parse::<f64>().ok()?)
+                            }
+                            _ => {}
+                        }
                     }
                     Value::Array(pair) if pair.len() == 2 => {
                         let x = pair[0].as_f64()?;
@@ -749,6 +764,11 @@ fn parse_points(raw: &Value) -> Option<Vec<(i64, i64)>> {
                     }
                     _ => return None,
                 }
+            }
+            if labels.len() == points.len() && points.len() > 1 {
+                let mut order: Vec<usize> = (0..points.len()).collect();
+                order.sort_by(|a, b| labels[*a].total_cmp(&labels[*b]));
+                points = order.into_iter().map(|index| points[index]).collect();
             }
             Some(points)
         }
@@ -848,17 +868,30 @@ fn verify_text(puzzle: &Puzzle, raw: &Value) -> Verification {
 }
 
 fn verify_math(puzzle: &Puzzle, raw: &Value) -> Verification {
-    let text = normalize_captcha_text(&as_text(raw));
+    let text = as_text(raw);
+    let text = text.trim();
     if text.is_empty() {
         return Verification::fail("empty reading");
     }
-    if !text.chars().all(|ch| ch.is_ascii_digit()) {
-        return Verification::fail("math answer is not a number");
-    }
-    if text.len() > MAX_NUMERIC_DIGITS {
+    let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let value: i64 = if compact.chars().all(|ch| ch.is_ascii_digit()) {
+        match compact.parse::<i64>() {
+            Ok(value) => value,
+            Err(_) => return Verification::fail("math answer too long"),
+        }
+    } else {
+        let Some(expression) = extract_arithmetic_expression(text) else {
+            return Verification::fail("math answer is not a number");
+        };
+        match evaluate_arithmetic(&expression) {
+            Some(value) => value,
+            None => return Verification::fail("math expression cannot be evaluated"),
+        }
+    };
+    let answer = value.to_string();
+    if answer.len() > MAX_NUMERIC_DIGITS {
         return Verification::fail("math answer too long");
     }
-    let value: i64 = text.parse().unwrap_or(i64::MAX);
     if let Some(expression) = extract_arithmetic_expression(&puzzle.prompt) {
         if let Some(expected) = evaluate_arithmetic(&expression) {
             if value != expected {
@@ -866,7 +899,7 @@ fn verify_math(puzzle: &Puzzle, raw: &Value) -> Verification {
             }
         }
     }
-    Verification::ok(Value::String(text), "math")
+    Verification::ok(Value::String(answer), "math")
 }
 
 fn verify_numeric(puzzle: &Puzzle, raw: &Value) -> Verification {
@@ -1203,20 +1236,17 @@ pub fn vision_prompt(puzzle: &Puzzle) -> String {
             let cols = if puzzle.grid_cols > 0 { puzzle.grid_cols } else { 3 };
             let base = puzzle.grid_base;
             format!(
-                "This is a {rows}x{cols} grid of CAPTCHA tiles. {instruction} Reply with a JSON list of the {base}-based tile indices in row-major order (top-left is {base}), for example [0, 4, 8]. No explanation."
+                "This is a {rows}x{cols} grid of CAPTCHA tiles. {instruction} Reply with a JSON list of the {base}-based tile indices in row-major order (top-left is {base}). No explanation."
             )
         }
         kind::IMAGE_POINT => format!(
-            "This is a CAPTCHA image. {instruction} Reply with a JSON list of click coordinates as [x, y] pixel pairs, for example [[120, 45]]. No explanation."
+            "This is a CAPTCHA image. {instruction} Reply with a JSON list of click coordinates as [x, y] in a 0-1000 normalized grid (x from the left edge, y from the top edge). No explanation."
         ),
-        kind::CLICK_ORDER => {
-            let base = puzzle.grid_base;
-            format!(
-                "This is a CAPTCHA image. {instruction} Reply with a JSON list of the {base}-based indices in the order they must be clicked, for example [2, 0, 1]. No explanation."
-            )
-        }
-        kind::SLIDER => "This is a slide-to-verify CAPTCHA. Reply with a JSON object {\"offset\": N} giving the horizontal distance in pixels to drag the slider so the piece fills the gap. No explanation.".to_string(),
-        kind::ROTATE => "This is a rotate CAPTCHA. Reply with a JSON object {\"angle\": N} giving the rotation in degrees needed to make the image upright. No explanation.".to_string(),
+        kind::CLICK_ORDER => format!(
+            "This is a CAPTCHA image with numbered circles. {instruction} Reply with a JSON list of their centers as [x, y] in a 0-1000 normalized grid, in click order. No explanation."
+        ),
+        kind::SLIDER => "This is a slide-to-verify CAPTCHA. A dark square sits at the left edge and an outlined square marks the gap. Reply with a JSON object {\"offset\": N} where N is the horizontal distance the dark square must be dragged to fill the gap, in a 0-1000 normalized grid (0 = left edge, 1000 = right edge of the track). No explanation.".to_string(),
+        kind::ROTATE => "The arrow in this image points in a direction. Reply with a JSON object {\"angle\": N} where N is the angle of the arrow in degrees clockwise from straight up (0 = up, 90 = right, 180 = down, 270 = left). No explanation.".to_string(),
         _ => {
             if instruction.is_empty() {
                 TEXT_PROMPT.to_string()
@@ -1224,6 +1254,57 @@ pub fn vision_prompt(puzzle: &Puzzle) -> String {
                 instruction.to_string()
             }
         }
+    }
+}
+
+/// The normalized coordinate grid the vision prompts ask for. Vision-language
+/// models report positions on a 0-1000 grid, so the prompts ask in that space
+/// and [`normalize_vision_answer`] converts the reply back to pixels.
+pub const NORMALIZED_GRID: f64 = 1000.0;
+
+/// Convert a vision model's normalized coordinates to pixels.
+///
+/// The vision prompts ask for coordinates and distances on a 0-1000 grid
+/// because that is the space vision-language models report positions in; the
+/// verifiers and the click targets work in pixels. The vision route's reply is
+/// converted here using the puzzle's own geometry. Other kinds and other
+/// routes pass through unchanged.
+pub fn normalize_vision_answer(puzzle: &Puzzle, raw: &Value) -> Value {
+    match puzzle.canonical_kind() {
+        kind::IMAGE_POINT | kind::CLICK_ORDER => {
+            let Some(points) = parse_points(raw) else {
+                return raw.clone();
+            };
+            let (width, height) = puzzle.image_size_or_png();
+            if width == 0 || height == 0 {
+                return raw.clone();
+            }
+            let scaled: Vec<Value> = points
+                .iter()
+                .map(|(x, y)| {
+                    let px = (*x as f64 * f64::from(width) / NORMALIZED_GRID).round() as i64;
+                    let py = (*y as f64 * f64::from(height) / NORMALIZED_GRID).round() as i64;
+                    serde_json::json!([px, py])
+                })
+                .collect();
+            Value::Array(scaled)
+        }
+        kind::SLIDER => {
+            let Some(value) = parse_number(raw, &["offset", "x", "distance", "value", "answer"])
+            else {
+                return raw.clone();
+            };
+            let mut width = f64::from(puzzle.track_width);
+            if width <= 0.0 {
+                width = f64::from(puzzle.image_size_or_png().0);
+            }
+            if width <= 0.0 {
+                return raw.clone();
+            }
+            let offset = (value * width / NORMALIZED_GRID).round() as i64;
+            serde_json::json!({ "offset": offset })
+        }
+        _ => raw.clone(),
     }
 }
 
@@ -1658,6 +1739,11 @@ impl<'a> PuzzleRouter<'a> {
                 });
                 continue;
             };
+            let raw = if route == Route::LocalVision {
+                normalize_vision_answer(puzzle, &raw)
+            } else {
+                raw
+            };
             let verification = verify_answer(puzzle, &raw);
             if !verification.ok {
                 attempts.push(RouteAttempt {
@@ -2064,10 +2150,24 @@ mod tests {
     }
 
     #[test]
-    fn math_verifier_without_an_expression_accepts_digits() {
+    fn math_verifier_evaluates_an_expression_reading() {
+        let puzzle = Puzzle::new(kind::MATH).with_prompt("3 + 4 = ?");
+        let result = verify_answer(&puzzle, &json!("3 + 4 = ?"));
+        assert!(result.ok);
+        assert_eq!(result.value, Some(json!("7")));
+        assert!(!verify_answer(&puzzle, &json!("3 + 5 = ?")).ok);
+        assert!(!verify_answer(&puzzle, &json!("3 +")).ok);
+    }
+
+    #[test]
+    fn math_verifier_without_an_expression_accepts_digits_and_expressions() {
         let puzzle = Puzzle::new(kind::MATH).with_prompt("Enter the result");
         assert!(verify_answer(&puzzle, &json!("42")).ok);
-        assert!(!verify_answer(&puzzle, &json!("4x2")).ok);
+        assert_eq!(
+            verify_answer(&puzzle, &json!("4x2")).value,
+            Some(json!("8"))
+        );
+        assert!(!verify_answer(&puzzle, &json!("4x")).ok);
     }
 
     #[test]
@@ -2294,15 +2394,80 @@ mod tests {
         assert!(prompt.contains("Select all buses"));
         assert!(prompt.contains("3x3"));
         assert!(prompt.contains("JSON list"));
+        assert!(!prompt.contains("for example"));
 
         let point = Puzzle::new(kind::IMAGE_POINT).with_prompt("Click the cat");
         assert!(vision_prompt(&point).contains("Click the cat"));
         assert!(vision_prompt(&point).contains("[x, y]"));
+        assert!(vision_prompt(&point).contains("0-1000"));
+        assert!(!vision_prompt(&point).contains("for example"));
+
+        let order = Puzzle::new(kind::CLICK_ORDER).with_prompt("Click the circles in order.");
+        assert!(vision_prompt(&order).contains("0-1000"));
+        assert!(vision_prompt(&order).contains("click order"));
 
         assert!(vision_prompt(&Puzzle::new(kind::SLIDER)).contains("\"offset\""));
+        assert!(vision_prompt(&Puzzle::new(kind::SLIDER)).contains("0-1000"));
         assert!(vision_prompt(&Puzzle::new(kind::ROTATE)).contains("\"angle\""));
+        assert!(vision_prompt(&Puzzle::new(kind::ROTATE)).contains("clockwise"));
         assert!(vision_prompt(&Puzzle::new(kind::MATH)).contains("arithmetic"));
         assert!(vision_prompt(&Puzzle::new(kind::NUMERIC)).contains("number"));
+    }
+
+    #[test]
+    fn normalize_vision_answer_scales_normalized_coordinates_to_pixels() {
+        let point = Puzzle::from_image(png(300, 200), kind::IMAGE_POINT);
+        assert_eq!(
+            normalize_vision_answer(&point, &json!("[[500, 500]]")),
+            json!([[150, 100]])
+        );
+        assert_eq!(
+            normalize_vision_answer(&point, &json!({"points": [[1000, 1000]]})),
+            json!([[300, 200]])
+        );
+        assert_eq!(
+            normalize_vision_answer(&point, &json!("no points")),
+            json!("no points")
+        );
+
+        let order = Puzzle::from_image(png(400, 200), kind::CLICK_ORDER);
+        assert_eq!(
+            normalize_vision_answer(&order, &json!("[[250, 250], [750, 750]]")),
+            json!([[100, 50], [300, 150]])
+        );
+        assert_eq!(
+            normalize_vision_answer(&order, &json!("[2, 0, 1]")),
+            json!("[2, 0, 1]")
+        );
+
+        let slider = Puzzle::from_image(png(300, 60), kind::SLIDER).with_track_width(300);
+        assert_eq!(
+            normalize_vision_answer(&slider, &json!({"offset": 290})),
+            json!({"offset": 87})
+        );
+        assert_eq!(
+            normalize_vision_answer(&slider, &json!("no offset")),
+            json!("no offset")
+        );
+
+        let grid = Puzzle::from_image(png(300, 300), kind::IMAGE_GRID).with_grid(3, 3, 0);
+        assert_eq!(
+            normalize_vision_answer(&grid, &json!("[0, 4, 8]")),
+            json!("[0, 4, 8]")
+        );
+    }
+
+    #[test]
+    fn parse_points_accepts_pointing_objects_and_orders_by_label() {
+        let raw = json!([
+            {"point_2d": [300, 400], "label": "2"},
+            {"point_2d": [100, 200], "label": "1"}
+        ]);
+        assert_eq!(parse_points(&raw), Some(vec![(100, 200), (300, 400)]));
+        assert_eq!(
+            parse_points(&json!([{"point": [10, 20]}])),
+            Some(vec![(10, 20)])
+        );
     }
 
     // ── Router ──────────────────────────────────────────────────────────────
@@ -2531,10 +2696,10 @@ mod tests {
 
     #[tokio::test]
     async fn the_router_solves_a_slider_and_a_rotate_puzzle() {
-        let slider_vision = FixedVision(Some(r#"{"offset": 87}"#));
+        let slider_vision = FixedVision(Some(r#"{"offset": 290}"#));
         let router = PuzzleRouter::new().with_vision(&slider_vision);
         let answer = router
-            .solve(&Puzzle::from_image(png(300, 60), kind::SLIDER))
+            .solve(&Puzzle::from_image(png(300, 60), kind::SLIDER).with_track_width(300))
             .await;
         assert_eq!(answer.answer, Some(json!(87)));
 
@@ -2544,6 +2709,18 @@ mod tests {
             .solve(&Puzzle::from_image(png(200, 200), kind::ROTATE))
             .await;
         assert_eq!(answer.answer, Some(json!(-90.0)));
+    }
+
+    #[tokio::test]
+    async fn the_router_scales_a_vision_point_answer_to_pixels() {
+        let vision = FixedVision(Some("[[500, 500]]"));
+        let router = PuzzleRouter::new().with_vision(&vision);
+        let puzzle = Puzzle::from_image(png(300, 200), kind::IMAGE_POINT)
+            .with_prompt("Click the star.")
+            .with_expected_count(1);
+        let answer = router.solve(&puzzle).await;
+        assert_eq!(answer.route, Route::LocalVision);
+        assert_eq!(answer.answer, Some(json!([[150, 100]])));
     }
 
     #[tokio::test]
