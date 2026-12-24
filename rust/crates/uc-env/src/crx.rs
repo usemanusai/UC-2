@@ -1174,6 +1174,30 @@ mod tests {
     }
 
     #[test]
+    fn unpacks_a_plain_zip_artifact() {
+        // A hosted artifact is a bare zip, not a CRX: there is no Cr24 envelope
+        // and no signature, so the unpacker has to accept the archive as-is.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let zip_path = dir.path().join("uc-solver-rea-extractor-114e80b1.zip");
+        write_zip(
+            &zip_path,
+            &[
+                (
+                    "manifest.json",
+                    r#"{"manifest_version":3,"name":"REA","version":"4.4.0"}"#,
+                ),
+                ("dist/background/serviceWorker.js", "console.log(1);"),
+            ],
+        );
+
+        let unpacked = unpack_crx(&zip_path, dir.path().join("out"), true).expect("unpack");
+        assert!(unpacked.join("manifest.json").is_file());
+        assert!(unpacked.join("dist/background/serviceWorker.js").is_file());
+        let manifest = std::fs::read_to_string(unpacked.join("manifest.json")).expect("manifest");
+        assert!(manifest.contains("4.4.0"));
+    }
+
+    #[test]
     fn finds_zip_magic_after_a_false_positive_header() {
         let dir = tempfile::tempdir().expect("tempdir");
         let zip_path = dir.path().join("inner.zip");

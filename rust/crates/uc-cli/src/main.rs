@@ -6061,6 +6061,21 @@ fn solvers_fetch(
 ) -> Result<()> {
     let root = root.unwrap_or_else(uc_env::install_root);
     let destination = dest.unwrap_or_else(|| root.join("chrome_extensions"));
+    // Fetching is already a network operation, so the registry is merged in
+    // here too. A registry that cannot be reached is reported and the built-in
+    // catalogue is used, because a stale catalogue still installs something.
+    let registry_note = match uc_env::registry::install_configured() {
+        Ok(0) => None,
+        Ok(count) => Some(format!("registry: {count} record(s) merged")),
+        Err(error) => Some(format!(
+            "registry unavailable, using the built-in catalogue: {error}"
+        )),
+    };
+    if let Some(note) = &registry_note {
+        if !json {
+            println!("{note}");
+        }
+    }
     let selected: Vec<&'static solver_catalogue::SolverExtension> = match only {
         Some(token) => {
             let token = token.trim().to_ascii_lowercase();
@@ -6109,12 +6124,18 @@ fn solvers_fetch(
         ) {
             Ok(path) => {
                 if !json {
-                    println!("{:<24} {}", solver.slug, path.display());
+                    let origin = if solver.is_artifact() {
+                        "artifact"
+                    } else {
+                        "store"
+                    };
+                    println!("{:<24} {origin} {}", solver.slug, path.display());
                 }
                 results.push(serde_json::json!({
                     "slug": solver.slug,
                     "id": solver.id,
                     "ok": true,
+                    "source": if solver.is_artifact() { "artifact" } else { "store" },
                     "path": path.display().to_string(),
                 }));
             }
