@@ -24,7 +24,7 @@ The user is an advanced Python developer working on stealth browser automation a
 - Playwright (CDP) for AI-assisted selector discovery alongside Selenium
 - CrewAI squads (explorer/analyst/verifier) for automated UI discovery
 - Claude proxy bridge (local HTTP server) for AI captcha fallback
-- rektCaptcha plus the eight rotation-selected Web Store solver extensions (Raptor reCAPTCHA/Turnstile, Captcha Helper, CaptchaX, BlazCaptcha, Auto CAPTCHA with LLM, Autofill AIMS, Universal CAPTCHA Detector) — loaded one at a time
+- rektCaptcha plus the six rotation-selected Web Store solver extensions (Raptor reCAPTCHA/Turnstile, Captcha Helper, CaptchaX, BlazCaptcha, Auto CAPTCHA with LLM, Universal CAPTCHA Detector) and the local REA capture suite — loaded one at a time
 - AntiCaptcha, CapSolver, 2Captcha APIs as fallback layers
 - Telegram Bot for real-time result reporting
 - OpenRouter API for AI model routing
