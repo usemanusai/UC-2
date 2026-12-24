@@ -156,22 +156,36 @@ scripts.
 
 ## CAPTCHA solver rotation
 
-`uc-env::solvers` is the single catalogue for the seven Chrome Web Store solvers that replace the
-retired Moodle/Shaparak packages. Each entry carries the real store ID, listing URL, capabilities,
-host scope, credential requirements, and the exact `chrome.storage` document taken from the
-published extension. `uc-captcha::solver_rotation` decides which one a page gets (host-specific
-first, then priority; capability, credential, and cooldown gates) and persists attempt telemetry
-to `engine/registry/solver_rotation.json`. `uc-browser::solver_switchboard` applies that decision
-to a live Chrome through the CDP `Extensions` domain, unloading every other solver so exactly one
-runs at a time.
+`uc-env::solvers` is the single catalogue for the six Chrome Web Store solvers and the local REA
+capture suite that replace the retired Moodle/Shaparak packages. Each store entry carries the
+real store ID, listing URL, capabilities, host scope, credential requirements, and the exact
+`chrome.storage` document taken from the published extension. The REA record carries an
+unpacked directory instead of a store ID (default `%USERPROFILE%\.mcp\rea-chrome-extension`,
+relocatable with `UC_REA_EXTENSION_DIR`), reports page state rather than solving a challenge,
+and `uc solvers fetch` reports it in place. `uc-captcha::solver_rotation` decides which one a
+page gets (host-specific first, then priority; capability, credential, and cooldown gates) and
+persists attempt telemetry to `engine/registry/solver_rotation.json`.
+`uc-browser::solver_switchboard` applies that decision to a live Chrome through the CDP
+`Extensions` domain, unloading every other solver so exactly one runs at a time.
 
 ```bash
-uc solvers fetch                       # download all eight CRXs (verified by verified_contents)
+uc solvers fetch                       # download the six store CRXs (verified by verified_contents)
 uc solvers list                        # catalogue, capabilities, credential requirements
+uc solvers registry --dry-run          # load, validate, and merge the external registry
 uc solvers plan --kind recaptcha --host example.com
 uc solvers status
 uc solvers activate --port 9222 --solver captcha-helper --host example.com
 ```
+
+The built-in catalogue is compiled in; `uc-env::registry` also reads the external
+[uc-solver-registry](https://github.com/usemanusai/uc-solver-registry) index and merges it over
+the built-in records, so an extension can be added, updated, or removed by a pull request there
+instead of a rebuild. A registry record replaces a built-in record with the same slug and names
+one of three sources: `store`, a Chrome Web Store ID; `artifact`, a direct HTTPS URL with a
+pinned SHA-256; or `local`, an unpacked directory with `%USERPROFILE%` and `~` expanded at
+resolve time. The index is re-validated here, and a registry that is unreachable or invalid is
+reported while the built-in catalogue stays in place. `UC_SOLVER_REGISTRY` names the index (an
+HTTPS URL or a path) and `UC_SOLVER_REGISTRY_OFFLINE=1` skips the network.
 
 Runtime switching needs Chrome started with `--enable-unsafe-extension-debugging`; without it the
 launch-time planner still narrows `--load-extension` to a single solver. The Python dashboard uses

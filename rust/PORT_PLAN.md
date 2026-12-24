@@ -26,7 +26,7 @@ filed verbatim as issues.
 | 9 | Discovery pipeline & squads | ~1 200 | ✅ Done — discovery bridge, agent-browser capture and CRX extension handling; `src/discovery_squad` has no source in the tree (only `__pycache__`), so its behaviour is covered by the P9-E1 pipeline |
 | 10 | Orchestration, ingestion, delivery CLI | ~14 600 (minus UI) | ✅ Done — ingestion, delivery, rule engine, locators, `check_account`, the run orchestrator, JSON/CSV export, settings documents and the daemon surface |
 | 11 | Packaging, hardening, parity sign-off | — | ✅ Done — parity matrix, fuzz targets, security pass, runbook, benchmarks, fmt/clippy gates, release packaging |
-| 12 | Beyond parity: solver rotation & BYOK | +1 140 | ✅ Done — eight-solver Web Store rotation, CDP extension switchboard, 23-provider BYOK registry |
+| 12 | Beyond parity: solver rotation & BYOK | +1 140 | ✅ Done — seven-entry solver rotation (six Web Store solvers plus the local REA capture suite), CDP extension switchboard, 23-provider BYOK registry |
 
 Definition of Done for **every** task: compiles with zero warnings; unit tests
 cover the documented behaviour; failure paths return typed errors; the Python
@@ -729,18 +729,20 @@ work does mirror (`engine/kernel/solver_rotation.py` and the extended
 `extension_configurator.py`/`session_isolation.py`).
 
 - ✅ `P12-T1` One solver at a time. `uc-env::solvers` is the single catalogue for
-  the seven Chrome Web Store solvers (store ID, listing URL, capabilities, host
-  scope, credential requirements, and the exact `chrome.storage` document taken
-  from each published package), replacing the retired Moodle and Shaparak
-  packages. `uc-captcha::solver_rotation` picks one per page — host-specific
-  first, then priority, behind capability, credential, and cooldown gates — and
-  persists attempt telemetry to `engine/registry/solver_rotation.json`.
+  the six Chrome Web Store solvers plus the local REA capture suite (store ID,
+  listing URL, capabilities, host scope, credential requirements, and the exact
+  `chrome.storage` document taken from each published package; the REA record
+  names an unpacked directory instead of a store ID), replacing the retired
+  Moodle and Shaparak packages. `uc-captcha::solver_rotation` picks one per page —
+  host-specific first, then priority, behind capability, credential, and cooldown
+  gates — and persists attempt telemetry to `engine/registry/solver_rotation.json`.
   `uc-browser::solver_switchboard` applies the decision to a live Chrome through
   the CDP `Extensions` domain so exactly one solver runs, and launch-time
   sessions narrow `--load-extension` to that solver, adding
   `--enable-unsafe-extension-debugging` because Chrome 137+ ignores
   `--load-extension` without it. `uc solvers list|status|plan|record|reset|
-  activate|deactivate|fetch` drives the whole cycle.
+  activate|deactivate|fetch|registry` drives the whole cycle, and `uc-env::registry`
+  merges the external `uc-solver-registry` index over the built-in records.
 - ✅ `P12-T2` Universal BYOK. `uc-core::ai` is one registry of 23 providers over
   five wire protocols — OpenAI chat, Anthropic messages, Gemini
   `generateContent`, Cohere v2, and Bedrock converse — with per-provider default
