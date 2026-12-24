@@ -48,6 +48,21 @@ ENV_ADJUDICATE = "UC_OCR_ADJUDICATE"
 #: challenge instead of typing a guess.
 ENV_REQUIRE_MODEL = "UC_OCR_REQUIRE_MODEL"
 
+#: Whether model confirmation is the standing behaviour. It is on wherever a
+#: model is configured to confirm with — the proxy tier on and the local OCR
+#: tier reading the image — and ``0`` restores the plain tier ladder. Where no
+#: model is configured there is nothing to confirm with, so the strict panel
+#: stays the last word.
+DEFAULT_REQUIRE_MODEL = True
+
+
+def _env_flag(name: str, default: bool) -> bool:
+    """Read a boolean environment switch, falling back to ``default``."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
 #: Service labels the image tiers record their telemetry under.
 SERVICE_LOCAL_OCR = "local-ocr"
 SERVICE_LOCAL_OCR_ADJUDICATED = "local-ocr-adjudicated"
@@ -101,7 +116,7 @@ class CaptchaDispatcher:
         self.require_model = (
             require_model
             if require_model is not None
-            else os.getenv(ENV_REQUIRE_MODEL, "").strip().lower() in ("1", "true", "yes", "on")
+            else _env_flag(ENV_REQUIRE_MODEL, DEFAULT_REQUIRE_MODEL)
         )
         self.proxy_model = proxy_model
         self.proxy_base_url = proxy_base_url
@@ -260,7 +275,8 @@ class CaptchaDispatcher:
 
     def _solve_confirmed(self, image_bytes: bytes, previous: Sequence[str]) -> Optional[str]:
         """
-        The strictest mode: type an OCR answer only when a model reads it too.
+        The standing mode wherever a model is available: type an OCR answer
+        only when that model reads it too.
 
         The panels are one engine looking at one image; a model is a different
         reader, so its independent agreement is the only evidence the tier cannot
@@ -388,13 +404,19 @@ class CaptchaDispatcher:
         already rejected — every tier is told about them so none of them
         repeats a known-wrong answer.
 
+        When model confirmation is on (the default) and a model is configured
+        to confirm with — the proxy tier on and the local OCR tier reading the
+        image — the confirmed path replaces the ladder: only an answer the
+        model reads too is typed. With no model to confirm with, or with the
+        local tier switched off, the ladder runs as before.
+
         Returns the answer, or ``None`` when every tier declined. Never raises.
         """
         if not image_bytes:
             return None
         previous = [str(item) for item in (previous_attempts or ()) if str(item).strip()]
 
-        if self.require_model:
+        if self.require_model and self.use_proxy and self.use_local_ocr:
             return self._solve_confirmed(image_bytes, previous)
 
         for label, tier in (

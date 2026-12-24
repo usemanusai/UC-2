@@ -1169,3 +1169,48 @@ flowchart TB
 
 - **Existing Code Reused (95% Rule):** `CssSelectorCaptureEngine`, the content script's existing mutation telemetry, the existing alarm plumbing, `classifyUcFieldRole`, `safe_find`/`Located`, and the existing three tiers. No new capture engine and no new page instrumentation.
 - **Impact:** the locator's fourth tier answers from a map that is already warm, so a page whose markup the static tiers cannot name still resolves, and the answer carries its own freshness.
+
+
+---
+
+## Section 22: Model confirmation as the standing behaviour (Completed: 2026-12-24 15:10)
+
+- [x] 22.1 Flipped `CaptchaDispatcher.require_model` to default on (`DEFAULT_REQUIRE_MODEL = True`, `UC_OCR_REQUIRE_MODEL=0` opts out) and gated the confirmed path on a model actually being configured: `use_proxy` on and `use_local_ocr` reading the image. With no proxy the strict panel stays the last word; with the GUI "Use Claude Proxy" toggle on (local tier off) the image still goes to the model as before.
+- [x] 22.2 Added the same confirmation to the Rust solver (`VisionCaptchaSolver` in `uc-cli`): when the OpenRouter client has credentials and `UC_OCR_REQUIRE_MODEL` is not falsey, an OCR answer is typed only if the vision model reads the same string (case-insensitive, alphanumerics only); a disagreement or an unreachable model declines the image and records `local-ocr-adjudicated`; with no credentials the strict panel stays the last word. `ocr_require_model()` mirrors the Python default.
+- [x] 22.3 Updated the ladder tests in `test_captcha_dispatcher.py` and `test_captcha_adjudication.py` to opt out of confirmation explicitly (they test the ladder and the opt-in adjudication tier), and replaced the "off unless asked" tests in `test_captcha_confirmation.py` with the new default plus the no-proxy and forced-proxy fallbacks.
+- [x] 22.4 Added Rust tests with a one-shot OpenRouter stub: agreement types the panel's answer (case-insensitively), disagreement types nothing and never reaches the blind read, and `require_model = false` skips the model call.
+- [x] 22.5 Updated the README env table and the "When perfect is the requirement" section, and the OCR row in `rust/PARITY.md`.
+
+### Architectural Integration Diagram — Section 22
+
+```mermaid
+flowchart TB
+  classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+  classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+  classDef verified fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+  subgraph Existing_Tiers ["Reused Tiers"]
+    PANEL["Strict OCR panel<br/>read_captcha and read_with_candidates"];
+    BRIDGE["claude_proxy_bridge confirm_with_model"];
+    VISION["OpenRouterClient vision"];
+    LADDER["Tier ladder and adjudication"];
+  end
+  subgraph Added_Default ["Added in Section 22"]
+    PY["CaptchaDispatcher require_model default on<br/>engages when use_proxy and use_local_ocr"];
+    RS["VisionCaptchaSolver confirm_with_model<br/>engages when the client has credentials"];
+    ENV["UC_OCR_REQUIRE_MODEL=0 opts out"];
+  end
+  PANEL -->|"Answer To Confirm"| PY;
+  PY -->|"Asks"| BRIDGE;
+  PANEL -->|"Answer To Confirm"| RS;
+  RS -->|"Asks"| VISION;
+  PY -->|"No Model Configured"| LADDER;
+  RS -->|"No Credentials"| LADDER;
+  ENV -->|"Restores"| LADDER;
+  class PANEL,BRIDGE,VISION,LADDER existing;
+  class PY,RS,ENV added;
+```
+
+### Section 22 Review Summary
+
+- **Existing Code Reused (95% Rule):** `confirm_with_model` and `_solve_confirmed` already existed from Section 17; this section only changed their default and the condition under which they engage, and added the Rust mirror using the existing `OpenRouterClient::vision` and `normalize_captcha_text`.
+- **Impact:** wherever a model is configured, the form only ever receives an answer two different readers agree on; where none is configured, the strict panel remains the last word and nothing that worked before stops working.

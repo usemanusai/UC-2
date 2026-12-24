@@ -239,7 +239,7 @@ def tiers(monkeypatch):
 def test_local_ocr_answers_before_any_network_call(tiers, stats):
     answers, log = tiers
     answers["local"] = "K7XQ2"
-    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher = CaptchaDispatcher("capsolver", "key", require_model=False)
     dispatcher.api = _RecordingClient("vendor-token")
 
     assert dispatcher.solve_image(b"png") == "K7XQ2"
@@ -252,7 +252,7 @@ def test_local_ocr_answers_before_any_network_call(tiers, stats):
 def test_the_proxy_runs_when_the_local_tier_declines(tiers, stats):
     answers, log = tiers
     answers["proxy"] = "a9Bd4"
-    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher = CaptchaDispatcher("capsolver", "key", require_model=False)
     dispatcher.api = _RecordingClient("vendor-token")
 
     assert dispatcher.solve_image(b"png") == "a9Bd4"
@@ -267,7 +267,7 @@ def test_the_proxy_runs_when_the_local_tier_declines(tiers, stats):
 
 def test_the_vendor_runs_last_and_receives_base64(tiers, stats):
     answers, log = tiers
-    dispatcher = CaptchaDispatcher("2captcha", "key")
+    dispatcher = CaptchaDispatcher("2captcha", "key", require_model=False)
     dispatcher.api = _RecordingClient("vendor-token")
 
     assert dispatcher.solve_image(b"\x89PNG") == "vendor-token"
@@ -279,7 +279,7 @@ def test_the_vendor_runs_last_and_receives_base64(tiers, stats):
 
 
 def test_every_tier_declining_returns_none(tiers, stats):
-    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher = CaptchaDispatcher("capsolver", "key", require_model=False)
     dispatcher.api = _RecordingClient(None)
 
     assert dispatcher.solve_image(b"png") is None
@@ -293,7 +293,7 @@ def test_every_tier_declining_returns_none(tiers, stats):
 def test_rejected_answers_reach_the_local_and_proxy_tiers(tiers):
     answers, log = tiers
     answers["proxy"] = "b8Yh5"
-    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher = CaptchaDispatcher("capsolver", "key", require_model=False)
 
     dispatcher.solve_image(b"png", previous_attempts=["K7XQ2", "a9Bd4"])
 
@@ -319,7 +319,7 @@ def test_the_vendor_tier_needs_a_key(tiers):
 
 
 def test_a_vendor_dict_answer_is_unwrapped(tiers):
-    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher = CaptchaDispatcher("capsolver", "key", require_model=False)
     dispatcher.api = _RecordingClient({"text": "mN4Tz"})
 
     assert dispatcher.solve_image(b"png") == "mN4Tz"
@@ -334,7 +334,7 @@ def test_a_raising_tier_does_not_stop_the_next_one(tiers, monkeypatch):
     monkeypatch.setattr(ocr_engine, "read_captcha", explode)
     answers, _log = tiers
     answers["proxy"] = "W4nQ7"
-    dispatcher = CaptchaDispatcher("capsolver", "key")
+    dispatcher = CaptchaDispatcher("capsolver", "key", require_model=False)
 
     assert dispatcher.solve_image(b"png") == "W4nQ7"
 
