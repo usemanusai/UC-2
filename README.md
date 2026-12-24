@@ -132,6 +132,10 @@ There are two independent paths, and they can both be on:
   `Extensions` domain, unloading the others so exactly one runs. Runtime
   switching needs Chrome started with `--enable-unsafe-extension-debugging`;
   without it, the launch-time planner still narrows `--load-extension` to one.
+  The catalogue is also read from the external
+  [uc-solver-registry](https://github.com/usemanusai/uc-solver-registry), so an
+  extension can be added, updated, or removed by a pull request there instead of
+  a rebuild here — see [The solver registry](#the-solver-registry).
 - **Model-driven solving**: an image is read by the local RapidOCR CPU tier
   first, then its judge panel's shortlist is handed to the local Claude proxy to
   adjudicate, then the proxy reads the image blind, then a provider API
@@ -554,12 +558,44 @@ Every command speaks `--json` where a machine-readable answer is useful.
 | `uc ai providers [--refresh]` | The 23-provider BYOK registry and the resolved fallback chain |
 | `uc ai models [--provider ID] [--refresh]` | Live model discovery: what each provider serves and what `auto` resolves to |
 
+### The solver registry
+
+The built-in catalogue is compiled in, which is right for the six store
+extensions and the operator's local capture suite but wrong for anything that
+changes without a release. [uc-solver-registry](https://github.com/usemanusai/uc-solver-registry)
+holds the catalogue as one JSON file per extension, with CI that validates the
+schema, enforces the coherence rules, and downloads every package to read its
+manifest back.
+
+`uc solvers registry` fetches the published index, validates it again here, and
+merges it over the built-in records. A registry record replaces a built-in one
+with the same slug, so a version or a priority can be corrected without a
+release.
+
+| Variable | Effect |
+|---|---|
+| `UC_SOLVER_REGISTRY` | Index to load: an HTTPS URL or a path. Defaults to the published catalogue on `main`. |
+| `UC_SOLVER_REGISTRY_OFFLINE` | Set to `1` to skip the network and use only the built-in catalogue. |
+
+A record names one of three sources, and only one of them is a store:
+
+- `store` — a Chrome Web Store ID, downloaded from the store update endpoint.
+- `artifact` — a direct HTTPS URL with a pinned SHA-256, so a private extension
+  can ship from a GitHub release, an object store, or any other host without a
+  store listing.
+- `local` — an unpacked directory on this machine, with `%USERPROFILE%` and `~`
+  expanded at resolve time.
+
+A registry that cannot be reached or does not validate is reported and the
+built-in catalogue is left in place: a network failure must not stop a run.
+
 ### CAPTCHA and solvers
 
 | Command | Purpose |
 |---|---|
 | `uc solvers list\|status\|plan\|record\|reset` | Catalogue, rotation state, cooldowns, attempt telemetry |
 | `uc solvers fetch` | Download the six store solver CRXs, verified against `verified_contents`; the local REA suite is reported in place, not downloaded |
+| `uc solvers registry [--source …] [--dry-run]` | Load the external registry, validate it, and merge it over the built-in catalogue |
 | `uc solvers activate --port 9222 --solver captcha-helper` | Activate exactly one solver in a running Chrome |
 | `uc captcha solve --task-type … [--params p.json]` | Create and poll a provider task |
 | `uc captcha health [--url …] [--probe]` | Claude proxy health probe, local OCR configuration, and `--probe` to start the OCR tier and report whether it came up warm |
