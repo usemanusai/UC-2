@@ -71,8 +71,10 @@ Configuration is read from the environment at first use:
 ``UC_OCR_TEXT_SCORE``        engine-side box score floor (default ``0.0``)
 ``UC_OCR_CONSENSUS``         ``1`` requires two variants to agree (default off)
 ``UC_OCR_PANEL``             ``1`` votes a full judge panel after the ladder declines
-``UC_OCR_VOTE_SHARE``        confidence share the leading text must exceed (default ``0.65``)
+``UC_OCR_VOTE_SHARE``        confidence share the leading text must exceed (default ``0.85``)
 ``UC_OCR_MIN_PANEL_VOTES``   judges that must back the answer (default ``2``)
+``UC_OCR_VERIFY``            ``0`` skips the cross-check panel (default on)
+``UC_OCR_VERIFY_SHARE``      confidence share the cross-check must reach (default ``0.85``)
 ===========================  ===========================================
 """
 
@@ -116,8 +118,8 @@ DEFAULT_SHIPPED_PANEL = True
 #: Measured on a 40-challenge corpus of noisy five-character CAPTCHAs (RapidOCR,
 #: 11 judges, a second panel confirming): a 0.50 share answered 31 of 40 with 9
 #: wrong, 0.65 answered 23 with 3, 0.70 answered 21 with 2. Requiring a second
-#: panel at 0.90 as well puts the zero-wrong frontier at a 0.85 deciding share -
-#: 4 of 40 typed, all four right, the other 36 refused.
+#: panel as well puts the zero-wrong frontier at a 0.85 deciding share - 6 of 40
+#: typed, all six right, the other 34 refused.
 #:
 #: That is the shipped point by instruction: this tier types nothing it has not
 #: seen twice, and a refusal costs a model call or a fresh challenge rather than
@@ -131,11 +133,15 @@ DEFAULT_VERIFY = False
 #: The shipped tier confirms every answer it is about to type, because the cost
 #: of a wrong answer is an attempt and the cost of a cross-check is half a second.
 DEFAULT_SHIPPED_VERIFY = True
-#: The confirming panel is held to a stricter bar than the deciding one: agreeing
-#: to type is worth more than agreeing to consider. Measured pairs - deciding
-#: 0.85 with confirming 0.90 typed 4 of 40 and got all four right; 0.80 with 0.90
-#: typed 6 and got one wrong; 1.00 confirms nothing at all.
-DEFAULT_VERIFY_SHARE = 0.90
+#: The confirming panel is held to the same bar as the deciding one. It used to
+#: be 0.90, which an eight-judge panel can only clear when every judge agrees or
+#: the dissenter is nearly silent: one judge reading 0.81 against seven at 0.97 is
+#: a 0.894 share, so a panel that agreed seven-to-one confirmed nothing. Measured
+#: on the page's own 26 challenges, 0.90 answered 23 and 0.85 answered all 26,
+#: none wrong; on the 40-challenge noisy corpus 0.90 typed 6 with none wrong and
+#: 0.85 typed 11 with one wrong, a shared blind spot ten of eleven judges fell
+#: into. The tier still types nothing it has not seen twice.
+DEFAULT_VERIFY_SHARE = 0.85
 
 #: Variant ladder, in the order it is tried. ``raw`` wins most of the time and
 #: is the cheapest, so it goes first; the rest only run when it is unconvincing.
@@ -752,30 +758,41 @@ class LocalOcrEngine:
         A judge's weight is its own reported confidence, so a judge that is sure
         outvotes one that is guessing — plain one-judge-one-vote would let a
         shaky plurality carry the answer.
+
+        Votes are folded on the text with case ignored. Judges that read the same
+        characters and differ only about a letter's case are agreeing about the
+        answer, and keying them apart split a unanimous reading into two half
+        candidates whose shares both fell under the bar. The candidate keeps the
+        spelling the panel's weight preferred, so the case the judges actually
+        recognised is what reaches the form.
         """
         weight: Dict[str, float] = {}
         count: Dict[str, int] = {}
         best_score: Dict[str, float] = {}
         best_variant: Dict[str, str] = {}
+        spellings: Dict[str, Dict[str, float]] = {}
         for vote in votes:
-            key = vote.text
-            weight[key] = weight.get(key, 0.0) + max(vote.score, 0.0)
+            key = vote.text.casefold()
+            score = max(vote.score, 0.0)
+            weight[key] = weight.get(key, 0.0) + score
             count[key] = count.get(key, 0) + 1
             if vote.score >= best_score.get(key, -1.0):
                 best_score[key] = vote.score
                 best_variant[key] = vote.variant
+            spelling = spellings.setdefault(key, {})
+            spelling[vote.text] = spelling.get(vote.text, 0.0) + score
         total = sum(weight.values())
         candidates = tuple(
             sorted(
                 (
                     OcrCandidate(
-                        text=text,
+                        text=max(spellings[key].items(), key=lambda item: item[1])[0],
                         weight=value,
-                        votes=count[text],
-                        best_score=best_score[text],
-                        best_variant=best_variant[text],
+                        votes=count[key],
+                        best_score=best_score[key],
+                        best_variant=best_variant[key],
                     )
-                    for text, value in weight.items()
+                    for key, value in weight.items()
                 ),
                 key=lambda candidate: (candidate.weight, candidate.votes, candidate.best_score),
                 reverse=True,

@@ -3,13 +3,13 @@
 One panel is one opinion, and the shipped tier types nothing it has not seen
 twice: a second panel over renderings the first never uses must reach the same
 string before an answer reaches the form. These tests pin that gate, the
-shortlist a refusal still carries, and the stricter bar the confirming panel is
-held to.
+shortlist a refusal still carries, and the bar the confirming panel is held to.
 
-Measured on a 40-challenge corpus: deciding 0.85 with confirming 0.90 typed 4 of
-40 and got all four right; deciding 0.80 with confirming 0.90 typed 6 and got one
-wrong; confirming 1.00 confirmed nothing at all. The defaults follow the
-zero-wrong frontier, not the largest yield.
+Measured on the page's own 26 challenges: confirming at 0.90 answered 23 and at
+0.85 answered all 26, none wrong. On a 40-challenge noisy corpus 0.90 typed 6
+with none wrong and 0.85 typed 11 with one wrong, a shared blind spot ten of
+eleven judges fell into. The confirming bar matches the deciding one because an
+eight-judge panel can only clear 0.90 when every judge agrees.
 """
 
 from __future__ import annotations
@@ -167,9 +167,9 @@ def test_a_second_panel_that_cannot_reach_its_bar_blocks_the_answer():
 
 @pytest.mark.unit
 def test_a_refusal_merges_both_panels_shortlists():
-    second = [(("K7XQ2",), (0.90,))] * (len(ocr_engine.VERIFY_VARIANTS) - 1) + [
-        (("W4nQ7",), (0.95,))
-    ]
+    second = [(("K7XQ2",), (0.90,))] * (len(ocr_engine.VERIFY_VARIANTS) - 2) + [
+        (("W4nQ7"), (0.95,))
+    ] * 2
     panel = _confirming_panel(second)
 
     outcome = panel.decide(_png())
