@@ -1152,6 +1152,12 @@ pub fn extract_text(protocol: WireProtocol, value: &Value) -> Option<String> {
 
 pub(crate) fn looks_like_vision_model(model: &str) -> bool {
     let model = model.to_ascii_lowercase();
+    if ["gpt-oss", "gpt-3.5"]
+        .iter()
+        .any(|needle| model.contains(needle))
+    {
+        return false;
+    }
     [
         "vision",
         "vl",
@@ -1172,7 +1178,7 @@ pub(crate) fn looks_like_vision_model(model: &str) -> bool {
     .any(|needle| model.contains(needle))
 }
 
-fn truncate(value: &str, limit: usize) -> String {
+pub(crate) fn truncate(value: &str, limit: usize) -> String {
     if value.chars().count() <= limit {
         return value.to_string();
     }
@@ -1217,6 +1223,14 @@ mod tests {
             provider_by_id("openai-compatible").map(|p| p.id),
             Some("custom")
         );
+    }
+
+    #[test]
+    fn vision_markers_exclude_text_only_families() {
+        assert!(looks_like_vision_model("qwen/qwen3.8-27b"));
+        assert!(looks_like_vision_model("gemini-4-carbon"));
+        assert!(!looks_like_vision_model("openai/gpt-oss-20b"));
+        assert!(!looks_like_vision_model("gpt-3.5-turbo"));
     }
 
     #[test]

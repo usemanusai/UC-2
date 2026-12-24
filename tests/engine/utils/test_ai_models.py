@@ -105,6 +105,8 @@ def test_catalogue_path_defaults_to_the_project_root(monkeypatch, tmp_path):
         ("claude-3-vl", True),
         ("gemini-flash", True),
         ("llama-text", False),
+        ("openai/gpt-oss-20b", False),
+        ("gpt-3.5-turbo", False),
         ("", False),
     ],
 )
@@ -639,6 +641,198 @@ def test_summarise_of_an_empty_catalogue():
     summary = am.summarise({"version": 1, "providers": []})
 
     assert summary["providers"] == []
+
+
+# ── Gateway listings and live resolution ──────────────────────────────────
+
+
+@pytest.mark.unit
+def test_rank_models_prefers_live_gateway_models_by_priority():
+    models = [
+        am.make_entry("obscure/fine-tune-9", live_targets=0, priority=99, health="healthy"),
+        am.make_entry("openai/gpt-oss-20b", live_targets=1, priority=90, health="healthy"),
+        am.make_entry("qwen/qwen3.8-27b", live_targets=1, priority=87, health="healthy"),
+        am.make_entry("gemini-4-carbon", live_targets=1, priority=30, health="healthy"),
+        am.make_entry("degraded/model", live_targets=1, priority=95, health="degraded"),
+        am.make_entry("tier1/model", health="healthy"),
+    ]
+
+    ranked = am.rank_models(models, vision_required=True)
+
+    assert [entry["id"] for entry in ranked] == ["qwen/qwen3.8-27b", "gemini-4-carbon"]
+
+
+@pytest.mark.unit
+def test_rank_models_keeps_version_order_without_gateway_metadata():
+    models = [am.make_entry("gpt-4.1"), am.make_entry("gpt-4")]
+
+    assert [entry["id"] for entry in am.rank_models(models)] == ["gpt-4.1", "gpt-4"]
+
+
+@pytest.mark.unit
+def test_parse_model_entries_keeps_gateway_metadata():
+    entries = am.parse_model_entries(
+        "openai_chat",
+        {
+            "data": [
+                {
+                    "id": "qwen/qwen3.8-27b",
+                    "created": 123,
+                    "live_targets": 1,
+                    "priority": 87,
+                    "health": "healthy",
+                },
+                {"id": "tier1/model", "tier": "tier1"},
+            ]
+        },
+    )
+
+    assert entries[0] == {
+        "id": "qwen/qwen3.8-27b",
+        "created": 123,
+        "vision": True,
+        "live_targets": 1,
+        "priority": 87,
+        "health": "healthy",
+    }
+    assert entries[1] == {"id": "tier1/model", "created": None, "vision": False}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("base_url", "expected"),
+    [
+        ("http://127.0.0.1:16384", "http://127.0.0.1:16384/v1/models"),
+        ("http://127.0.0.1:16384/", "http://127.0.0.1:16384/v1/models"),
+        ("http://127.0.0.1:16384/v1", "http://127.0.0.1:16384/v1/models"),
+        (
+            "http://127.0.0.1:16384/v1/chat/completions",
+            "http://127.0.0.1:16384/v1/models",
+        ),
+    ],
+)
+def test_models_url_for_base(base_url, expected):
+    assert am.models_url_for_base(base_url) == expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("base_url", "expected"),
+    [
+        ("http://127.0.0.1:16384", "http://127.0.0.1:16384/v1/chat/completions"),
+        ("http://127.0.0.1:16384/v1", "http://127.0.0.1:16384/v1/chat/completions"),
+        (
+            "http://127.0.0.1:16384/v1/chat/completions",
+            "http://127.0.0.1:16384/v1/chat/completions",
+        ),
+    ],
+)
+def test_chat_completions_url(base_url, expected):
+    assert am.chat_completions_url(base_url) == expected
+
+
+@pytest.mark.unit
+def test_resolve_live_model_prefers_an_explicit_pin():
+    assert (
+        am.resolve_live_model(
+            am.OCR_CONFIRM_PROVIDER,
+            base_url="http://127.0.0.1:1",
+            explicit="pinned/model",
+            catalog={},
+            refresh=False,
+        )
+        == "pinned/model"
+    )
+
+
+@pytest.mark.unit
+def test_resolve_live_model_uses_a_fresh_entry_for_the_same_endpoint():
+    catalog = _catalog(
+        am.OCR_CONFIRM_PROVIDER,
+        [
+            am.make_entry("openai/gpt-oss-20b", live_targets=1, priority=90, health="healthy"),
+            am.make_entry("qwen/qwen3.8-27b", live_targets=1, priority=87, health="healthy"),
+        ],
+    )
+    catalog["providers"][0]["source"] = "http://127.0.0.1:16384/v1/models"
+
+    assert (
+        am.resolve_live_model(
+            am.OCR_CONFIRM_PROVIDER,
+            base_url="http://127.0.0.1:16384",
+            catalog=catalog,
+            refresh=False,
+        )
+        == "qwen/qwen3.8-27b"
+    )
+
+
+@pytest.mark.unit
+def test_resolve_live_model_ignores_an_entry_from_another_endpoint():
+    catalog = _catalog(
+        am.OCR_CONFIRM_PROVIDER,
+        [am.make_entry("qwen/qwen3.8-27b", live_targets=1, priority=87, health="healthy")],
+    )
+    catalog["providers"][0]["source"] = "http://127.0.0.1:9999/v1/models"
+
+    assert (
+        am.resolve_live_model(
+            am.OCR_CONFIRM_PROVIDER,
+            base_url="http://127.0.0.1:16384",
+            catalog=catalog,
+            refresh=False,
+        )
+        is None
+    )
+
+
+@pytest.mark.network
+def test_resolve_live_model_refreshes_from_the_endpoint_and_persists(monkeypatch, tmp_path):
+    target = tmp_path / "catalog.json"
+    monkeypatch.setenv(am.CATALOG_PATH_ENV, str(target))
+    payload = {
+        "data": [
+            {"id": "openai/gpt-oss-20b", "live_targets": 1, "priority": 90, "health": "healthy"},
+            {"id": "qwen/qwen3.8-27b", "live_targets": 1, "priority": 87, "health": "healthy"},
+            {"id": "tier1/model", "tier": "tier1", "health": "healthy"},
+        ]
+    }
+    with _ModelServer(payload) as server:
+        model = am.resolve_live_model(
+            am.OCR_CONFIRM_PROVIDER,
+            base_url=server.url,
+            api_key="gateway-key",
+            catalog={"version": am.CATALOG_VERSION, "providers": []},
+        )
+
+    assert model == "qwen/qwen3.8-27b"
+    on_disk = json.loads(target.read_text(encoding="utf-8"))
+    entry = on_disk["providers"][0]
+    assert entry["provider"] == am.OCR_CONFIRM_PROVIDER
+    assert entry["source"] == server.url + "/v1/models"
+    assert [item["id"] for item in entry["models"]] == [
+        "openai/gpt-oss-20b",
+        "qwen/qwen3.8-27b",
+    ]
+
+
+@pytest.mark.network
+def test_resolve_live_model_declines_when_no_vision_model_is_live(monkeypatch, tmp_path):
+    monkeypatch.setenv(am.CATALOG_PATH_ENV, str(tmp_path / "catalog.json"))
+    payload = {
+        "data": [
+            {"id": "openai/gpt-oss-20b", "live_targets": 1, "priority": 90, "health": "healthy"},
+            {"id": "text-only/model", "live_targets": 1, "priority": 80, "health": "healthy"},
+        ]
+    }
+    with _ModelServer(payload) as server:
+        model = am.resolve_live_model(
+            am.OCR_CONFIRM_PROVIDER,
+            base_url=server.url,
+            catalog={"version": am.CATALOG_VERSION, "providers": []},
+        )
+
+    assert model is None
 
 
 # ── Command line ──────────────────────────────────────────────────────────
