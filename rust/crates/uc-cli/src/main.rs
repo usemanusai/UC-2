@@ -5608,7 +5608,10 @@ fn solvers_list(json: bool) -> Result<()> {
             capabilities,
             solver.name
         );
-        println!("    store: {}", solver.store_url);
+        match solver.resolved_local_path() {
+            Some(directory) => println!("    local: {}", directory.display()),
+            None => println!("    store: {}", solver.store_url),
+        }
         if solver.requires_credentials() {
             println!(
                 "    needs: {}",
@@ -5986,7 +5989,34 @@ fn solvers_fetch(
     let total = selected.len();
     let mut results: Vec<serde_json::Value> = Vec::new();
     let mut failures = 0usize;
+    let mut local = 0usize;
     for solver in selected {
+        // A local extension is already unpacked on this machine; there is no
+        // store package to fetch, and that is not a failure.
+        if let Some(directory) = solver.resolved_local_path() {
+            local += 1;
+            let present = directory.join("manifest.json").is_file();
+            if !json {
+                println!(
+                    "{:<24} local {} ({})",
+                    solver.slug,
+                    directory.display(),
+                    if present { "present" } else { "MISSING" }
+                );
+            }
+            if !present {
+                failures += 1;
+            }
+            results.push(serde_json::json!({
+                "slug": solver.slug,
+                "id": solver.id,
+                "ok": present,
+                "local": true,
+                "path": directory.display().to_string(),
+                "error": if present { serde_json::Value::Null } else { serde_json::json!("local extension directory has no manifest.json") },
+            }));
+            continue;
+        }
         match solver_catalogue::download_solver_crx(
             solver,
             &destination,
@@ -6022,7 +6052,8 @@ fn solvers_fetch(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "destination": destination.display().to_string(),
-                "downloaded": total - failures,
+                "downloaded": total - failures - local,
+                "local": local,
                 "failed": failures,
                 "results": results,
             }))?

@@ -56,10 +56,10 @@ pub use solvers::{
     host_matches, is_solver_dir, plan_launch_dirs, solver_by_id, solver_by_slug, solver_for_dir,
     solver_for_manifest, solvers, storage_set_script, ActivationContext, BundlePatch, CaptchaKind,
     SolverCapability, SolverExtension, SolverLaunchPlan, SolverSecretField, SolverSecrets,
-    SolverStorage, StorageArea, AIMS_HOST, AIMS_PASSWORD_ENV, AIMS_USERNAME_ENV,
-    CAPTCHA_HELPER_SETTINGS_VERSION, CHROME_WEB_STORE_CRX_ENDPOINT, CHROME_WEB_STORE_DETAIL_BASE,
-    CLOUD_VISION_KEY_ENV, CRX_PRODUCT_VERSION, GEMINI_KEY_ENV, GEMINI_MODEL_ENV, MIN_CRX_BYTES,
-    RAPTOR_TURNSTILE_SETTINGS_VERSION, SOLVERS, SOLVER_CRX_PREFIX,
+    SolverStorage, StorageArea, CAPTCHA_HELPER_SETTINGS_VERSION, CHROME_WEB_STORE_CRX_ENDPOINT,
+    CHROME_WEB_STORE_DETAIL_BASE, CLOUD_VISION_KEY_ENV, CRX_PRODUCT_VERSION, GEMINI_KEY_ENV,
+    GEMINI_MODEL_ENV, MIN_CRX_BYTES, RAPTOR_TURNSTILE_SETTINGS_VERSION, REA_EXTENSION_DIR_ENV,
+    REA_EXTENSION_PATH, SOLVERS, SOLVER_CRX_PREFIX,
 };
 pub use updater::{
     apply_archive, pick_asset_url, version_tuple, ApplicationUpdater, UpdateInfo, UpdateSummary,

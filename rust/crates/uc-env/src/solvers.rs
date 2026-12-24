@@ -15,10 +15,15 @@
 //! * `uc-captcha::solver_rotation` — capability/host selection and per-solver
 //!   attempt telemetry for the one-at-a-time rotation.
 //!
-//! Extensions that cannot function without operator secrets (the LLM solver and
-//! the AIMS autofill) publish their required fields through
-//! [`SolverExtension::secret_fields`]; activation refuses them until the fields
-//! are supplied, instead of loading a solver that would silently do nothing.
+//! Extensions that cannot function without operator secrets (the LLM solver)
+//! publish their required fields through [`SolverExtension::secret_fields`];
+//! activation refuses them until the fields are supplied, instead of loading a
+//! solver that would silently do nothing.
+//!
+//! Most records are Chrome Web Store packages fetched as CRX. A record with
+//! [`SolverExtension::local_path`] set is an unpacked extension already on this
+//! machine: installation uses that directory in place and never touches the
+//! store.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -53,9 +58,6 @@ pub const RAPTOR_TURNSTILE_SETTINGS_VERSION: u32 = 19;
 /// `captcha-settings` document version Captcha Helper migrates to.
 pub const CAPTCHA_HELPER_SETTINGS_VERSION: u32 = 9;
 
-/// Host the AIMS autofill extension is scoped to by its manifest.
-pub const AIMS_HOST: &str = "aims.iith.ac.in";
-
 /// Environment variables consulted for the Gemini API key, in order.
 ///
 /// Kept for the legacy Gemini-only path; the universal BYOK resolution in
@@ -69,11 +71,16 @@ pub const CLOUD_VISION_KEY_ENV: [&str; 2] =
 /// Environment variable holding the Gemini model override.
 pub const GEMINI_MODEL_ENV: &str = "UC_GEMINI_MODEL";
 
-/// Environment variable holding the AIMS roll number.
-pub const AIMS_USERNAME_ENV: &str = "UC_AIMS_USERNAME";
+/// Default directory of the local REA capture extension.
+///
+/// The catalogue is static, so this records where the operator installed it;
+/// [`REA_EXTENSION_DIR_ENV`] overrides it at install time. The leading
+/// `%USERPROFILE%` token expands to the current account's home directory, so
+/// the record is not pinned to one machine user.
+pub const REA_EXTENSION_PATH: &str = r"%USERPROFILE%\.mcp\rea-chrome-extension";
 
-/// Environment variable holding the AIMS password.
-pub const AIMS_PASSWORD_ENV: &str = "UC_AIMS_PASSWORD";
+/// Environment variable overriding [`REA_EXTENSION_PATH`].
+pub const REA_EXTENSION_DIR_ENV: &str = "UC_REA_EXTENSION_DIR";
 
 /// CAPTCHA families the validator can meet on a login form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -93,7 +100,7 @@ pub enum CaptchaKind {
     NumericText,
     /// Slider / puzzle-piece CAPTCHA.
     Slider,
-    /// Site-specific login autofill flow (for example AIMS).
+    /// Site-specific login autofill flow.
     SiteLogin,
 }
 
@@ -179,6 +186,8 @@ pub enum SolverCapability {
     Detection,
     /// Site-specific login autofill.
     SiteAutofill,
+    /// Evidence capture: selectors, HAR, API schemas, DOM and storage snapshots.
+    Capture,
 }
 
 impl SolverCapability {
@@ -194,6 +203,7 @@ impl SolverCapability {
             SolverCapability::Slider => "slider",
             SolverCapability::Detection => "detection",
             SolverCapability::SiteAutofill => "site-autofill",
+            SolverCapability::Capture => "capture",
         }
     }
 }
@@ -278,10 +288,6 @@ pub struct SolverSecrets {
     pub cloud_vision_api_key: Option<String>,
     /// Gemini model override for the LLM solver.
     pub custom_model: Option<String>,
-    /// AIMS roll number for the site autofill extension.
-    pub aims_username: Option<String>,
-    /// AIMS password for the site autofill extension.
-    pub aims_password: Option<String>,
     /// Primary universal BYOK configuration (any provider).
     pub byok: Option<ByokConfig>,
     /// Every configured provider, tried in order by the extension adapter.
@@ -302,8 +308,6 @@ impl std::fmt::Debug for SolverSecrets {
             .field("gemini_api_key", &state(&self.gemini_api_key))
             .field("cloud_vision_api_key", &state(&self.cloud_vision_api_key))
             .field("custom_model", &state(&self.custom_model))
-            .field("aims_username", &state(&self.aims_username))
-            .field("aims_password", &state(&self.aims_password))
             .field(
                 "byok",
                 &self
@@ -323,8 +327,6 @@ impl SolverSecrets {
             gemini_api_key: first_env(&GEMINI_KEY_ENV),
             cloud_vision_api_key: first_env(&CLOUD_VISION_KEY_ENV),
             custom_model: first_env(&[GEMINI_MODEL_ENV]),
-            aims_username: first_env(&[AIMS_USERNAME_ENV]),
-            aims_password: first_env(&[AIMS_PASSWORD_ENV]),
             byok: ByokConfig::from_env(),
             byok_chain: ByokConfig::chain_from_env(),
         }
@@ -364,8 +366,6 @@ impl SolverSecrets {
             SolverSecretField::GeminiApiKey => self.gemini_api_key.as_deref(),
             SolverSecretField::CloudVisionApiKey => self.cloud_vision_api_key.as_deref(),
             SolverSecretField::CustomModel => self.custom_model.as_deref(),
-            SolverSecretField::AimsUsername => self.aims_username.as_deref(),
-            SolverSecretField::AimsPassword => self.aims_password.as_deref(),
             SolverSecretField::ByokProvider => self.byok.as_ref().map(|config| config.provider.id),
             SolverSecretField::ByokApiKey => self
                 .byok
@@ -386,8 +386,6 @@ impl SolverSecrets {
             SolverSecretField::GeminiApiKey,
             SolverSecretField::CloudVisionApiKey,
             SolverSecretField::CustomModel,
-            SolverSecretField::AimsUsername,
-            SolverSecretField::AimsPassword,
             SolverSecretField::ByokProvider,
             SolverSecretField::ByokApiKey,
             SolverSecretField::ByokModel,
@@ -409,6 +407,30 @@ fn first_env(names: &[&str]) -> Option<String> {
     None
 }
 
+/// Expand a leading `%USERPROFILE%` or `~` token to the current home directory.
+///
+/// Paths without a token, and paths on a machine that exposes no home
+/// directory, are returned unchanged so the caller still sees what it
+/// configured.
+fn expand_home(path: &str) -> PathBuf {
+    let trimmed = path.trim();
+    let home = first_env(&["USERPROFILE", "HOME"]).map(PathBuf::from);
+    let Some(home) = home else {
+        return PathBuf::from(trimmed);
+    };
+    for token in ["%USERPROFILE%", "~"] {
+        if let Some(rest) = trimmed.strip_prefix(token) {
+            let rest = rest.trim_start_matches(['\\', '/']);
+            return if rest.is_empty() {
+                home
+            } else {
+                home.join(rest)
+            };
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
 /// A configuration field a solver reads at run time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -419,10 +441,6 @@ pub enum SolverSecretField {
     CloudVisionApiKey,
     /// `customModel` in `chrome.storage.local`.
     CustomModel,
-    /// `captchaId` in `chrome.storage.sync`.
-    AimsUsername,
-    /// `captchaPass` in `chrome.storage.sync`.
-    AimsPassword,
     /// Universal BYOK provider id (`UC_AI_PROVIDER`).
     ByokProvider,
     /// Universal BYOK API key (`UC_AI_API_KEY` or `<PROVIDER>_API_KEY`).
@@ -442,8 +460,6 @@ impl SolverSecretField {
                 "Cloud Vision API key (UC_CLOUD_VISION_API_KEY)"
             }
             SolverSecretField::CustomModel => "Gemini model (UC_GEMINI_MODEL)",
-            SolverSecretField::AimsUsername => "AIMS roll number (UC_AIMS_USERNAME)",
-            SolverSecretField::AimsPassword => "AIMS password (UC_AIMS_PASSWORD)",
             SolverSecretField::ByokProvider => {
                 "AI provider (UC_AI_PROVIDER: openai, anthropic, gemini, openrouter, ...)"
             }
@@ -510,6 +526,9 @@ pub struct SolverExtension {
     pub secret_fields: &'static [SolverSecretField],
     /// Default rewrites applied to the bundled JavaScript at unpack time.
     pub bundle_patches: &'static [BundlePatch],
+    /// Unpacked directory on this machine for an extension that is not
+    /// published to the store; installation uses it in place.
+    pub local_path: Option<&'static str>,
     /// Why the extension sits at this position, for operator context.
     pub notes: &'static str,
 }
@@ -518,6 +537,24 @@ impl SolverExtension {
     /// Canonical listing URL from the stored ID.
     pub fn listing_url(&self) -> String {
         self.store_url.to_string()
+    }
+
+    /// True when the extension is loaded from a local directory.
+    pub fn is_local(&self) -> bool {
+        self.local_path.is_some()
+    }
+
+    /// Directory to load for a local extension, honouring
+    /// [`REA_EXTENSION_DIR_ENV`].
+    pub fn resolved_local_path(&self) -> Option<PathBuf> {
+        let configured = self.local_path?;
+        let override_dir = std::env::var(REA_EXTENSION_DIR_ENV).ok();
+        let chosen = override_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(configured);
+        Some(expand_home(chosen))
     }
 
     /// True when `host` is inside this extension's host scope.
@@ -565,7 +602,6 @@ impl SolverExtension {
                     || secrets.gemini_api_key.is_some()
                     || secrets.cloud_vision_api_key.is_some()
             }
-            "autofill-aims" => secrets.aims_username.is_some() && secrets.aims_password.is_some(),
             _ => self
                 .secret_fields
                 .iter()
@@ -586,12 +622,6 @@ impl SolverExtension {
                     ]
                 }
             }
-            "autofill-aims" => self
-                .secret_fields
-                .iter()
-                .filter(|field| secrets.get(**field).is_none())
-                .map(|field| field.label())
-                .collect(),
             _ => self
                 .secret_fields
                 .iter()
@@ -752,17 +782,29 @@ impl SolverExtension {
                     vec![SolverStorage::local(Value::Object(document))]
                 }
             }
-            "autofill-aims" => {
-                let (Some(username), Some(password)) = (
-                    secrets.get(SolverSecretField::AimsUsername),
-                    secrets.get(SolverSecretField::AimsPassword),
-                ) else {
-                    return Vec::new();
-                };
-                vec![SolverStorage::sync(json!({
-                    "captchaId": username,
-                    "captchaPass": password
-                }))]
+            "rea-extractor" => {
+                let mut document = Map::new();
+                if let Some(host) = context.host.as_deref().filter(|host| !host.trim().is_empty()) {
+                    document.insert(
+                        "ucTargetHost".to_string(),
+                        Value::String(host.to_ascii_lowercase()),
+                    );
+                }
+                if let Some(pathname) = context
+                    .pathname
+                    .as_deref()
+                    .filter(|path| !path.trim().is_empty())
+                {
+                    document.insert(
+                        "ucTargetPath".to_string(),
+                        Value::String(pathname.to_string()),
+                    );
+                }
+                if document.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![SolverStorage::local(Value::Object(document))]
+                }
             }
             _ => Vec::new(),
         }
@@ -1168,6 +1210,7 @@ pub const SOLVERS: [SolverExtension; 7] = [
         host_patterns: &[],
         secret_fields: &[],
         bundle_patches: &[],
+        local_path: None,
         notes: "Dedicated Cloudflare Turnstile solver using a debugger session.",
     },
     SolverExtension {
@@ -1188,6 +1231,7 @@ pub const SOLVERS: [SolverExtension; 7] = [
         host_patterns: &[],
         secret_fields: &[],
         bundle_patches: CAPTCHA_HELPER_PATCHES,
+        local_path: None,
         notes: "Offline recognition of static text, arithmetic, grids, and sliders.",
     },
     SolverExtension {
@@ -1202,6 +1246,7 @@ pub const SOLVERS: [SolverExtension; 7] = [
         host_patterns: &[],
         secret_fields: &[],
         bundle_patches: &[],
+        local_path: None,
         notes: "Heuristic CAPTCHA detection with an on-device Tesseract OCR pass.",
     },
     SolverExtension {
@@ -1219,6 +1264,7 @@ pub const SOLVERS: [SolverExtension; 7] = [
         host_patterns: &[],
         secret_fields: &[],
         bundle_patches: &[],
+        local_path: None,
         notes: "Lightweight WASM OCR with auto-detect on suspicious images.",
     },
     SolverExtension {
@@ -1240,24 +1286,27 @@ pub const SOLVERS: [SolverExtension; 7] = [
             SolverSecretField::ByokModel,
         ],
         bundle_patches: &[LLM_BYOK_PATCH],
+        local_path: None,
         notes: "Universal BYOK vision adapter (23 providers) injected at unpack; needs a key and per-host selectors.",
     },
     SolverExtension {
-        id: "onmfdadeadadifdjdogcojhohodljdlc",
-        slug: "autofill-aims",
-        name: "Autofill AIMS captcha",
-        store_url: "https://chromewebstore.google.com/detail/autofill-aims-captcha/onmfdadeadadifdjdogcojhohodljdlc",
-        version: "0.1.3",
-        fragments: &["autofill aims captcha", "aims captcha", "aims-captcha-autofill"],
-        capabilities: &[SolverCapability::SiteAutofill],
-        priority: 36,
-        host_patterns: &[AIMS_HOST],
-        secret_fields: &[
-            SolverSecretField::AimsUsername,
-            SolverSecretField::AimsPassword,
+        id: "",
+        slug: "rea-extractor",
+        name: "REA Polymorphic Network, CSS, API & Full-Spectrum Extractor",
+        store_url: "",
+        version: "4.3.0",
+        fragments: &[
+            "rea polymorphic network",
+            "full-spectrum extractor",
+            "rea-chrome-extension",
         ],
+        capabilities: &[SolverCapability::Capture, SolverCapability::Detection],
+        priority: 36,
+        host_patterns: &[],
+        secret_fields: &[],
         bundle_patches: &[],
-        notes: "Site-scoped AIMS login autofill; requires the roll number and password.",
+        local_path: Some(REA_EXTENSION_PATH),
+        notes: "Local unpacked capture suite: HAR, 6-strategy CSS selectors, API/OpenAPI, DOM, storage, and passive anti-bot detection. Never fills a field; UC fills logins itself.",
     },
     SolverExtension {
         id: "hkcccjmddpbainifnoomlihpiolmkkpi",
@@ -1274,6 +1323,7 @@ pub const SOLVERS: [SolverExtension; 7] = [
         host_patterns: &[],
         secret_fields: &[],
         bundle_patches: &[],
+        local_path: None,
         notes: "Detection-only fallback used to classify an unknown challenge.",
     },
 ];
@@ -1292,6 +1342,9 @@ pub fn solver_by_slug(slug: &str) -> Option<&'static SolverExtension> {
 /// Look a solver up by Chrome Web Store ID.
 pub fn solver_by_id(id: &str) -> Option<&'static SolverExtension> {
     let id = id.trim().to_ascii_lowercase();
+    if id.is_empty() {
+        return None;
+    }
     SOLVERS.iter().find(|solver| solver.id == id)
 }
 
@@ -1538,6 +1591,12 @@ pub fn download_solver_crx(
     destination_dir: impl AsRef<Path>,
     timeout: Duration,
 ) -> EnvResult<PathBuf> {
+    if solver.is_local() {
+        return Err(EnvError::Manifest(format!(
+            "{} is a local extension and has no store package to download",
+            solver.slug
+        )));
+    }
     let destination_dir = destination_dir.as_ref();
     std::fs::create_dir_all(destination_dir)
         .map_err(|error| EnvError::io(destination_dir.display(), error))?;
@@ -1605,18 +1664,29 @@ mod tests {
     #[test]
     fn catalogue_has_seven_unique_store_ids() {
         assert_eq!(solvers().len(), 7);
-        let mut ids: Vec<&str> = solvers().iter().map(|solver| solver.id).collect();
+        let mut ids: Vec<&str> = solvers()
+            .iter()
+            .filter(|solver| !solver.is_local())
+            .map(|solver| solver.id)
+            .collect();
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), 7);
+        assert_eq!(ids.len(), 6);
         for solver in solvers() {
+            assert!(!solver.capabilities.is_empty(), "{}", solver.slug);
+            if solver.is_local() {
+                // A local extension has no store id and no listing to carry it.
+                assert!(solver.id.is_empty(), "{}", solver.slug);
+                assert!(solver.store_url.is_empty(), "{}", solver.slug);
+                assert!(solver.resolved_local_path().is_some(), "{}", solver.slug);
+                continue;
+            }
             assert_eq!(solver.id.len(), 32, "{}", solver.slug);
             assert!(
                 solver.store_url.contains(solver.id),
                 "{} store URL must carry its id",
                 solver.slug
             );
-            assert!(!solver.capabilities.is_empty(), "{}", solver.slug);
         }
     }
 
@@ -1724,27 +1794,102 @@ mod tests {
     }
 
     #[test]
-    fn aims_solver_is_host_scoped_and_uses_sync_storage() {
-        let solver = solver_by_slug("autofill-aims").expect("aims");
-        assert!(solver.matches_host("aims.iith.ac.in"));
-        assert!(solver.matches_host("login.aims.iith.ac.in"));
-        assert!(!solver.matches_host("aims.example.com"));
-        assert!(solver.host_patterns.contains(&AIMS_HOST));
-        assert!(solver
-            .storage_documents(&SolverSecrets::default(), &ActivationContext::default())
-            .is_empty());
-
-        let secrets = SolverSecrets {
-            aims_username: Some("roll-42".to_string()),
-            aims_password: Some("secret".to_string()),
-            ..SolverSecrets::default()
-        };
-        let documents = solver.storage_documents(&secrets, &ActivationContext::default());
-        assert_eq!(documents[0].area, StorageArea::Sync);
-        assert_eq!(documents[0].values["captchaId"], "roll-42");
-        assert_eq!(documents[0].values["captchaPass"], "secret");
+    fn rea_extractor_is_local_and_captures_without_filling() {
+        let solver = solver_by_slug("rea-extractor").expect("rea");
+        assert!(solver.is_local());
+        assert_eq!(solver.id, "");
+        assert!(solver.resolved_local_path().is_some());
+        assert!(solver.matches_host("any.example.com"));
+        assert!(solver.supports(SolverCapability::Capture));
+        assert!(solver.supports(SolverCapability::Detection));
+        assert!(!solver.detection_only());
+        assert!(!solver.requires_credentials());
+        assert!(solver.secrets_satisfied(&SolverSecrets::default()));
         assert!(!solver.handles(CaptchaKind::Recaptcha, Some("example.com")));
-        assert!(solver.handles(CaptchaKind::SiteLogin, Some("aims.iith.ac.in")));
+        assert!(!solver.handles(CaptchaKind::SiteLogin, Some("example.com")));
+
+        let context = ActivationContext {
+            host: Some("Login.Example.edu".to_string()),
+            pathname: Some("/signin".to_string()),
+            captcha_selector: None,
+            input_selector: None,
+        };
+        let documents = solver.storage_documents(&SolverSecrets::default(), &context);
+        assert_eq!(documents[0].area, StorageArea::Local);
+        assert_eq!(documents[0].values["ucTargetHost"], "login.example.edu");
+        assert_eq!(documents[0].values["ucTargetPath"], "/signin");
+    }
+
+    #[test]
+    fn the_local_path_honours_the_environment_override() {
+        let solver = solver_by_slug("rea-extractor").expect("rea");
+        let original = std::env::var(REA_EXTENSION_DIR_ENV).ok();
+
+        std::env::remove_var(REA_EXTENSION_DIR_ENV);
+        let default = solver.resolved_local_path().expect("default path");
+        assert!(
+            default.ends_with(Path::new(".mcp").join("rea-chrome-extension")),
+            "{}",
+            default.display()
+        );
+        assert!(
+            !default.to_string_lossy().contains('%'),
+            "{}",
+            default.display()
+        );
+
+        std::env::set_var(REA_EXTENSION_DIR_ENV, "  D:/extensions/rea  ");
+        assert_eq!(
+            solver.resolved_local_path(),
+            Some(PathBuf::from("D:/extensions/rea"))
+        );
+
+        std::env::set_var(REA_EXTENSION_DIR_ENV, "   ");
+        assert_eq!(solver.resolved_local_path(), Some(default));
+
+        match original {
+            Some(value) => std::env::set_var(REA_EXTENSION_DIR_ENV, value),
+            None => std::env::remove_var(REA_EXTENSION_DIR_ENV),
+        }
+    }
+
+    #[test]
+    fn a_home_token_expands_and_a_plain_path_does_not() {
+        let home = first_env(&["USERPROFILE", "HOME"]).map(PathBuf::from);
+        let Some(home) = home else {
+            return;
+        };
+        assert_eq!(
+            expand_home(r"%USERPROFILE%\.mcp\rea-chrome-extension"),
+            home.join(".mcp").join("rea-chrome-extension")
+        );
+        assert_eq!(
+            expand_home("~/.mcp/rea-chrome-extension"),
+            home.join(".mcp").join("rea-chrome-extension")
+        );
+        assert_eq!(
+            expand_home("D:/extensions/rea"),
+            PathBuf::from("D:/extensions/rea")
+        );
+    }
+
+    #[test]
+    fn a_store_record_has_no_local_path() {
+        let solver = solver_by_slug("captcha-helper").expect("helper");
+        assert!(!solver.is_local());
+        assert!(solver.resolved_local_path().is_none());
+    }
+
+    #[test]
+    fn local_extension_has_no_store_package() {
+        let solver = solver_by_slug("rea-extractor").expect("rea");
+        let error = download_solver_crx(
+            solver,
+            std::env::temp_dir(),
+            Duration::from_millis(1),
+        )
+        .expect_err("local extension must not download");
+        assert!(error.to_string().contains("local extension"));
     }
 
     #[test]
@@ -1859,7 +2004,7 @@ mod tests {
     fn secrets_debug_redacts_every_value() {
         let secrets = SolverSecrets {
             gemini_api_key: Some("super-secret".to_string()),
-            aims_password: Some("hunter2".to_string()),
+            custom_model: Some("hunter2".to_string()),
             ..SolverSecrets::default()
         };
         let rendered = format!("{secrets:?}");
@@ -1901,8 +2046,12 @@ mod tests {
             Some("auto-captcha-llm")
         );
         assert_eq!(
-            solver_for_manifest("Autofill AIMS captcha", "").map(|s| s.slug),
-            Some("autofill-aims")
+            solver_for_manifest(
+                "REA Polymorphic Network, CSS, API & Full-Spectrum Extractor",
+                ""
+            )
+            .map(|s| s.slug),
+            Some("rea-extractor")
         );
         assert!(solver_for_manifest("Reviews-rektCaptcha-reCaptcha-Solver", "").is_none());
         assert!(solver_for_manifest("Moodle-Eacads-Captcha-Solver", "").is_none());

@@ -502,9 +502,9 @@ def test_byok_llm_storage_carries_the_optional_extras(monkeypatch):
 
 @pytest.mark.unit
 def test_storage_expression_targets_the_matching_area():
-    expression = ec.storage_expression("aims captcha", {"token": 1})
+    expression = ec.storage_expression("captcha helper", {"token": 1})
 
-    assert "chrome.storage.sync.set({\"token\": 1}" in expression
+    assert "chrome.storage.local.set({\"token\": 1}" in expression
     assert expression.startswith("new Promise")
 
 

@@ -33,6 +33,7 @@ pub mod orchestrator;
 pub mod page;
 pub mod process;
 pub mod profile;
+pub mod rea_bridge;
 pub mod reinstaller;
 pub mod rules;
 pub mod session;
@@ -99,6 +100,13 @@ pub use orchestrator::{
 pub use page::{AutomationPage, LogLevel};
 pub use process::{launch, launch_with_retries, Browser, RetryPolicy, TargetInfo};
 pub use profile::{prepare_profile, ProfileOutcome};
+pub use rea_bridge::{
+    bridge_expression, bridge_expression_with, capture_login_form, capture_login_form_with,
+    capture_page_evidence, challenge_verdict, challenge_verdict_with, live_selectors,
+    live_selectors_with, ReaChallengeVerdict, ReaFieldRole, ReaLiveSelectorSnapshot,
+    ReaLoginField, ReaLoginFormCapture, ReaPageEvidence, ReaSelectorRecord,
+    DEFAULT_BRIDGE_ATTEMPTS, DEFAULT_BRIDGE_TIMEOUT_MS,
+};
 pub use reinstaller::{
     is_automation_command_line, purge, rotate_hwid_with, should_rotate, uuid_v4,
     wipe_fingerprint_state, BrowserReinstaller, HwidOptions, HwidOutcome, PortableReport,

@@ -58,9 +58,9 @@ pub struct ExtensionRule {
 /// The rule registry: rektCaptcha plus every replacement solver with a
 /// self-contained local-storage document.
 ///
-/// Solvers that need operator secrets (the LLM solver and AIMS autofill) are
-/// configured by the runtime switchboard with the real values; a rule without
-/// credentials would write an empty configuration, so they are omitted here.
+/// Solvers that need operator secrets (the LLM solver) are configured by the
+/// runtime switchboard with the real values; a rule without credentials would
+/// write an empty configuration, so they are omitted here.
 pub fn extension_rules() -> Vec<ExtensionRule> {
     extension_rules_with(&SolverSecrets::default())
 }
@@ -657,7 +657,7 @@ mod tests {
         // Secret-dependent and detection-only solvers are configured by the
         // switchboard, not by a credential-free rule.
         assert!(!slugs.contains(&"auto-captcha-llm"));
-        assert!(!slugs.contains(&"autofill-aims"));
+        assert!(!slugs.contains(&"rea-extractor"));
         assert!(!slugs.contains(&"universal-captcha-detector"));
         let mut unique = slugs.clone();
         unique.sort_unstable();

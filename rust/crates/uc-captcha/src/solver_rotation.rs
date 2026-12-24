@@ -1059,30 +1059,15 @@ mod tests {
 
         let plan = rotation.plan(
             CaptchaKind::SiteLogin,
-            Some("aims.iith.ac.in"),
+            Some("login.example.edu"),
             &SolverSecrets::default(),
             1,
         );
-        assert!(matches!(
-            plan.skip_for("autofill-aims"),
-            Some(SkipReason::MissingCredentials(_))
-        ));
-        let aims_secrets = SolverSecrets {
-            aims_username: Some("roll".to_string()),
-            aims_password: Some("pass".to_string()),
-            ..SolverSecrets::default()
-        };
-        let plan = rotation.plan(
-            CaptchaKind::SiteLogin,
-            Some("aims.iith.ac.in"),
-            &aims_secrets,
-            1,
-        );
-        assert_eq!(plan.selected_slug(), Some("autofill-aims"));
+        assert!(plan.selected_slug().is_none());
 
         let plan = rotation.plan(
             CaptchaKind::Turnstile,
-            Some("aims.iith.ac.in"),
+            Some("login.example.edu"),
             &SolverSecrets::default(),
             1,
         );
@@ -1184,13 +1169,12 @@ mod tests {
 
     #[test]
     fn host_helpers_agree_with_the_catalogue() {
-        assert!(host_is_scoped("aims.iith.ac.in"));
+        // No catalogue entry is host-scoped any more: the REA capture suite is
+        // universal and every store solver works on any host.
         assert!(!host_is_scoped("example.com"));
-        assert_eq!(
-            host_specific_solver(CaptchaKind::SiteLogin, "aims.iith.ac.in")
-                .map(|solver| solver.slug),
-            Some("autofill-aims")
-        );
+        assert!(!host_is_scoped("login.example.edu"));
+        assert!(host_specific_solver(CaptchaKind::Turnstile, "example.com").is_none());
+        assert!(host_specific_solver(CaptchaKind::SiteLogin, "example.com").is_none());
     }
 
     #[test]
