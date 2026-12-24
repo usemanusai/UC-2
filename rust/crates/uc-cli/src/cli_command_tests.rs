@@ -647,6 +647,7 @@ fn solver_with_client(
         model: "vision-test".to_string(),
         ocr: std::sync::Arc::new(tier),
         require_model,
+        confirm: None,
         stats,
     }
 }
@@ -839,4 +840,36 @@ fn the_solver_skips_confirmation_when_asked() {
         .get_stats()
         .service_stats
         .contains_key("local-ocr-adjudicated"));
+}
+
+#[test]
+fn the_solver_confirms_through_a_dedicated_endpoint_without_openrouter_keys() {
+    let stub = vision_stub("K7XQ2");
+    let stats = scratch_stats("solver-dedicated-confirm");
+    let confirm_client =
+        uc_integrations::openrouter::OpenRouterClient::new(vec!["gateway-key".to_string()])
+            .with_base_url(stub.url.clone());
+    let mut solver = solver_with_client(
+        Some(("K7XQ2", 0.95)),
+        stats,
+        uc_integrations::openrouter::OpenRouterClient::new(Vec::new()),
+        true,
+    );
+    solver.confirm = Some((confirm_client, "confirm-model".to_string()));
+
+    let answer =
+        runtime()
+            .expect("runtime")
+            .block_on(uc_browser::account::CaptchaSolver::solve_image(
+                &mut solver,
+                b"png".to_vec(),
+                &[],
+            ));
+
+    assert_eq!(answer.as_deref(), Some("K7XQ2"));
+    assert_eq!(
+        stats.get_stats().service_stats["local-ocr-adjudicated"].successes,
+        1
+    );
+    assert_eq!(stub.requests.lock().expect("lock").len(), 1);
 }

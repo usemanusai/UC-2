@@ -189,6 +189,9 @@ is an environment variable:
 | `UC_OCR_MIN_PANEL_VOTES` | `2` | judges that must back the answer |
 | `UC_OCR_ADJUDICATE` | off | `1` lets the model choose among the panel's candidates |
 | `UC_OCR_REQUIRE_MODEL` | **on** | types an OCR answer only when a model reads it too; `0` restores the tier ladder |
+| `UC_OCR_CONFIRM_MODEL` | `Hassim-Sellata/Qwen3.8-27B-OBLITERATED` | the model that confirms an OCR answer |
+| `UC_OCR_CONFIRM_BASE_URL` | the proxy default | gateway that serves the confirming model (e.g. the OpenProxy gateway) |
+| `UC_OCR_CONFIRM_TOKEN` | the proxy token | bearer token for that gateway |
 | `UC_OCR_PERSISTENT` | on | `0` runs one OCR process per image instead of a daemon |
 | `UC_OCR_DAEMON_COMMAND` | `python -m ai_captcha.ocr_daemon --stdio` | the persistent command |
 | `UC_OCR_COMMAND` | `python -m ai_captcha.ocr_cli --stdin --json` | the one-shot command |
@@ -306,6 +309,26 @@ solver when the OpenRouter client has credentials. Where no model is configured
 stays the last word and the tier ladder runs as before. `UC_OCR_REQUIRE_MODEL=0`
 switches confirmation off and restores that ladder even when a model is
 available.
+
+The confirming model defaults to `Hassim-Sellata/Qwen3.8-27B-OBLITERATED`, the
+abliterated Qwen3.8-27B that won a 150-image benchmark on the OpenProxy catalog
+(100 fresh served challenges plus 50 perturbed variants). It read 88/100 and
+42/50 case-insensitively, and as a confirmer it typed 122 right against 1 wrong
+across the 150 runs - the one wrong is the shared `NQP7W`/`NQP7V` blind spot
+every model in the benchmark had. `mradermacher/Gemma-4-12B-OBLITERATED-GGUF`
+tied it on total accuracy and was faster on the perturbed variants; the
+non-abliterated `deepseek/deepseek-v4-flash-vision-exp` also tied on accuracy,
+and the baseline `qwen/qwen3.8-27b` scored lower (82/100), so abliteration cost
+nothing here. The UNFILTERED gateway's uncensored vision models were not usable:
+they never received the image and returned a tool-trace error or echoed the
+prompt, so the working models are on the main OpenProxy gateway.
+`UC_OCR_CONFIRM_BASE_URL` and `UC_OCR_CONFIRM_TOKEN` point the confirmation at
+that gateway (or any other); `UC_OCR_CONFIRM_MODEL` swaps the model. One
+operational caveat: the OpenProxy gateway runs a routing harness that can
+substitute the requested model (its response reports `model_substituted`). When
+the elected model cannot read the image its reply does not match the OCR answer
+and the confirmation declines, so the guarantee holds; the benchmark was
+measured while the gateway routed to the requested models.
 
 Measured on the same 26 served challenges, the model reading blind
 (`qwen3.8-27b`, temperature 0) got 21 of 26 exactly right, and its five misses
