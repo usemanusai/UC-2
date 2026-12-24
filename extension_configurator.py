@@ -593,14 +593,12 @@ EXT_CONFIGS: dict[str, dict] = {
     # Empty when no provider is configured, so the rule writes nothing.
     "auto captcha with llm": byok_llm_storage(),
     # Deliberately absent:
-    #   * "aims captcha" needs AIMS credentials; `uc solvers activate` writes
-    #     them with real values, never a credential-free default.
     #   * "universal captcha detector" stores no settings (detection only).
+    #   * "rea extractor" is configured by the switchboard with the target host
+    #     and path, never a credential-free default.
 }
 
-# chrome.storage area per rule; every rule here targets local storage. The
-# switchboard writes the sync-area AIMS credentials, so the mapping exists for
-# parity when that rule is enabled with real credentials.
+# chrome.storage area per rule; every rule here targets local storage.
 EXT_STORAGE_AREAS: dict[str, str] = {
     "auto captcha with llm": "local",
     "rektcaptcha": "local",
@@ -609,7 +607,6 @@ EXT_STORAGE_AREAS: dict[str, str] = {
     "captcha helper": "local",
     "captchax": "local",
     "blazcaptcha": "local",
-    "aims captcha": "sync",
 }
 
 

@@ -122,7 +122,7 @@ listed one by one. Status letters:
 | `engine/kernel/math_engine/tda.py` | 628 | P | `uc-math::tda` | |
 | `human_jitter.py` | 489 | P | `uc-browser::interaction` | |
 | `session_isolation.py` | 438 | P | `uc-browser::session`, `uc-env::extensions`, `uc-env::solvers` | Extension discovery plus the one-solver `--load-extension` plan |
-| `engine/kernel/solver_rotation.py` | 573 | P | `uc-captcha::solver_rotation`, `uc-env::solvers` | Catalogue, selection policy, cooldowns, atomic state file shared with the Rust engine; `uc-browser::solver_switchboard` applies it over CDP |
+| `engine/kernel/solver_rotation.py` | 573 | P | `uc-captcha::solver_rotation`, `uc-env::solvers` | Catalogue, selection policy, cooldowns, atomic state file shared with the Rust engine; `uc-browser::solver_switchboard` applies it over CDP. Beyond the Python reference, a catalogue record may carry `local_path` instead of a store ID, so an unpacked extension on this machine (the REA capture suite) is installed in place and never downloaded |
 | `engine/utils/ai_models.py` | 428 | P | `uc-core::ai_catalog` | Live model discovery, the same ranking and precedence, the same catalogue document (`engine/registry/ai_models.json`) with `.bak` rotation, and per-protocol listing URLs; the dashboard resolves the model the CLI would send |
 | `engine/kernel/hid_spoof.py` | 401 | P | `uc-browser::hid` | |
 | `export_architecture.py` | 366 | O | — | Static Mermaid document about the Python tree; `rust/README.md` and this ledger are its successors |

@@ -1315,8 +1315,8 @@ mod tests {
 
     #[test]
     fn solver_force_on_skips_credentialed_and_detection_solvers() {
-        let aims = crate::solvers::solver_by_slug("autofill-aims").expect("aims");
-        assert!(solver_force_on_code(aims).is_none());
+        let rea = crate::solvers::solver_by_slug("rea-extractor").expect("rea");
+        assert!(solver_force_on_code(rea).is_none());
         let llm = crate::solvers::solver_by_slug("auto-captcha-llm").expect("llm");
         assert!(solver_force_on_code(llm).is_none());
         let detector =

@@ -1065,3 +1065,107 @@ flowchart TB
 - [x] 19.3 Stated the conclusion the numbers support: the strict panel is the strongest configuration measured here (17 of 17 typed answers right on the page's own challenges, 4 of 4 on the hard corpus), the model is the weaker reader of the two (81 percent), and no configuration can promise perfection — the one live miss (`4B588`) is the standing counterexample.
 - [x] 19.4 Kept the mode available and documented rather than defaulting it on: a deployment where a wrong answer costs more than a model call can pay for the extra reader, and the switch is one environment variable.
 
+
+---
+
+## Section 20: Retire the AIMS autofill extension, add the local REA capture suite (Completed: 2026-12-24 06:45)
+
+- [x] 20.1 Removed every AIMS artefact from the tree: the `autofill-aims` catalogue record in `uc-env::solvers` and its Python mirror, `AIMS_HOST`, `UC_AIMS_USERNAME`/`UC_AIMS_PASSWORD`, the `AimsUsername`/`AimsPassword` secret fields, the `chrome.storage.sync` credential document, the `aims captcha` storage-area rule, and every test that asserted them. `grep -rn "AIMS\|aims\.iith\|autofill-aims\|UC_AIMS"` over `uc-2` and `uc-2-mcp` now returns nothing outside this ledger.
+- [x] 20.2 Added `SolverExtension::local_path` so a catalogue record can name an unpacked directory instead of a store package. `is_local()` and `resolved_local_path()` (honouring `UC_REA_EXTENSION_DIR`) drive it, `download_solver_crx` refuses a local record, and `solver_by_id` ignores the empty id a local record carries.
+- [x] 20.3 Registered `rea-extractor` (REA v4.2.0, `C:\Users\eyesa\.mcp\rea-chrome-extension`) at priority 36 with the new `SolverCapability::Capture` plus `Detection`. It is unscoped, needs no secrets, and never claims a CAPTCHA family: `site_login` now reports uncovered because UC fills logins itself through CDP `Input.insertText`.
+- [x] 20.4 Scoped the capture run to the page under validation: the switchboard writes `ucTargetHost` and `ucTargetPath` into the extension's `chrome.storage.local`, so a REA capture is tied to the host and path being validated rather than the whole profile.
+- [x] 20.5 Taught `mcp_uc_seed_session` to load a local record in place (manifest check, no download, no unpack) and updated the README table, the smoke script, and the ARTEX deployment note.
+
+### Architectural Integration Diagram — Section 20
+
+```mermaid
+flowchart TB
+  classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+  classDef removed fill:#831843,stroke:#f43f5e,color:#fff1f2,stroke-width:2px;
+  classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+  classDef verified fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+  subgraph Reused_Existing ["Reused Pre-Existing Modules"]
+    CAT["uc-env::solvers Catalogue and Rotation"];
+    SW["uc-browser solver_switchboard<br/>Extensions.loadUnpacked over CDP"];
+    SEED["uc-mcp mcp_uc_seed_session"];
+    CFG["uc-browser extension_config<br/>chrome.storage pass"];
+  end
+  subgraph Removed_AIMS ["Removed in Section 20"]
+    A1["autofill-aims store record and CRX path"];
+    A2["AIMS host, env vars, secret fields, sync document"];
+    A3["AIMS tests, README row, smoke assertions"];
+  end
+  subgraph Added_REA ["Added in Section 20"]
+    R1["rea-extractor local record<br/>local_path plus Capture capability"];
+    R2["resolved_local_path with UC_REA_EXTENSION_DIR override"];
+    R3["ucTargetHost and ucTargetPath storage document"];
+    R4["seed_session local install path"];
+  end
+  A1 -.->|"Replaced By"| R1;
+  A2 -.->|"Replaced By"| R3;
+  A3 -.->|"Replaced By"| R4;
+  CAT -->|"Supplies Record To"| R1;
+  R1 -->|"Resolved By"| R2;
+  R2 -->|"Loaded Through"| SW;
+  R2 -->|"Installed By"| SEED;
+  R1 -->|"Configured By"| CFG;
+  CFG -->|"Writes Scope"| R3;
+  class CAT,SW,SEED,CFG existing;
+  class A1,A2,A3 removed;
+  class R1,R2,R3,R4 added;
+```
+
+### Section 20 Review Summary
+
+- **Existing Code Reused (95% Rule):** `uc-env::solvers`, `uc-captcha::solver_rotation`, `uc-browser::solver_switchboard` (which already loads unpacked extensions through `Extensions.loadUnpacked`, so branded Chrome 137+ needs no `--load-extension`), `uc-browser::extension_config`, and `uc-mcp`'s `install_solvers`/`seed_session`. No new module was created.
+- **Impact:** the catalogue is still seven records; `site_login` is now an uncovered kind reported honestly instead of a store extension that could not run without credentials.
+
+---
+
+## Section 21: A 24/7 live selector feed and a fourth locator tier (Completed: 2026-12-24 07:45)
+
+- [x] 21.1 Built `LiveSelectorFeed` (`src/background/liveSelectorFeed.ts`): a per-tab selector map kept warm for every tab the operator is using. It never reloads, navigates, focuses, or scrolls a tab — the only browser surface it touches is `chrome.scripting.executeScript`. Refreshes are debounced per tab (4 s) and coalesced, each capture is bounded by a 20 s deadline, the map is invalidated on navigation and tab close, and a snapshot older than 30 s is reported with `stale: true` instead of being passed off as current.
+- [x] 21.2 Drove it from signals the extension already had: page mutation telemetry marks a tab dirty, a 15 s alarm drains the dirty set, and tab navigation/close invalidate the entry. No new page instrumentation was added.
+- [x] 21.3 Added the `LIVE_SELECTORS` bridge command (content script → service worker → feed) with a `force` flag that bypasses the debounce, and mapped every record through the same `classifyUcFieldRole` the login-form capture uses, so one classifier answers both.
+- [x] 21.4 Added `uc_browser::rea_bridge::{live_selectors, live_selectors_with}` with `ReaLiveSelectorSnapshot` and `ReaSelectorRecord`, plus `bridge_expression_with` for the force flag.
+- [x] 21.5 Made the locator a four-tier system: `mcp_uc_locate_element` now falls through to Tier 4 (`rea_live_selectors`) when the explicit selector, the 9,936-selector corpus, and the DOM tree search all miss. Tier 4 narrows the live map by the requested role (`rea_role_for`) so an `input_field` request can never resolve to a submit button, verifies the candidate with the same frame-aware resolver, and reports the map's age and staleness with the answer.
+- [x] 21.6 Extended `mcp_uc_capture_page_evidence` with `include_live_map` and `force_live_refresh`, so an agent can read the live feed directly rather than only through the locator.
+
+### Architectural Integration Diagram — Section 21
+
+```mermaid
+flowchart TB
+  classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+  classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+  classDef verified fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+  subgraph Existing_Signals ["Reused Signals and Engines"]
+    TEL["Content script mutation telemetry"];
+    NAV["tabs.onUpdated and onRemoved"];
+    ALARM["chrome.alarms heartbeat"];
+    CSS["CssSelectorCaptureEngine"];
+    LOC["Three-tier locator: explicit, corpus, DOM"];
+  end
+  subgraph Added_Feed ["Added in Section 21"]
+    FEED["LiveSelectorFeed<br/>debounced, deadline-bounded, per-tab"];
+    CMD["LIVE_SELECTORS bridge command"];
+    RUST["rea_bridge live_selectors<br/>ReaLiveSelectorSnapshot"];
+    T4["Tier 4 rea_live_selectors"];
+    EV["capture_page_evidence live_map"];
+  end
+  TEL -->|"Marks Tab Dirty"| FEED;
+  NAV -->|"Invalidates Entry"| FEED;
+  ALARM -->|"Drains Dirty Set"| FEED;
+  CSS -->|"Captures Selectors"| FEED;
+  FEED -->|"Answers"| CMD;
+  CMD -->|"Parsed By"| RUST;
+  RUST -->|"Feeds"| T4;
+  RUST -->|"Feeds"| EV;
+  LOC -->|"Falls Through To"| T4;
+  class TEL,NAV,ALARM,CSS,LOC existing;
+  class FEED,CMD,RUST,T4,EV added;
+```
+
+### Section 21 Review Summary
+
+- **Existing Code Reused (95% Rule):** `CssSelectorCaptureEngine`, the content script's existing mutation telemetry, the existing alarm plumbing, `classifyUcFieldRole`, `safe_find`/`Located`, and the existing three tiers. No new capture engine and no new page instrumentation.
+- **Impact:** the locator's fourth tier answers from a map that is already warm, so a page whose markup the static tiers cannot name still resolves, and the answer carries its own freshness.

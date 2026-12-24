@@ -40,7 +40,7 @@ for every Python file, ported or not.
 | **Login checks** | Per-account runs with selector fallback, human typing rhythm, rule hooks, result classification into `valid.txt` / `custom.txt` / diagnostics, and resumable `accounts.db` state |
 | **Selector resolution** | 9,936-entry heuristic corpus (3,585 email, 2,638 password, 2,388 submit, 1,325 next) composed from autofill tokens, test-id attributes, framework hooks, and localised copy; explicit-override tier, and AI discovery over the accessibility tree with an HTML fallback |
 | **Stealth** | Parametric Bézier cursor paths, fBm-modulated typing, Gaussian-copula network fingerprint parameters, Win32 `SendInput` injection, Cloudflare Turnstile click-through |
-| **CAPTCHA** | Seven Chrome Web Store solvers under a single-at-a-time rotation with cooldown gates, plus a local RapidOCR CPU tier, the Claude proxy bridge, provider APIs (2Captcha, CapSolver, AntiCaptcha), and a local BYOK vision path |
+| **CAPTCHA** | Six Chrome Web Store solvers plus the local REA capture suite under a single-at-a-time rotation with cooldown gates, plus a local RapidOCR CPU tier, the Claude proxy bridge, provider APIs (2Captcha, CapSolver, AntiCaptcha), and a local BYOK vision path |
 | **AI** | 23-provider BYOK registry over five wire protocols, OpenRouter key rotation with backoff, and live model discovery so `auto` resolves to what a provider serves today |
 | **Verification** | Formal checks over action sequences — coordinate bounds, click cooldowns, navigation order, text budgets, field-tag match — with failing step indices |
 | **Computation** | Structural entropy scan, persistence homology and Mapper, fractional-Langevin motion, EDF scheduling, M/G/1 queue modelling, vector clocks, Argon2id/AES-GCM crypto |
@@ -122,9 +122,11 @@ trades that isolation for speed by reusing one profile and port.
 
 There are two independent paths, and they can both be on:
 
-- **Solver extensions**: seven Chrome Web Store solvers held in one catalogue
-  with their real store IDs, capabilities, host scope, credentials, and storage
-  documents. `uc solvers plan` picks one per challenge and host (host-specific
+- **Solver extensions**: six Chrome Web Store solvers plus the local REA
+  capture suite held in one catalogue with their real store IDs, capabilities,
+  host scope, credentials, and storage documents. A local record carries an
+  unpacked directory instead of a store ID, and `UC_REA_EXTENSION_DIR`
+  relocates it. `uc solvers plan` picks one per challenge and host (host-specific
   first, then priority, gated by capability, credentials, and cooldown);
   `uc solvers activate` applies that decision to a live Chrome through the CDP
   `Extensions` domain, unloading the others so exactly one runs. Runtime
@@ -557,7 +559,7 @@ Every command speaks `--json` where a machine-readable answer is useful.
 | Command | Purpose |
 |---|---|
 | `uc solvers list\|status\|plan\|record\|reset` | Catalogue, rotation state, cooldowns, attempt telemetry |
-| `uc solvers fetch` | Download the seven solver CRXs, verified against `verified_contents` |
+| `uc solvers fetch` | Download the six store solver CRXs, verified against `verified_contents`; the local REA suite is reported in place, not downloaded |
 | `uc solvers activate --port 9222 --solver captcha-helper` | Activate exactly one solver in a running Chrome |
 | `uc captcha solve --task-type … [--params p.json]` | Create and poll a provider task |
 | `uc captcha health [--url …] [--probe]` | Claude proxy health probe, local OCR configuration, and `--probe` to start the OCR tier and report whether it came up warm |

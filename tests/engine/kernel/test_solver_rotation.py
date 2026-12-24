@@ -64,6 +64,11 @@ def test_catalogue_slugs_and_ids_are_unique():
 
 def test_extension_ids_are_well_formed():
     for solver in SOLVER_CATALOGUE:
+        if solver.slug == "rea-extractor":
+            # A local unpacked extension has no store ID; Chrome derives one
+            # from the directory path at load time.
+            assert solver.extension_id == ""
+            continue
         assert len(solver.extension_id) == 32
         assert all("a" <= ch <= "p" for ch in solver.extension_id)
 
@@ -102,11 +107,19 @@ def test_handles_maps_task_kinds_to_capabilities():
 
 
 def test_host_patterns_are_suffix_matched():
-    solver = BY_SLUG["autofill-aims"]
+    solver = SolverExtension(
+        slug="scoped",
+        extension_id="b" * 32,
+        name="Scoped",
+        priority=1,
+        fragments=("scoped",),
+        capabilities=("image_text",),
+        host_patterns=("example.edu",),
+    )
 
-    assert solver.matches_host("aims.iith.ac.in") is True
-    assert solver.matches_host("AIMS.IITH.AC.IN.") is True
-    assert solver.matches_host("sub.aims.iith.ac.in") is True
+    assert solver.matches_host("example.edu") is True
+    assert solver.matches_host("EXAMPLE.EDU.") is True
+    assert solver.matches_host("sub.example.edu") is True
     assert solver.matches_host("example.com") is False
     assert solver.matches_host(None) is False
 
@@ -323,23 +336,27 @@ def test_credential_gated_solvers_need_their_environment(project, monkeypatch):
     assert chosen.slug == "auto-captcha-llm"
 
 
-def test_autofill_requires_both_credentials(project, monkeypatch):
-    monkeypatch.setenv("UC_AIMS_USERNAME", "user")
+def test_site_login_has_no_catalogue_solver(project):
     assert select_solver(project, kind="site_login") is None
-
-    monkeypatch.setenv("UC_AIMS_PASSWORD", "secret")
-    chosen = select_solver(project, kind="site_login", host="aims.iith.ac.in")
-
-    assert chosen.slug == "autofill-aims"
+    assert select_solver(project, kind="site_login", host="login.example.edu") is None
 
 
-def test_host_specific_solvers_are_preferred(project, monkeypatch):
-    monkeypatch.setenv("UC_AIMS_USERNAME", "user")
-    monkeypatch.setenv("UC_AIMS_PASSWORD", "secret")
+def test_rea_extractor_is_local_and_capture_only():
+    solver = BY_SLUG["rea-extractor"]
 
-    chosen = select_solver(project, kind="site_login", host="aims.iith.ac.in", only_slugs={"autofill-aims"})
+    assert solver.extension_id == ""
+    assert solver.requires_credentials is False
+    assert "capture" in solver.capabilities
+    assert solver.detection_only is False
+    assert solver.handles("site_login") is False
+    assert solver.handles("recaptcha") is False
+    assert solver.matches_host("anything.example") is True
 
-    assert chosen.slug == "autofill-aims"
+
+def test_host_specific_solvers_are_preferred(project):
+    chosen = select_solver(project, kind="turnstile", host="example.com", only_slugs={"raptor-turnstile"})
+
+    assert chosen.slug == "raptor-turnstile"
 
 
 def test_a_solver_in_cooldown_is_skipped(project):

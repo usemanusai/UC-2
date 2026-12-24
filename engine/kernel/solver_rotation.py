@@ -111,7 +111,6 @@ SECRET_ENV = {
         "OLLAMA_BASE_URL",
         "LMSTUDIO_BASE_URL",
     ),
-    "autofill-aims": ("UC_AIMS_USERNAME", "UC_AIMS_PASSWORD"),
 }
 
 
@@ -194,14 +193,16 @@ SOLVER_CATALOGUE: tuple[SolverExtension, ...] = (
         requires_credentials=True,
     ),
     SolverExtension(
-        slug="autofill-aims",
-        extension_id="onmfdadeadadifdjdogcojhohodljdlc",
-        name="Autofill AIMS captcha",
+        slug="rea-extractor",
+        extension_id="",
+        name="REA Polymorphic Network, CSS, API & Full-Spectrum Extractor",
         priority=36,
-        fragments=("autofill aims captcha", "aims captcha", "aims-captcha-autofill"),
-        capabilities=("site_autofill",),
-        host_patterns=("aims.iith.ac.in",),
-        requires_credentials=True,
+        fragments=(
+            "rea polymorphic network",
+            "full-spectrum extractor",
+            "rea-chrome-extension",
+        ),
+        capabilities=("capture", "detection"),
     ),
     SolverExtension(
         slug="universal-captcha-detector",
