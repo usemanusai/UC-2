@@ -148,7 +148,10 @@ impl ReaLoginField {
                 .get("isUniqueMatch")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            visible: value.get("visible").and_then(Value::as_bool).unwrap_or(true),
+            visible: value
+                .get("visible")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
         })
     }
 }
@@ -382,9 +385,7 @@ async fn run_command_with(
     }
     Err(BrowserError::Cdp {
         method: format!("REA.{command}"),
-        message: format!(
-            "{last_error} (is the rea-extractor extension loaded in this browser?)"
-        ),
+        message: format!("{last_error} (is the rea-extractor extension loaded in this browser?)"),
     })
 }
 
@@ -494,7 +495,10 @@ impl ReaSelectorRecord {
                 .get("isUniqueMatch")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            visible: value.get("visible").and_then(Value::as_bool).unwrap_or(true),
+            visible: value
+                .get("visible")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
         })
     }
 }
@@ -559,7 +563,10 @@ impl ReaLiveSelectorSnapshot {
             })
             .unwrap_or_default();
         Ok(ReaLiveSelectorSnapshot {
-            tab_id: value.get("tabId").and_then(Value::as_u64).unwrap_or_default(),
+            tab_id: value
+                .get("tabId")
+                .and_then(Value::as_u64)
+                .unwrap_or_default(),
             url: value
                 .get("url")
                 .and_then(Value::as_str)
@@ -574,7 +581,10 @@ impl ReaLiveSelectorSnapshot {
                 .get("capturedAt")
                 .and_then(Value::as_u64)
                 .unwrap_or_default(),
-            age_ms: value.get("ageMs").and_then(Value::as_u64).unwrap_or_default(),
+            age_ms: value
+                .get("ageMs")
+                .and_then(Value::as_u64)
+                .unwrap_or_default(),
             stale: value.get("stale").and_then(Value::as_bool).unwrap_or(true),
             total_elements: value
                 .get("totalElements")
@@ -605,7 +615,13 @@ pub async fn live_selectors(
     cdp: &mut CdpSession,
     force: bool,
 ) -> BrowserResult<ReaLiveSelectorSnapshot> {
-    live_selectors_with(cdp, force, DEFAULT_BRIDGE_TIMEOUT_MS, DEFAULT_BRIDGE_ATTEMPTS).await
+    live_selectors_with(
+        cdp,
+        force,
+        DEFAULT_BRIDGE_TIMEOUT_MS,
+        DEFAULT_BRIDGE_ATTEMPTS,
+    )
+    .await
 }
 
 /// [`live_selectors`] with an explicit deadline and attempt budget.
@@ -752,9 +768,15 @@ mod tests {
         let capture = ReaLoginFormCapture::from_json(&payload).expect("capture");
         assert_eq!(capture.fields.len(), 2);
         assert!(capture.has_credentials());
-        assert_eq!(capture.field(ReaFieldRole::Password).unwrap().canonical_css, "#pass");
         assert_eq!(
-            capture.field(ReaFieldRole::Password).unwrap().shadow_host_chain,
+            capture.field(ReaFieldRole::Password).unwrap().canonical_css,
+            "#pass"
+        );
+        assert_eq!(
+            capture
+                .field(ReaFieldRole::Password)
+                .unwrap()
+                .shadow_host_chain,
             vec!["#host".to_string()]
         );
         assert_eq!(capture.captured_at, 1_700_000_000_000);
@@ -778,7 +800,10 @@ mod tests {
         assert!(verdict.has_blocking_challenge);
         assert!(verdict.requires_human_intervention);
         assert!(!verdict.is_clear());
-        assert_eq!(verdict.vendors, vec!["Cloudflare Managed Challenge".to_string()]);
+        assert_eq!(
+            verdict.vendors,
+            vec!["Cloudflare Managed Challenge".to_string()]
+        );
     }
 
     #[test]
@@ -848,7 +873,10 @@ mod tests {
 
         // A hidden field is never offered as the answer.
         assert_eq!(
-            snapshot.field(ReaFieldRole::Username).unwrap().canonical_css,
+            snapshot
+                .field(ReaFieldRole::Username)
+                .unwrap()
+                .canonical_css,
             "#user"
         );
         assert!(snapshot.field(ReaFieldRole::Password).is_none());

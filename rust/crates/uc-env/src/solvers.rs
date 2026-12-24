@@ -409,23 +409,22 @@ fn first_env(names: &[&str]) -> Option<String> {
 
 /// Expand a leading `%USERPROFILE%` or `~` token to the current home directory.
 ///
-/// Paths without a token, and paths on a machine that exposes no home
-/// directory, are returned unchanged so the caller still sees what it
-/// configured.
+/// Separators inside the remainder are normalised to the platform's own, so a
+/// Windows-style default still resolves on a Unix host. Paths without a token,
+/// and paths on a machine that exposes no home directory, are returned
+/// unchanged so the caller still sees what it configured.
 fn expand_home(path: &str) -> PathBuf {
     let trimmed = path.trim();
-    let home = first_env(&["USERPROFILE", "HOME"]).map(PathBuf::from);
-    let Some(home) = home else {
+    let Some(home) = first_env(&["USERPROFILE", "HOME"]).map(PathBuf::from) else {
         return PathBuf::from(trimmed);
     };
     for token in ["%USERPROFILE%", "~"] {
         if let Some(rest) = trimmed.strip_prefix(token) {
-            let rest = rest.trim_start_matches(['\\', '/']);
-            return if rest.is_empty() {
-                home
-            } else {
-                home.join(rest)
-            };
+            let mut expanded = home;
+            for part in rest.split(['\\', '/']).filter(|part| !part.is_empty()) {
+                expanded.push(part);
+            }
+            return expanded;
         }
     }
     PathBuf::from(trimmed)
@@ -784,7 +783,11 @@ impl SolverExtension {
             }
             "rea-extractor" => {
                 let mut document = Map::new();
-                if let Some(host) = context.host.as_deref().filter(|host| !host.trim().is_empty()) {
+                if let Some(host) = context
+                    .host
+                    .as_deref()
+                    .filter(|host| !host.trim().is_empty())
+                {
                     document.insert(
                         "ucTargetHost".to_string(),
                         Value::String(host.to_ascii_lowercase()),
@@ -1855,17 +1858,15 @@ mod tests {
 
     #[test]
     fn a_home_token_expands_and_a_plain_path_does_not() {
-        let home = first_env(&["USERPROFILE", "HOME"]).map(PathBuf::from);
-        let Some(home) = home else {
+        let Some(home) = first_env(&["USERPROFILE", "HOME"]).map(PathBuf::from) else {
             return;
         };
+        let expected = home.join(".mcp").join("rea-chrome-extension");
+        assert_eq!(expand_home(REA_EXTENSION_PATH), expected);
+        assert_eq!(expand_home("~/.mcp/rea-chrome-extension"), expected);
         assert_eq!(
             expand_home(r"%USERPROFILE%\.mcp\rea-chrome-extension"),
-            home.join(".mcp").join("rea-chrome-extension")
-        );
-        assert_eq!(
-            expand_home("~/.mcp/rea-chrome-extension"),
-            home.join(".mcp").join("rea-chrome-extension")
+            expected
         );
         assert_eq!(
             expand_home("D:/extensions/rea"),
@@ -1883,12 +1884,8 @@ mod tests {
     #[test]
     fn local_extension_has_no_store_package() {
         let solver = solver_by_slug("rea-extractor").expect("rea");
-        let error = download_solver_crx(
-            solver,
-            std::env::temp_dir(),
-            Duration::from_millis(1),
-        )
-        .expect_err("local extension must not download");
+        let error = download_solver_crx(solver, std::env::temp_dir(), Duration::from_millis(1))
+            .expect_err("local extension must not download");
         assert!(error.to_string().contains("local extension"));
     }
 
