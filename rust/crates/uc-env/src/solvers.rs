@@ -206,6 +206,27 @@ impl SolverCapability {
             SolverCapability::Capture => "capture",
         }
     }
+
+    /// Parse the registry's snake_case token.
+    ///
+    /// The registry spells a capability `image_text` where [`Self::label`]
+    /// spells it `image-text`, so both forms are accepted here and the label
+    /// stays the one the CLI prints.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "recaptcha" => Some(SolverCapability::Recaptcha),
+            "hcaptcha" => Some(SolverCapability::Hcaptcha),
+            "turnstile" => Some(SolverCapability::Turnstile),
+            "image_text" => Some(SolverCapability::ImageText),
+            "image_grid" => Some(SolverCapability::ImageGrid),
+            "numeric_text" => Some(SolverCapability::NumericText),
+            "slider" => Some(SolverCapability::Slider),
+            "detection" => Some(SolverCapability::Detection),
+            "site_autofill" => Some(SolverCapability::SiteAutofill),
+            "capture" => Some(SolverCapability::Capture),
+            _ => None,
+        }
+    }
 }
 
 /// `chrome.storage` area a document belongs to.
@@ -471,6 +492,20 @@ impl SolverSecretField {
             SolverSecretField::ByokBaseUrl => {
                 "AI endpoint (UC_AI_BASE_URL or <PROVIDER>_BASE_URL)"
             }
+        }
+    }
+
+    /// Parse the registry's snake_case token.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "gemini_api_key" => Some(SolverSecretField::GeminiApiKey),
+            "cloud_vision_api_key" => Some(SolverSecretField::CloudVisionApiKey),
+            "custom_model" => Some(SolverSecretField::CustomModel),
+            "byok_provider" => Some(SolverSecretField::ByokProvider),
+            "byok_api_key" => Some(SolverSecretField::ByokApiKey),
+            "byok_model" => Some(SolverSecretField::ByokModel),
+            "byok_base_url" => Some(SolverSecretField::ByokBaseUrl),
+            _ => None,
         }
     }
 }
@@ -1221,7 +1256,7 @@ pub const SOLVERS: [SolverExtension; 7] = [
         slug: "captcha-helper",
         name: "Captcha Helper",
         store_url: "https://chromewebstore.google.com/detail/captcha-helper/jdpjgicecfidnfbpfdnihpjhpjcahada",
-        version: "1.4.1",
+        version: "2.0.0",
         fragments: &["captcha helper", "本地验证码助手"],
         capabilities: &[
             SolverCapability::ImageText,
@@ -1336,10 +1371,16 @@ pub fn solvers() -> &'static [SolverExtension] {
     &SOLVERS
 }
 
+/// The built-in catalogue merged with the external registry.
+///
+/// Re-exported here so a caller that already reaches for the catalogue does not
+/// have to know whether a record came from this build or from the registry.
+pub use crate::registry::catalogue;
+
 /// Look a solver up by slug.
 pub fn solver_by_slug(slug: &str) -> Option<&'static SolverExtension> {
     let slug = slug.trim().to_ascii_lowercase();
-    SOLVERS.iter().find(|solver| solver.slug == slug)
+    crate::registry::catalogue_by_slug(&slug)
 }
 
 /// Look a solver up by Chrome Web Store ID.
@@ -1348,7 +1389,7 @@ pub fn solver_by_id(id: &str) -> Option<&'static SolverExtension> {
     if id.is_empty() {
         return None;
     }
-    SOLVERS.iter().find(|solver| solver.id == id)
+    crate::registry::catalogue_by_id(&id)
 }
 
 /// Normalize a name/directory for fragment matching: lowercase ASCII,
