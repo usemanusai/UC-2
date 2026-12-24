@@ -434,6 +434,65 @@ fn fetch(url: &str) -> Result<String, RegistryError> {
     })
 }
 
+/// Read an index from a path or an HTTPS URL, without blocking the runtime.
+///
+/// The blocking [`load`] is right for the CLI, which owns its thread. A caller
+/// inside a tokio runtime must use this one: `reqwest::blocking` builds its own
+/// runtime, and doing that from inside another one deadlocks.
+pub async fn load_async(source: &str) -> Result<RegistryIndex, RegistryError> {
+    let raw = if source.starts_with("https://") || source.starts_with("http://") {
+        fetch_async(source).await?
+    } else {
+        tokio::fs::read_to_string(Path::new(source))
+            .await
+            .map_err(|error| RegistryError::Read {
+                source_name: source.to_string(),
+                message: error.to_string(),
+            })?
+    };
+    parse_index(&raw)
+}
+
+async fn fetch_async(url: &str) -> Result<String, RegistryError> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(REGISTRY_FETCH_TIMEOUT_SECS))
+        .build()
+        .map_err(|error| RegistryError::Read {
+            source_name: url.to_string(),
+            message: error.to_string(),
+        })?;
+    let response = client
+        .get(url)
+        .header("accept", "application/json")
+        .send()
+        .await
+        .map_err(|error| RegistryError::Read {
+            source_name: url.to_string(),
+            message: error.to_string(),
+        })?;
+    if !response.status().is_success() {
+        return Err(RegistryError::Read {
+            source_name: url.to_string(),
+            message: format!("HTTP {}", response.status()),
+        });
+    }
+    response.text().await.map_err(|error| RegistryError::Read {
+        source_name: url.to_string(),
+        message: error.to_string(),
+    })
+}
+
+/// [`install_configured`] for a caller inside a tokio runtime.
+pub async fn install_configured_async() -> Result<usize, RegistryError> {
+    match configured_source() {
+        Some(source) => {
+            let index = load_async(&source).await?;
+            install(&index)
+        }
+        None => Ok(0),
+    }
+}
+
 /// Where to load the registry from, or `None` when it is switched off.
 pub fn configured_source() -> Option<String> {
     if let Ok(value) = std::env::var(REGISTRY_OFFLINE_ENV) {
@@ -766,6 +825,28 @@ mod tests {
             Some(value) => std::env::set_var(REGISTRY_ENV, value),
             None => std::env::remove_var(REGISTRY_ENV),
         }
+    }
+
+    #[tokio::test]
+    async fn the_async_loader_reads_a_file() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("index.json");
+        let value = index(vec![record("one", 10)]);
+        std::fs::write(&path, serde_json::to_string(&value).expect("serialise")).expect("write");
+        let loaded = load_async(path.to_str().expect("utf-8 path"))
+            .await
+            .expect("load");
+        assert_eq!(loaded, value);
+    }
+
+    #[tokio::test]
+    async fn the_async_loader_reports_a_missing_file() {
+        let error = load_async("./definitely-not-here-either.json")
+            .await
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("definitely-not-here-either.json"));
     }
 
     #[test]

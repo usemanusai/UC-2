@@ -54,9 +54,10 @@ pub use paths::{absolute_path, chrome_exe_path, chrome_user_data_dir, install_ro
 pub use profile::ProfileEditor;
 pub use registry::{
     catalogue, catalogue_by_id, catalogue_by_slug, configured_source, install, install_configured,
-    installed, is_installed, load as load_registry, parse_index, validate_index, ArtifactFormat,
-    RegistryError, RegistryExtension, RegistryIndex, RegistryKind, RegistryPatch, RegistrySource,
-    DEFAULT_REGISTRY_URL, REGISTRY_ENV, REGISTRY_OFFLINE_ENV, REGISTRY_SCHEMA_VERSION,
+    install_configured_async, installed, is_installed, load as load_registry, load_async,
+    parse_index, validate_index, ArtifactFormat, RegistryError, RegistryExtension, RegistryIndex,
+    RegistryKind, RegistryPatch, RegistrySource, DEFAULT_REGISTRY_URL, REGISTRY_ENV,
+    REGISTRY_OFFLINE_ENV, REGISTRY_SCHEMA_VERSION,
 };
 pub use solvers::{
     chrome_store_url, crx_download_url, crx_extension_id, crx_zip_offset, download_solver_crx,
