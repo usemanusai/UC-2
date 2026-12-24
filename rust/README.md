@@ -169,7 +169,7 @@ persists attempt telemetry to `engine/registry/solver_rotation.json`.
 `Extensions` domain, unloading every other solver so exactly one runs at a time.
 
 ```bash
-uc solvers fetch                       # download the six store CRXs (verified by verified_contents)
+uc solvers fetch                       # merge the registry, then download store CRXs and pinned artifacts
 uc solvers list                        # catalogue, capabilities, credential requirements
 uc solvers registry --dry-run          # load, validate, and merge the external registry
 uc solvers plan --kind recaptcha --host example.com
@@ -183,9 +183,12 @@ the built-in records, so an extension can be added, updated, or removed by a pul
 instead of a rebuild. A registry record replaces a built-in record with the same slug and names
 one of three sources: `store`, a Chrome Web Store ID; `artifact`, a direct HTTPS URL with a
 pinned SHA-256; or `local`, an unpacked directory with `%USERPROFILE%` and `~` expanded at
-resolve time. The index is re-validated here, and a registry that is unreachable or invalid is
-reported while the built-in catalogue stays in place. `UC_SOLVER_REGISTRY` names the index (an
-HTTPS URL or a path) and `UC_SOLVER_REGISTRY_OFFLINE=1` skips the network.
+resolve time. `uc solvers fetch` merges the registry first, downloads a store CRX or a hosted
+artifact, and refuses artifact bytes unless they hash to the pinned digest. The REA capture
+suite ships this way from the `rea-v4.4.0` release. The index is re-validated here, and a
+registry that is unreachable or invalid is reported while the built-in catalogue stays in
+place. `UC_SOLVER_REGISTRY` names the index (an HTTPS URL or a path) and
+`UC_SOLVER_REGISTRY_OFFLINE=1` skips the network.
 
 Runtime switching needs Chrome started with `--enable-unsafe-extension-debugging`; without it the
 launch-time planner still narrows `--load-extension` to a single solver. The Python dashboard uses
