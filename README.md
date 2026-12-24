@@ -786,7 +786,7 @@ Each is recorded with its rationale in [PARITY.md](rust/PARITY.md):
 - **Google Chrome 120+** installed at a standard path; `uc chrome` reports what was found.
 - **RAM**: 4 GB minimum, 8 GB recommended; each Chrome instance uses roughly 300 MB.
 - **Invisible reCAPTCHA** can still fail on sites that detect automation.
-- **Cloudflare**: the turnstile click-through handles interstitials, not every managed challenge.
+- **Cloudflare**: the click-through covers interstitials and managed challenges, including a Turnstile widget that lives in a closed shadow root — the DOM walk cannot see into one, so the widget is located through the accessibility tree and its box model resolved from there. A challenge that still refuses after `--attempts` falls through to the next solver.
 - **Solver switching** needs Chrome launched with `--enable-unsafe-extension-debugging`; without it the launch-time planner still narrows `--load-extension` to one solver.
 - **Live model discovery** trusts a six-hour cache; a provider that changes its listing endpoint falls back to the static default with the error recorded.
 
