@@ -180,6 +180,23 @@ def test_the_strongest_judge_names_the_winning_variant():
 
 
 @pytest.mark.unit
+def test_judges_that_differ_only_in_case_are_one_candidate():
+    votes = [
+        JudgeVote("raw", "A7j5G", 0.95),
+        JudgeVote("gray", "A7j5G", 0.95),
+        JudgeVote("sharp", "A7j5G", 0.95),
+        JudgeVote("bin", "A7J5G", 0.99),
+    ]
+
+    candidates, total = LocalOcrEngine._tally(votes)
+
+    assert len(candidates) == 1
+    assert candidates[0].votes == 4
+    assert candidates[0].weight == pytest.approx(total)
+    assert candidates[0].text == "A7j5G", "the spelling the panel's weight preferred"
+
+
+@pytest.mark.unit
 def test_an_empty_panel_tally_is_no_candidates():
     assert LocalOcrEngine._tally([]) == ((), 0)
 
