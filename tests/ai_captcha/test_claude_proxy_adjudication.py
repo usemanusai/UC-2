@@ -27,6 +27,14 @@ from ai_captcha.claude_proxy_bridge import (
 from ai_captcha.ocr_engine import OcrCandidate, OcrReading, PanelOutcome
 
 
+_MODEL_LISTING = {
+    "data": [
+        {"id": "openai/gpt-oss-20b", "live_targets": 1, "priority": 90, "health": "healthy"},
+        {"id": "qwen/qwen3.8-27b", "live_targets": 1, "priority": 87, "health": "healthy"},
+    ]
+}
+
+
 class _ChatServer:
     """A proxy stand-in that records each posted body and answers with a completion."""
 
@@ -34,10 +42,20 @@ class _ChatServer:
         self.content = content
         self.status = status
         self.requests = []
+        self.model_requests = []
         server = self
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+
+            def do_GET(self):  # noqa: N802 - http.server API
+                server.model_requests.append(self.path)
+                body = json.dumps(_MODEL_LISTING).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
 
             def do_POST(self):  # noqa: N802 - http.server API
                 length = int(self.headers.get("Content-Length", "0"))

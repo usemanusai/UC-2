@@ -2621,12 +2621,7 @@ fn solver_secrets_with_catalogue() -> uc_env::solvers::SolverSecrets {
 
 /// Where the discovered model catalogue lives for this install.
 fn model_catalog_path() -> PathBuf {
-    if let Ok(path) = std::env::var(uc_core::ai_catalog::CATALOG_PATH_ENV) {
-        if !path.trim().is_empty() {
-            return PathBuf::from(path);
-        }
-    }
-    uc_env::install_root().join(uc_core::ai_catalog::CATALOG_FILE)
+    uc_core::ai_catalog::catalog_path_in(&uc_env::install_root())
 }
 
 /// Load the catalogue and, when `force` or a configured provider's entry is
@@ -4069,6 +4064,13 @@ fn captcha(action: CaptchaAction) -> Result<()> {
                 &base_url,
                 std::time::Duration::from_secs(3),
             ));
+            if healthy {
+                runtime()?.block_on(uc_captcha::proxy_bridge::refresh_proxy_catalog(
+                    &client,
+                    &base_url,
+                    &proxy_defaults().auth_token,
+                ));
+            }
             let ocr = uc_captcha::ocr::OcrConfig::from_env();
             let warm = probe.then(|| {
                 let tier = uc_captcha::ocr::LocalOcrTier::from_env();
@@ -4228,19 +4230,17 @@ fn captcha(action: CaptchaAction) -> Result<()> {
 
             let tier = uc_captcha::ocr::LocalOcrTier::from_env();
             let (keys, preferred) = resolve_ai_settings(None, None)?;
-            let (vision_client, vision_model) = match confirm_endpoint_from_env() {
-                Some((client, model)) => (client, Some(model)),
-                None => {
-                    let model = std::env::var("UC_VISION_MODEL")
-                        .ok()
-                        .filter(|model| !model.trim().is_empty())
-                        .unwrap_or(preferred);
-                    (
-                        uc_integrations::openrouter::OpenRouterClient::new(keys),
-                        (!model.trim().is_empty()).then_some(model),
-                    )
-                }
-            };
+            let (vision_client, vision_model) =
+                match runtime()?.block_on(confirm_endpoint_from_env()) {
+                    Some((client, model)) => (client, Some(model)),
+                    None => {
+                        let model = resolve_vision_model(&preferred, &keys);
+                        (
+                            uc_integrations::openrouter::OpenRouterClient::new(keys),
+                            (!model.trim().is_empty()).then_some(model),
+                        )
+                    }
+                };
             let vendor_key = api_key
                 .or_else(|| match service.as_str() {
                     "2captcha" => std::env::var("TWOCAPTCHA_API_KEY").ok(),
@@ -4720,23 +4720,64 @@ fn chat_completions_url(base: &str) -> String {
     let trimmed = base.trim().trim_end_matches('/');
     if trimmed.ends_with("/chat/completions") {
         trimmed.to_string()
+    } else if trimmed.ends_with("/v1") {
+        format!("{trimmed}/chat/completions")
     } else {
         format!("{trimmed}/v1/chat/completions")
     }
 }
 
-/// A dedicated confirmation endpoint from `UC_OCR_CONFIRM_BASE_URL` and
-/// `UC_OCR_CONFIRM_MODEL`, authenticated with `UC_OCR_CONFIRM_TOKEN`.
-fn confirm_endpoint_from_env() -> Option<(uc_integrations::openrouter::OpenRouterClient, String)> {
+/// Resolve a model for an OpenAI-compatible endpoint from its live catalogue.
+///
+/// `explicit` is an explicit pin; unset or `auto` refreshes the endpoint's
+/// `/v1/models` listing (at most once per TTL) and picks the best vision model
+/// the endpoint currently serves. Returns `None` when nothing resolves, so the
+/// caller declines instead of sending a retired id.
+async fn resolve_endpoint_model(
+    provider_id: &str,
+    base_url: &str,
+    token: &str,
+    explicit: &str,
+    http: &reqwest::Client,
+) -> Option<String> {
+    let pin = explicit.trim();
+    if !pin.is_empty() && !pin.eq_ignore_ascii_case("auto") {
+        return Some(pin.to_string());
+    }
+    let path = model_catalog_path();
+    let mut catalog = uc_core::ai_catalog::ModelCatalog::load(&path);
+    let now = uc_core::ai_catalog::unix_now();
+    let ttl = uc_core::ai_catalog::DEFAULT_TTL;
+    if catalog
+        .refresh_gateway(http, provider_id, base_url, token, now, ttl)
+        .await
+    {
+        if let Err(error) = catalog.save(&path) {
+            tracing::warn!("[AICatalog] could not persist {}: {error}", path.display());
+        }
+    }
+    let source = uc_core::ai_catalog::models_url_for_base(base_url);
+    catalog
+        .fresh_entry(provider_id, now, ttl)
+        .filter(|entry| entry.source == source)
+        .and_then(|entry| entry.best(true))
+        .map(|entry| entry.id.clone())
+}
+
+/// A dedicated confirmation endpoint from `UC_OCR_CONFIRM_BASE_URL`,
+/// authenticated with `UC_OCR_CONFIRM_TOKEN`.
+///
+/// `UC_OCR_CONFIRM_MODEL` pins the model; unset or `auto` resolves the best
+/// vision model the gateway currently serves from its `/v1/models` listing.
+/// Returns `None` when the gateway is not configured or no live vision model
+/// resolves — the solver then has nothing to confirm with and declines.
+async fn confirm_endpoint_from_env(
+) -> Option<(uc_integrations::openrouter::OpenRouterClient, String)> {
     let base_url = std::env::var("UC_OCR_CONFIRM_BASE_URL")
         .ok()?
         .trim()
         .to_string();
-    let model = std::env::var("UC_OCR_CONFIRM_MODEL")
-        .ok()?
-        .trim()
-        .to_string();
-    if base_url.is_empty() || model.is_empty() {
+    if base_url.is_empty() {
         return None;
     }
     let token = std::env::var("UC_OCR_CONFIRM_TOKEN")
@@ -4746,13 +4787,24 @@ fn confirm_endpoint_from_env() -> Option<(uc_integrations::openrouter::OpenRoute
     let keys = if token.is_empty() {
         Vec::new()
     } else {
-        vec![token]
+        vec![token.clone()]
     };
-    Some((
-        uc_integrations::openrouter::OpenRouterClient::new(keys)
-            .with_base_url(chat_completions_url(&base_url)),
-        model,
-    ))
+    let client = uc_integrations::openrouter::OpenRouterClient::new(keys)
+        .with_base_url(chat_completions_url(&base_url));
+    let explicit = std::env::var("UC_OCR_CONFIRM_MODEL").unwrap_or_default();
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .ok()?;
+    let model = resolve_endpoint_model(
+        uc_core::ai_catalog::OCR_CONFIRM_PROVIDER,
+        &base_url,
+        &token,
+        &explicit,
+        &http,
+    )
+    .await?;
+    Some((client, model))
 }
 
 impl VisionCaptchaSolver {
@@ -4785,10 +4837,13 @@ impl VisionCaptchaSolver {
         }
         let (client, model) = match &self.confirm {
             Some((client, model)) => (client, Some(model.as_str())),
-            None => (
-                &self.client,
-                (!self.model.trim().is_empty()).then_some(self.model.as_str()),
-            ),
+            None => {
+                let model = self.model.trim();
+                if model.is_empty() && self.client.byok().is_empty() {
+                    return false;
+                }
+                (&self.client, (!model.is_empty()).then_some(model))
+            }
         };
         let Ok(response) = client
             .vision(
@@ -4862,7 +4917,11 @@ impl uc_browser::account::CaptchaSolver for VisionCaptchaSolver {
                 previous.join(", ")
             ));
         }
-        let model = (!self.model.trim().is_empty()).then_some(self.model.as_str());
+        let model = self.model.trim();
+        if model.is_empty() && self.client.byok().is_empty() {
+            return None;
+        }
+        let model = (!model.is_empty()).then_some(model);
         let response = self
             .client
             .vision(
@@ -4941,7 +5000,7 @@ fn check_accounts(args: CheckArgs) -> Result<()> {
     let model = if byok.is_some() {
         String::new()
     } else {
-        vision_model(&config)
+        resolve_vision_model(&config.preferred_model, &config.openrouter_keys)
     };
     // The OCR tier is started once for the whole run: the process start and the
     // model load are the expensive part, and every account after the first would
@@ -5187,7 +5246,7 @@ impl AccountRunner for ChromeRunner {
             model: self.model.clone(),
             ocr: std::sync::Arc::clone(&self.ocr),
             require_model: ocr_require_model(),
-            confirm: confirm_endpoint_from_env(),
+            confirm: confirm_endpoint_from_env().await,
             stats: uc_reporting::global_stats(),
         };
         let mut discovery = NoDiscovery;
@@ -5311,12 +5370,48 @@ impl ProgressReporter for ConsoleReporter {
     }
 }
 
-fn vision_model(config: &AppConfig) -> String {
-    if config.preferred_model.trim().is_empty() {
-        "google/gemini-3.5-flash-lite".to_string()
-    } else {
-        config.preferred_model.clone()
+/// Resolve the vision model for the OpenRouter client from the live catalogue.
+///
+/// `UC_VISION_MODEL` and the settings document's `preferred_model` are explicit
+/// pins; otherwise the best vision model in a fresh catalogue entry for
+/// OpenRouter is used. Returns an empty string when nothing resolves, which the
+/// solver treats as "no model" and declines instead of sending a retired id.
+fn resolve_vision_model(preferred: &str, keys: &[String]) -> String {
+    let pin = std::env::var("UC_VISION_MODEL")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("auto"))
+        .or_else(|| {
+            let preferred = preferred.trim();
+            (!preferred.is_empty() && !preferred.eq_ignore_ascii_case("auto"))
+                .then(|| preferred.to_string())
+        });
+    if let Some(pin) = pin {
+        return pin;
     }
+    let provider = uc_core::ai::provider_by_id("openrouter").expect("openrouter provider");
+    let config = uc_core::ai::ByokConfig {
+        provider,
+        api_key: keys.first().cloned().unwrap_or_default(),
+        base_url: provider.default_base_url.to_string(),
+        model: "auto".to_string(),
+        api_version: None,
+        account_id: None,
+        region: None,
+    };
+    let catalog = ensure_model_catalog(false, Some(std::slice::from_ref(&config)));
+    let now = uc_core::ai_catalog::unix_now();
+    catalog
+        .resolve_discovered(
+            config.provider_id(),
+            None,
+            "",
+            true,
+            now,
+            uc_core::ai_catalog::DEFAULT_TTL,
+        )
+        .map(|resolution| resolution.model)
+        .unwrap_or_default()
 }
 
 fn locate(
@@ -6652,9 +6747,66 @@ mod tests {
             "http://127.0.0.1:16384/v1/chat/completions"
         );
         assert_eq!(
+            chat_completions_url("http://127.0.0.1:16384/v1"),
+            "http://127.0.0.1:16384/v1/chat/completions"
+        );
+        assert_eq!(
             chat_completions_url("http://127.0.0.1:16384/v1/chat/completions"),
             "http://127.0.0.1:16384/v1/chat/completions"
         );
+    }
+
+    #[tokio::test]
+    async fn resolve_endpoint_model_pins_or_discovers_a_live_vision_model() {
+        use super::resolve_endpoint_model;
+        let path = std::env::temp_dir().join(format!(
+            "uc-ai-models-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::env::set_var(uc_core::ai_catalog::CATALOG_PATH_ENV, &path);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut stream, _peer)) = listener.accept() {
+                let mut buffer = [0u8; 2048];
+                let _ = stream.read(&mut buffer);
+                let body = r#"{"data":[{"id":"openai/gpt-oss-20b","live_targets":1,"priority":90,"health":"healthy"},{"id":"qwen/qwen3.8-27b","live_targets":1,"priority":87,"health":"healthy"}]}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        let base_url = format!("http://127.0.0.1:{port}");
+        let http = reqwest::Client::new();
+        let pinned = resolve_endpoint_model(
+            uc_core::ai_catalog::OCR_CONFIRM_PROVIDER,
+            &base_url,
+            "key",
+            "pinned/model",
+            &http,
+        )
+        .await;
+        assert_eq!(pinned.as_deref(), Some("pinned/model"));
+        let discovered = resolve_endpoint_model(
+            uc_core::ai_catalog::OCR_CONFIRM_PROVIDER,
+            &base_url,
+            "key",
+            "",
+            &http,
+        )
+        .await;
+        assert_eq!(discovered.as_deref(), Some("qwen/qwen3.8-27b"));
+        std::env::remove_var(uc_core::ai_catalog::CATALOG_PATH_ENV);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("json.bak"));
     }
 
     #[test]

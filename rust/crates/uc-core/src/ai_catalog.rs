@@ -13,6 +13,15 @@
 //! 4. the provider's static default, when the catalogue is stale, missing, or the
 //!    call failed.
 //!
+//! A gateway listing (OpenProxy and similar) carries routing metadata —
+//! `live_targets`, `priority` and `health` — on each entry. When that metadata
+//! is present only ids the gateway reports as live are ranked, highest priority
+//! first, so a resolver picks a model that is actually served instead of an
+//! obscure fine-tune from the long tail. Endpoints with no static default (the
+//! CAPTCHA confirmation gateway and the local proxy) resolve through
+//! [`ModelCatalog::resolve_discovered`], which returns `None` instead of a
+//! retired id when nothing resolves.
+//!
 //! The same document is read by the Python parity layer
 //! (`engine/utils/ai_models.py`), so the dashboard and the CLI resolve the same
 //! model from the same data.
@@ -22,7 +31,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::ai::{looks_like_vision_model, AiError, ByokConfig};
+use crate::ai::{looks_like_vision_model, truncate, AiError, ByokConfig, MAX_ERROR_BODY};
 
 /// Document version written into the catalogue file.
 pub const CATALOG_VERSION: u32 = 1;
@@ -35,6 +44,15 @@ pub const CATALOG_PATH_ENV: &str = "UC_AI_MODELS_PATH";
 
 /// How long a provider's entry is trusted before a refresh is attempted.
 pub const DEFAULT_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// Catalogue provider id for the CAPTCHA confirmation gateway.
+pub const OCR_CONFIRM_PROVIDER: &str = "ocr-confirm";
+
+/// Catalogue provider id for the local Claude proxy.
+pub const CLAUDE_PROXY_PROVIDER: &str = "claude-proxy";
+
+/// Timeout for one gateway `/models` listing.
+const GATEWAY_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Model ids that are never chat or vision models, whatever their family.
 ///
@@ -78,18 +96,55 @@ pub struct ModelEntry {
     /// Whether the id looks like it accepts image input.
     #[serde(default)]
     pub vision: bool,
+    /// Live upstream targets the gateway reports for this id, when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_targets: Option<u32>,
+    /// Gateway routing priority, higher first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i32>,
+    /// Gateway health label (`healthy`, `degraded`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<String>,
 }
 
 impl ModelEntry {
     /// Build an entry, deriving the vision flag from the id.
     pub fn new(id: impl Into<String>, created: Option<i64>) -> Self {
+        Self::listed(id, created, None, None, None)
+    }
+
+    /// Build an entry from a gateway listing, keeping its routing metadata.
+    pub fn listed(
+        id: impl Into<String>,
+        created: Option<i64>,
+        live_targets: Option<u32>,
+        priority: Option<i32>,
+        health: Option<String>,
+    ) -> Self {
         let id = id.into();
         let vision = looks_like_vision_model(&id);
         ModelEntry {
             id,
             created,
             vision,
+            live_targets,
+            priority,
+            health,
         }
+    }
+
+    /// Whether a gateway listing reports this id as currently servable.
+    pub fn is_live(&self) -> bool {
+        if self.live_targets.unwrap_or(0) == 0 {
+            return false;
+        }
+        !matches!(
+            self.health
+                .as_deref()
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("degraded" | "down" | "unhealthy" | "offline")
+        )
     }
 }
 
@@ -316,6 +371,87 @@ impl ModelCatalog {
         }
     }
 
+    /// Refresh one gateway entry from `{base_url}/v1/models`.
+    ///
+    /// The listing is parsed with its routing metadata (`live_targets`,
+    /// `priority`, `health`) so ranking prefers ids that are actually served. A
+    /// fresh entry whose `source` matches the endpoint is left alone; a failed
+    /// refresh keeps the previous models for the same endpoint and records the
+    /// error. Returns `true` when the entry was fetched.
+    pub async fn refresh_gateway(
+        &mut self,
+        http: &reqwest::Client,
+        provider_id: &str,
+        base_url: &str,
+        token: &str,
+        now: i64,
+        ttl: Duration,
+    ) -> bool {
+        let url = models_url_for_base(base_url);
+        if let Some(entry) = self.entry(provider_id) {
+            if entry.is_fresh(now, ttl) && entry.source == url {
+                return false;
+            }
+        }
+        let previous = self
+            .entry(provider_id)
+            .filter(|entry| entry.source == url)
+            .cloned();
+        let mut request = http.get(&url).timeout(GATEWAY_TIMEOUT);
+        if !token.trim().is_empty() {
+            request = request.header("authorization", format!("Bearer {}", token.trim()));
+        }
+        let result = async {
+            let response = request.send().await.map_err(AiError::Http)?;
+            let status = response.status();
+            let body = response.text().await.map_err(AiError::Http)?;
+            if !status.is_success() {
+                return Err(AiError::Status {
+                    provider: "gateway",
+                    status: status.as_u16(),
+                    body: truncate(&body, MAX_ERROR_BODY),
+                });
+            }
+            let value: serde_json::Value = serde_json::from_str(&body)?;
+            Ok::<_, AiError>(parse_listing(&value))
+        }
+        .await;
+        match result {
+            Ok(entries) => {
+                let mut entries: Vec<ModelEntry> = entries
+                    .into_iter()
+                    .filter(|entry| is_chat_model(&entry.id))
+                    .collect();
+                entries.sort_by(|left, right| left.id.cmp(&right.id));
+                entries.dedup_by(|left, right| left.id == right.id);
+                entries = rank_models(&entries, false).into_iter().cloned().collect();
+                self.set(ProviderModels {
+                    provider: provider_id.to_string(),
+                    fetched_at: now,
+                    source: url,
+                    models: entries,
+                    error: None,
+                });
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "[AICatalog] {provider_id} gateway discovery failed: {}",
+                    summarise(&error, token)
+                );
+                let mut entry = previous.unwrap_or(ProviderModels {
+                    provider: provider_id.to_string(),
+                    fetched_at: now,
+                    source: url,
+                    models: Vec::new(),
+                    error: None,
+                });
+                entry.error = Some(summarise(&error, token));
+                self.set(entry);
+            }
+        }
+        true
+    }
+
     /// Insert or replace one provider entry.
     pub fn set(&mut self, entry: ProviderModels) {
         match self
@@ -373,26 +509,69 @@ impl ModelCatalog {
             source: ModelSource::Default,
         }
     }
+
+    /// Resolve a model for `provider_id` from a fresh catalogue entry.
+    ///
+    /// Precedence: an explicit pin (non-empty, not `auto`), then `configured`
+    /// (non-empty, not `auto`), then the best model in a fresh entry. Returns
+    /// `None` when no model resolves — callers with no static default decline
+    /// instead of sending a retired id.
+    pub fn resolve_discovered(
+        &self,
+        provider_id: &str,
+        explicit: Option<&str>,
+        configured: &str,
+        vision_required: bool,
+        now: i64,
+        ttl: Duration,
+    ) -> Option<Resolution> {
+        if let Some(model) = explicit.map(str::trim).filter(|model| !model.is_empty()) {
+            if !model.eq_ignore_ascii_case("auto") {
+                return Some(Resolution {
+                    model: model.to_string(),
+                    source: ModelSource::Explicit,
+                });
+            }
+        }
+        let configured = configured.trim();
+        if !configured.is_empty() && !configured.eq_ignore_ascii_case("auto") {
+            return Some(Resolution {
+                model: configured.to_string(),
+                source: ModelSource::Environment,
+            });
+        }
+        let entry = self.fresh_entry(provider_id, now, ttl)?;
+        let best = entry.best(vision_required)?;
+        Some(Resolution {
+            model: best.id.clone(),
+            source: ModelSource::Discovered,
+        })
+    }
 }
 
 /// Rank entries best-first for a caller that needs (or does not need) vision.
 ///
 /// The order is total and independent of the provider's own ordering: non-chat
 /// families are removed, vision-capable entries come first when `vision_required`,
-/// then newer version tuples, then the longer id (a more specific variant), then
-/// the id itself. Two runs over the same list always produce the same winner.
+/// gateway priority when the listing reports it, then newer version tuples, then
+/// the longer id (a more specific variant), then the id itself. A gateway
+/// listing keeps only the ids it reports as live. Two runs over the same list
+/// always produce the same winner.
 pub fn rank_models(models: &[ModelEntry], vision_required: bool) -> Vec<&ModelEntry> {
+    let gateway_listing = models.iter().any(|entry| entry.live_targets.is_some());
     let mut candidates: Vec<&ModelEntry> = models
         .iter()
         .filter(|entry| is_chat_model(&entry.id))
         .filter(|entry| !vision_required || entry.vision)
+        .filter(|entry| !gateway_listing || entry.is_live())
         .collect();
     candidates.sort_by(|left, right| {
         let left_key = RankKey::of(left);
         let right_key = RankKey::of(right);
         right_key
-            .version
-            .cmp(&left_key.version)
+            .priority
+            .cmp(&left_key.priority)
+            .then_with(|| right_key.version.cmp(&left_key.version))
             .then_with(|| right_key.specificity.cmp(&left_key.specificity))
             .then_with(|| left.id.cmp(&right.id))
     });
@@ -411,7 +590,67 @@ pub fn is_chat_model(id: &str) -> bool {
         .any(|marker| lowered.contains(marker))
 }
 
+/// Catalogue path for a caller that knows its install root.
+pub fn catalog_path_in(root: &Path) -> PathBuf {
+    if let Ok(path) = std::env::var(CATALOG_PATH_ENV) {
+        if !path.trim().is_empty() {
+            return PathBuf::from(path);
+        }
+    }
+    root.join(CATALOG_FILE)
+}
+
+/// Listing endpoint for an OpenAI-compatible base URL or full chat endpoint.
+pub fn models_url_for_base(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if let Some(prefix) = trimmed.strip_suffix("/chat/completions") {
+        return format!("{prefix}/models");
+    }
+    if trimmed.ends_with("/v1") {
+        return format!("{trimmed}/models");
+    }
+    format!("{trimmed}/v1/models")
+}
+
+/// Parse an OpenAI-style `/models` payload, keeping gateway metadata when present.
+pub fn parse_listing(value: &serde_json::Value) -> Vec<ModelEntry> {
+    let Some(items) = value.get("data").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    for item in items {
+        let Some(id) = item.get("id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        let created = item.get("created").and_then(serde_json::Value::as_i64);
+        let live_targets = item
+            .get("live_targets")
+            .and_then(serde_json::Value::as_u64)
+            .map(|value| value as u32);
+        let priority = item
+            .get("priority")
+            .and_then(serde_json::Value::as_i64)
+            .map(|value| value as i32);
+        let health = item
+            .get("health")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
+        entries.push(ModelEntry::listed(
+            id,
+            created,
+            live_targets,
+            priority,
+            health,
+        ));
+    }
+    entries
+}
+
 struct RankKey {
+    priority: i32,
     version: Vec<u32>,
     specificity: usize,
 }
@@ -419,6 +658,7 @@ struct RankKey {
 impl RankKey {
     fn of(entry: &ModelEntry) -> Self {
         RankKey {
+            priority: entry.priority.unwrap_or(i32::MIN),
             version: version_tuple(&entry.id),
             specificity: entry.id.len(),
         }
@@ -878,5 +1118,218 @@ mod tests {
         let entry = catalog.entry("bedrock").expect("entry");
         assert!(entry.error.is_some());
         assert!(entry.models.is_empty());
+    }
+
+    #[test]
+    fn gateway_ranking_prefers_live_vision_models_by_priority() {
+        let models = vec![
+            ModelEntry::listed(
+                "obscure/fine-tune-9",
+                None,
+                Some(0),
+                Some(99),
+                Some("healthy".to_string()),
+            ),
+            ModelEntry::listed(
+                "openai/gpt-oss-20b",
+                None,
+                Some(1),
+                Some(90),
+                Some("healthy".to_string()),
+            ),
+            ModelEntry::listed(
+                "qwen/qwen3.8-27b",
+                None,
+                Some(1),
+                Some(87),
+                Some("healthy".to_string()),
+            ),
+            ModelEntry::listed(
+                "gemini-4-carbon",
+                None,
+                Some(1),
+                Some(30),
+                Some("healthy".to_string()),
+            ),
+            ModelEntry::listed(
+                "degraded/model",
+                None,
+                Some(1),
+                Some(95),
+                Some("degraded".to_string()),
+            ),
+            ModelEntry::listed("tier1/model", None, None, None, Some("healthy".to_string())),
+        ];
+        let ranked = rank_models(&models, true);
+        assert_eq!(
+            ids(&ranked),
+            vec!["qwen/qwen3.8-27b", "gemini-4-carbon"],
+            "only live vision models survive, highest priority first"
+        );
+    }
+
+    #[test]
+    fn parse_listing_keeps_gateway_metadata() {
+        let payload: serde_json::Value = serde_json::from_str(
+            r#"{"data":[
+                {"id":"qwen/qwen3.8-27b","created":123,"live_targets":1,"priority":87,"health":"healthy"},
+                {"id":"tier1/model","tier":"tier1"}
+            ]}"#,
+        )
+        .expect("payload");
+        let entries = parse_listing(&payload);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].id, "qwen/qwen3.8-27b");
+        assert_eq!(entries[0].created, Some(123));
+        assert_eq!(entries[0].live_targets, Some(1));
+        assert_eq!(entries[0].priority, Some(87));
+        assert_eq!(entries[0].health.as_deref(), Some("healthy"));
+        assert!(entries[0].vision);
+        assert_eq!(entries[1].live_targets, None);
+        assert!(!entries[1].vision);
+    }
+
+    #[test]
+    fn models_url_for_base_accepts_a_base_or_full_endpoint() {
+        assert_eq!(
+            models_url_for_base("http://127.0.0.1:16384"),
+            "http://127.0.0.1:16384/v1/models"
+        );
+        assert_eq!(
+            models_url_for_base("http://127.0.0.1:16384/"),
+            "http://127.0.0.1:16384/v1/models"
+        );
+        assert_eq!(
+            models_url_for_base("http://127.0.0.1:16384/v1"),
+            "http://127.0.0.1:16384/v1/models"
+        );
+        assert_eq!(
+            models_url_for_base("http://127.0.0.1:16384/v1/chat/completions"),
+            "http://127.0.0.1:16384/v1/models"
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_gateway_stores_live_models_and_skips_fresh_entries() {
+        let base_url = serve_once(
+            r#"{"data":[
+                {"id":"openai/gpt-oss-20b","live_targets":1,"priority":90,"health":"healthy"},
+                {"id":"qwen/qwen3.8-27b","live_targets":1,"priority":87,"health":"healthy"},
+                {"id":"tier1/model","tier":"tier1","health":"healthy"}
+            ]}"#,
+            200,
+        );
+        let base = base_url.trim_end_matches("/v1/chat/completions");
+        let http = reqwest::Client::new();
+        let mut catalog = ModelCatalog::default();
+        assert!(
+            catalog
+                .refresh_gateway(&http, OCR_CONFIRM_PROVIDER, base, "key", 5_000, DEFAULT_TTL)
+                .await
+        );
+        let entry = catalog.entry(OCR_CONFIRM_PROVIDER).expect("entry");
+        assert!(entry.error.is_none(), "unexpected error: {:?}", entry.error);
+        assert_eq!(entry.source, format!("{base}/v1/models"));
+        let ranked: Vec<&str> = entry.models.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(ranked, vec!["openai/gpt-oss-20b", "qwen/qwen3.8-27b"]);
+        assert!(
+            !catalog
+                .refresh_gateway(&http, OCR_CONFIRM_PROVIDER, base, "key", 5_010, DEFAULT_TTL)
+                .await,
+            "a fresh entry for the same endpoint is not fetched again"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_gateway_refresh_keeps_the_previous_models() {
+        let base_url = serve_once(r#"{"error":"unauthorized"}"#, 401);
+        let base = base_url.trim_end_matches("/v1/chat/completions");
+        let http = reqwest::Client::new();
+        let mut catalog = ModelCatalog::default();
+        catalog.set(ProviderModels {
+            provider: OCR_CONFIRM_PROVIDER.to_string(),
+            fetched_at: 1,
+            source: format!("{base}/v1/models"),
+            models: vec![entry("qwen/qwen3.8-27b")],
+            error: None,
+        });
+        catalog
+            .refresh_gateway(
+                &http,
+                OCR_CONFIRM_PROVIDER,
+                base,
+                "key",
+                100_000,
+                DEFAULT_TTL,
+            )
+            .await;
+        let entry = catalog.entry(OCR_CONFIRM_PROVIDER).expect("entry");
+        assert!(entry.error.is_some());
+        assert_eq!(
+            entry.models.first().map(|model| model.id.as_str()),
+            Some("qwen/qwen3.8-27b")
+        );
+        assert_eq!(entry.fetched_at, 1);
+    }
+
+    #[test]
+    fn resolve_discovered_returns_none_without_a_fresh_entry() {
+        let catalog = ModelCatalog::default();
+        assert!(catalog
+            .resolve_discovered(OCR_CONFIRM_PROVIDER, None, "", true, 1_000, DEFAULT_TTL)
+            .is_none());
+    }
+
+    #[test]
+    fn resolve_discovered_prefers_explicit_and_configured_pins() {
+        let mut catalog = ModelCatalog::default();
+        catalog.set(ProviderModels {
+            provider: OCR_CONFIRM_PROVIDER.to_string(),
+            fetched_at: 1_000,
+            source: "http://127.0.0.1:16384/v1/models".to_string(),
+            models: vec![ModelEntry::listed(
+                "qwen/qwen3.8-27b",
+                None,
+                Some(1),
+                Some(87),
+                Some("healthy".to_string()),
+            )],
+            error: None,
+        });
+        let explicit = catalog
+            .resolve_discovered(
+                OCR_CONFIRM_PROVIDER,
+                Some("pinned/model"),
+                "",
+                true,
+                1_010,
+                DEFAULT_TTL,
+            )
+            .expect("explicit");
+        assert_eq!(explicit.model, "pinned/model");
+        assert_eq!(explicit.source, ModelSource::Explicit);
+
+        let configured = catalog
+            .resolve_discovered(
+                OCR_CONFIRM_PROVIDER,
+                None,
+                "env/model",
+                true,
+                1_010,
+                DEFAULT_TTL,
+            )
+            .expect("configured");
+        assert_eq!(configured.model, "env/model");
+        assert_eq!(configured.source, ModelSource::Environment);
+
+        let discovered = catalog
+            .resolve_discovered(OCR_CONFIRM_PROVIDER, None, "", true, 1_010, DEFAULT_TTL)
+            .expect("discovered");
+        assert_eq!(discovered.model, "qwen/qwen3.8-27b");
+        assert_eq!(discovered.source, ModelSource::Discovered);
+
+        assert!(catalog
+            .resolve_discovered(OCR_CONFIRM_PROVIDER, None, "", true, 100_000, DEFAULT_TTL)
+            .is_none());
     }
 }
