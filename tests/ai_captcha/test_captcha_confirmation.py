@@ -50,6 +50,7 @@ class _ChatServer:
         self.content = content
         self.status = status
         self.requests = []
+        self.headers = []
         server = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -57,6 +58,7 @@ class _ChatServer:
 
             def do_POST(self):  # noqa: N802 - http.server API
                 length = int(self.headers.get("Content-Length", "0"))
+                server.headers.append(dict(self.headers))
                 server.requests.append(json.loads(self.rfile.read(length) or b"{}"))
                 body = json.dumps({"choices": [{"message": {"content": server.content}}]}).encode()
                 self.send_response(server.status)
@@ -131,6 +133,25 @@ def test_nothing_to_confirm_means_no_call():
         assert confirm_with_model(b"", "K7XQ2", base_url=server.url) is None
 
     assert server.requests == []
+
+
+@pytest.mark.unit
+def test_the_confirmation_uses_the_benchmarked_model_by_default():
+    assert bridge._CONFIRM_DEFAULT_MODEL == "Hassim-Sellata/Qwen3.8-27B-OBLITERATED"
+    with _ChatServer("K7XQ2") as server:
+        assert confirm_with_model(b"\x89PNG", "K7XQ2", base_url=server.url) is True
+
+    assert server.requests[0]["model"] == bridge._CONFIRM_DEFAULT_MODEL
+
+
+@pytest.mark.unit
+def test_the_confirmation_endpoint_and_token_can_be_pointed_elsewhere(monkeypatch):
+    with _ChatServer("K7XQ2") as server:
+        monkeypatch.setattr(bridge, "_CONFIRM_DEFAULT_URL", server.url)
+        monkeypatch.setattr(bridge, "_CONFIRM_DEFAULT_TOKEN", "gateway-key")
+        assert confirm_with_model(b"\x89PNG", "K7XQ2") is True
+
+    assert server.headers[0]["Authorization"] == "Bearer gateway-key"
 
 
 # ── The mode ────────────────────────────────────────────────────────────────

@@ -4375,6 +4375,11 @@ struct VisionCaptchaSolver {
     /// restores the plain tier order. Without credentials there is nothing to
     /// confirm with, so the strict panel stays the last word.
     require_model: bool,
+    /// Dedicated confirmation endpoint and model, when `UC_OCR_CONFIRM_BASE_URL`
+    /// and `UC_OCR_CONFIRM_MODEL` are set (e.g. the OpenProxy gateway serving
+    /// the abliterated Qwen3.8-27B that won the benchmark). `None` uses the
+    /// vision client and model above.
+    confirm: Option<(uc_integrations::openrouter::OpenRouterClient, String)>,
     /// Store the local tier's attempts are recorded in.
     ///
     /// Injected rather than reached for, so a test can point it at a scratch
@@ -4396,7 +4401,41 @@ fn ocr_require_model() -> bool {
     }
 }
 
+/// A dedicated confirmation endpoint from `UC_OCR_CONFIRM_BASE_URL` and
+/// `UC_OCR_CONFIRM_MODEL`, authenticated with `UC_OCR_CONFIRM_TOKEN`.
+fn confirm_endpoint_from_env() -> Option<(uc_integrations::openrouter::OpenRouterClient, String)> {
+    let base_url = std::env::var("UC_OCR_CONFIRM_BASE_URL")
+        .ok()?
+        .trim()
+        .to_string();
+    let model = std::env::var("UC_OCR_CONFIRM_MODEL")
+        .ok()?
+        .trim()
+        .to_string();
+    if base_url.is_empty() || model.is_empty() {
+        return None;
+    }
+    let token = std::env::var("UC_OCR_CONFIRM_TOKEN")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let keys = if token.is_empty() {
+        Vec::new()
+    } else {
+        vec![token]
+    };
+    Some((
+        uc_integrations::openrouter::OpenRouterClient::new(keys).with_base_url(base_url),
+        model,
+    ))
+}
+
 impl VisionCaptchaSolver {
+    /// Whether a model is available to confirm an OCR answer with.
+    fn can_confirm(&self) -> bool {
+        self.confirm.is_some() || self.client.has_credentials()
+    }
+
     /// Ask the model to read the image independently and compare its reading
     /// with the OCR answer, ignoring case and non-alphanumerics.
     ///
@@ -4419,9 +4458,14 @@ impl VisionCaptchaSolver {
                 previous.join(", ")
             ));
         }
-        let model = (!self.model.trim().is_empty()).then_some(self.model.as_str());
-        let Ok(response) = self
-            .client
+        let (client, model) = match &self.confirm {
+            Some((client, model)) => (client, Some(model.as_str())),
+            None => (
+                &self.client,
+                (!self.model.trim().is_empty()).then_some(self.model.as_str()),
+            ),
+        };
+        let Ok(response) = client
             .vision(
                 &prompt,
                 &uc_browser::page::base64_encode(image_png),
@@ -4449,7 +4493,7 @@ impl uc_browser::account::CaptchaSolver for VisionCaptchaSolver {
         self.stats
             .record_attempt("local-ocr", local.is_some(), elapsed);
         if let Some(answer) = local {
-            if !self.require_model || !self.client.has_credentials() {
+            if !self.require_model || !self.can_confirm() {
                 tracing::info!("[Captcha] solved locally by OCR: {answer}");
                 return Some(answer);
             }
@@ -4818,6 +4862,7 @@ impl AccountRunner for ChromeRunner {
             model: self.model.clone(),
             ocr: std::sync::Arc::clone(&self.ocr),
             require_model: ocr_require_model(),
+            confirm: confirm_endpoint_from_env(),
             stats: uc_reporting::global_stats(),
         };
         let mut discovery = NoDiscovery;

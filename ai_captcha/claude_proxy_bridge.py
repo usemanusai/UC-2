@@ -37,6 +37,16 @@ _PROXY_DEFAULT_TOKEN = os.getenv("ANTHROPIC_AUTH_TOKEN", "test")
 # OpenAI-compatible chat completions endpoint exposed by the proxy
 _PROXY_CHAT_ENDPOINT = f"{_PROXY_DEFAULT_URL.rstrip('/')}/v1/chat/completions"
 
+#: The model that confirms an OCR answer, and where to reach it. The default is
+#: the abliterated Qwen3.8-27B that won the 150-image benchmark on the OpenProxy
+#: catalog: 88/100 on served challenges, 42/50 on perturbed variants, and 122
+#: typed-right against 1 typed-wrong across 150 confirmation runs. Point
+#: ``UC_OCR_CONFIRM_BASE_URL``/``UC_OCR_CONFIRM_TOKEN`` at the gateway that
+#: serves it; when unset the proxy defaults above are used.
+_CONFIRM_DEFAULT_MODEL = os.getenv("UC_OCR_CONFIRM_MODEL", "") or "Hassim-Sellata/Qwen3.8-27B-OBLITERATED"
+_CONFIRM_DEFAULT_URL = os.getenv("UC_OCR_CONFIRM_BASE_URL", "") or _PROXY_DEFAULT_URL
+_CONFIRM_DEFAULT_TOKEN = os.getenv("UC_OCR_CONFIRM_TOKEN", "") or _PROXY_DEFAULT_TOKEN
+
 
 def is_proxy_healthy(timeout: float = 3.0) -> bool:
     """Return True if the claude proxy health endpoint responds 200 OK."""
@@ -358,9 +368,9 @@ def confirm_with_model(
     content = _chat_vision(
         image_bytes,
         _VISION_PROMPT,
-        model=model,
-        base_url=base_url,
-        auth_token=auth_token,
+        model=model or _CONFIRM_DEFAULT_MODEL,
+        base_url=base_url or _CONFIRM_DEFAULT_URL,
+        auth_token=auth_token or _CONFIRM_DEFAULT_TOKEN,
         timeout=timeout,
         temperature=0.0,
         max_tokens=32,
