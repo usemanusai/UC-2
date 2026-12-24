@@ -316,8 +316,42 @@ pub fn bridge_expression(command: &str, timeout_ms: u64) -> String {
 
 /// [`bridge_expression`] with the `force` flag the live feed understands.
 pub fn bridge_expression_with(command: &str, force: bool, timeout_ms: u64) -> String {
+    bridge_expression_with_payload(command, &json!({ "force": force }), timeout_ms)
+}
+
+/// [`bridge_expression`] with extra fields merged into the posted message.
+///
+/// Keys the bridge owns (`source`, `type`, `command`, `requestId`) are dropped
+/// from `extra`, so a caller cannot overwrite the envelope it is posting into.
+pub fn bridge_expression_with_payload(command: &str, extra: &Value, timeout_ms: u64) -> String {
     let command = serde_json::to_string(command).unwrap_or_else(|_| "\"\"".to_string());
-    let force = if force { "true" } else { "false" };
+    let mut fields: Vec<String> = Vec::new();
+    if let Value::Object(map) = extra {
+        for (key, value) in map {
+            if matches!(key.as_str(), "source" | "type" | "command" | "requestId") {
+                continue;
+            }
+            let encoded_key = if key.chars().enumerate().all(|(index, ch)| {
+                if index == 0 {
+                    ch.is_ascii_alphabetic() || ch == '_' || ch == '$'
+                } else {
+                    ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'
+                }
+            }) && !key.is_empty()
+            {
+                key.clone()
+            } else {
+                serde_json::to_string(key).unwrap_or_default()
+            };
+            fields.push(format!("{encoded_key}: {value}"));
+        }
+    }
+    fields.sort();
+    let extra = if fields.is_empty() {
+        String::new()
+    } else {
+        format!(", {}", fields.join(", "))
+    };
     format!(
         r#"new Promise((resolve) => {{
   const requestId = "uc_" + Date.now() + "_" + Math.random().toString(36).slice(2);
@@ -335,7 +369,7 @@ pub fn bridge_expression_with(command: &str, force: bool, timeout_ms: u64) -> St
     resolve({{ ok: data.success !== false, error: data.error || null, payload: data }});
   }}
   window.addEventListener("message", onMessage);
-  window.postMessage({{ source: "uc-validator", type: "REA_UC_COMMAND", command: {command}, requestId, force: {force} }}, "*");
+  window.postMessage({{ source: "uc-validator", type: "REA_UC_COMMAND", command: {command}, requestId{extra} }}, "*");
 }})"#
     )
 }
@@ -358,7 +392,25 @@ async fn run_command_with(
     timeout_ms: u64,
     attempts: u32,
 ) -> BrowserResult<Value> {
-    let expression = bridge_expression_with(command, force, timeout_ms);
+    run_command_with_payload(
+        cdp,
+        command,
+        &json!({ "force": force }),
+        timeout_ms,
+        attempts,
+    )
+    .await
+}
+
+/// [`run_command`] with extra fields merged into the posted message.
+async fn run_command_with_payload(
+    cdp: &mut CdpSession,
+    command: &str,
+    extra: &Value,
+    timeout_ms: u64,
+    attempts: u32,
+) -> BrowserResult<Value> {
+    let expression = bridge_expression_with_payload(command, extra, timeout_ms);
     let mut last_error = String::from("bridge did not run");
     for attempt in 1..=attempts.max(1) {
         match cdp.evaluate(&expression, true).await {
@@ -667,6 +719,552 @@ pub async fn capture_page_evidence(cdp: &mut CdpSession) -> BrowserResult<ReaPag
     })
 }
 
+/// The page's own HTML, bounded by the extension and digested here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReaHtmlCapture {
+    /// `documentElement.innerHTML`, clipped to the requested cap.
+    pub inner_html: String,
+    /// `documentElement.outerHTML`, clipped to the requested cap.
+    pub outer_html: String,
+    /// True length of the inner HTML before clipping.
+    pub inner_html_length: u64,
+    /// True length of the outer HTML before clipping.
+    pub outer_html_length: u64,
+    /// Whether either string was clipped.
+    pub truncated: bool,
+    /// SHA-256 of the returned outer HTML, hex encoded.
+    pub sha256: String,
+}
+
+impl ReaHtmlCapture {
+    /// True when the returned HTML is the whole document.
+    pub fn is_complete(&self) -> bool {
+        !self.truncated
+    }
+
+    fn from_json(value: &Value) -> Self {
+        ReaHtmlCapture {
+            inner_html: string_field(value, "innerHTML").unwrap_or_default(),
+            outer_html: string_field(value, "outerHTML").unwrap_or_default(),
+            inner_html_length: value
+                .get("innerHTMLLength")
+                .and_then(Value::as_u64)
+                .unwrap_or_default(),
+            outer_html_length: value
+                .get("outerHTMLLength")
+                .and_then(Value::as_u64)
+                .unwrap_or_default(),
+            truncated: value
+                .get("truncated")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            sha256: string_field(value, "sha256").unwrap_or_default(),
+        }
+    }
+}
+
+/// The page's visible text, bounded by the extension.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReaPageText {
+    /// `body.innerText`, clipped to the requested cap.
+    pub inner_text: String,
+    /// True length of `innerText` before clipping.
+    pub inner_text_length: u64,
+    /// Length of `body.textContent`.
+    pub text_content_length: u64,
+    /// Whether the returned text was clipped.
+    pub truncated: bool,
+}
+
+impl ReaPageText {
+    fn from_json(value: &Value) -> Self {
+        ReaPageText {
+            inner_text: string_field(value, "innerText").unwrap_or_default(),
+            inner_text_length: value
+                .get("innerTextLength")
+                .and_then(Value::as_u64)
+                .unwrap_or_default(),
+            text_content_length: value
+                .get("textContentLength")
+                .and_then(Value::as_u64)
+                .unwrap_or_default(),
+            truncated: value
+                .get("truncated")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }
+    }
+}
+
+/// One field inside a form. Values are never read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReaFormField {
+    /// Element tag name.
+    pub tag: String,
+    /// `type` attribute, when present.
+    pub input_type: Option<String>,
+    /// `name` attribute, when present.
+    pub name: Option<String>,
+    /// `autocomplete` attribute, when present.
+    pub autocomplete: Option<String>,
+    /// Whether the field is required.
+    pub required: bool,
+    /// Whether the field is disabled.
+    pub disabled: bool,
+    /// Selector for this field.
+    pub selector: String,
+}
+
+impl ReaFormField {
+    fn from_json(value: &Value) -> Option<Self> {
+        Some(ReaFormField {
+            tag: string_field(value, "tag")?,
+            input_type: string_field(value, "type"),
+            name: string_field(value, "name"),
+            autocomplete: string_field(value, "autocomplete"),
+            required: value
+                .get("required")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            disabled: value
+                .get("disabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            selector: string_field(value, "selector").unwrap_or_default(),
+        })
+    }
+}
+
+/// One form on the page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReaFormSummary {
+    /// Selector for the form element.
+    pub selector: String,
+    /// `id` attribute, when present.
+    pub id: Option<String>,
+    /// `action` attribute, empty when absent.
+    pub action: String,
+    /// `method` attribute, lowercased, `get` when absent.
+    pub method: String,
+    /// Number of controls the form holds, including any beyond `fields`.
+    pub field_count: u64,
+    /// The controls, bounded by the requested list cap.
+    pub fields: Vec<ReaFormField>,
+}
+
+impl ReaFormSummary {
+    fn from_json(value: &Value) -> Option<Self> {
+        Some(ReaFormSummary {
+            selector: string_field(value, "selector")?,
+            id: string_field(value, "id"),
+            action: string_field(value, "action").unwrap_or_default(),
+            method: string_field(value, "method").unwrap_or_else(|| "get".to_string()),
+            field_count: value
+                .get("fieldCount")
+                .and_then(Value::as_u64)
+                .unwrap_or_default(),
+            fields: value
+                .get("fields")
+                .and_then(Value::as_array)
+                .map(|items| items.iter().filter_map(ReaFormField::from_json).collect())
+                .unwrap_or_default(),
+        })
+    }
+}
+
+/// What the page says about itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReaPageMeta {
+    /// `meta[name=description]`.
+    pub description: Option<String>,
+    /// `link[rel=canonical]`.
+    pub canonical: Option<String>,
+    /// `meta[name=generator]`.
+    pub generator: Option<String>,
+    /// `meta[property="og:title"]`.
+    pub og_title: Option<String>,
+    /// `meta[property="og:type"]`.
+    pub og_type: Option<String>,
+    /// `meta[name=viewport]`.
+    pub viewport: Option<String>,
+    /// Names of CSRF-bearing meta tags and hidden inputs. Never their values.
+    pub csrf_field_names: Vec<String>,
+}
+
+impl ReaPageMeta {
+    fn from_json(value: &Value) -> Self {
+        ReaPageMeta {
+            description: string_field(value, "description"),
+            canonical: string_field(value, "canonical"),
+            generator: string_field(value, "generator"),
+            og_title: string_field(value, "ogTitle"),
+            og_type: string_field(value, "ogType"),
+            viewport: string_field(value, "viewport"),
+            csrf_field_names: string_list(value, "csrfFieldNames"),
+        }
+    }
+}
+
+/// Outbound links on the page.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReaLinkSummary {
+    /// Every anchor with an `href`.
+    pub total: u64,
+    /// Anchors pointing at another host.
+    pub external: u64,
+    /// A bounded sample of the external hrefs.
+    pub sample: Vec<String>,
+}
+
+/// Scripts the page loads.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReaScriptSummary {
+    /// Every `script[src]`.
+    pub total: u64,
+    /// Distinct hosts the scripts come from.
+    pub external_hosts: Vec<String>,
+}
+
+/// Frames the page embeds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReaFrameSummary {
+    /// Every `iframe`, including ones without a `src`.
+    pub total: u64,
+    /// The `src` of each frame that has one.
+    pub srcs: Vec<String>,
+}
+
+/// Storage key names and sizes. Values are never read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReaStorageSummary {
+    /// `localStorage` key names.
+    pub local_keys: Vec<String>,
+    /// `sessionStorage` key names.
+    pub session_keys: Vec<String>,
+    /// Total `localStorage` characters, keys and values.
+    pub local_bytes: u64,
+    /// Total `sessionStorage` characters, keys and values.
+    pub session_bytes: u64,
+    /// False when the page denies storage access.
+    pub available: bool,
+}
+
+/// One tag and how often it appears.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReaTagCount {
+    /// Lowercased tag name.
+    pub tag: String,
+    /// Number of elements with that tag.
+    pub count: u64,
+}
+
+/// Shape of the document.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReaDomSummary {
+    /// Every element in the document.
+    pub element_count: u64,
+    /// Deepest element nesting.
+    pub max_depth: u64,
+    /// Elements carrying an open shadow root.
+    pub shadow_roots: u64,
+    /// The most common tags, most frequent first.
+    pub top_tags: Vec<ReaTagCount>,
+}
+
+/// A coarse read on whether the session looks authenticated.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReaPostLoginVerdict {
+    /// True when a positive signal fired and no password field is present.
+    pub authenticated: bool,
+    /// Which signals fired.
+    pub signals: Vec<String>,
+    /// Whether a password field is still on the page.
+    pub has_password_field: bool,
+}
+
+/// Everything one page snapshot reports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReaPageSnapshot {
+    /// Page URL when captured.
+    pub url: String,
+    /// Page title when captured.
+    pub title: String,
+    /// `document.readyState` when captured.
+    pub ready_state: String,
+    /// When the extension took the snapshot, in epoch milliseconds.
+    pub captured_at: u64,
+    /// Whether the page was inside the scope UC wrote.
+    pub in_scope: bool,
+    /// The page's HTML.
+    pub html: ReaHtmlCapture,
+    /// The page's visible text.
+    pub text: ReaPageText,
+    /// Every form on the page.
+    pub forms: Vec<ReaFormSummary>,
+    /// What the page says about itself.
+    pub meta: ReaPageMeta,
+    /// Outbound links.
+    pub links: ReaLinkSummary,
+    /// Loaded scripts.
+    pub scripts: ReaScriptSummary,
+    /// Embedded frames.
+    pub frames: ReaFrameSummary,
+    /// Storage key names and sizes.
+    pub storage: ReaStorageSummary,
+    /// Cookie names. Never values.
+    pub cookie_names: Vec<String>,
+    /// Shape of the document.
+    pub dom: ReaDomSummary,
+    /// Hosts the page fetched resources from.
+    pub resource_hosts: Vec<String>,
+    /// Whether the session looks authenticated.
+    pub post_login: ReaPostLoginVerdict,
+}
+
+impl ReaPageSnapshot {
+    /// Serialise for a tool result.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "url": self.url,
+            "title": self.title,
+            "ready_state": self.ready_state,
+            "captured_at": self.captured_at,
+            "in_scope": self.in_scope,
+            "html": self.html,
+            "text": self.text,
+            "forms": self.forms,
+            "meta": self.meta,
+            "links": self.links,
+            "scripts": self.scripts,
+            "frames": self.frames,
+            "storage": self.storage,
+            "cookie_names": self.cookie_names,
+            "dom": self.dom,
+            "resource_hosts": self.resource_hosts,
+            "post_login": self.post_login,
+        })
+    }
+
+    fn from_json(value: &Value) -> BrowserResult<Self> {
+        let url = value
+            .get("url")
+            .and_then(Value::as_str)
+            .ok_or_else(|| BrowserError::Cdp {
+                method: "REA.PAGE_SNAPSHOT".to_string(),
+                message: "the snapshot carried no url".to_string(),
+            })?;
+        let scope = value.get("scope").cloned().unwrap_or(Value::Null);
+        Ok(ReaPageSnapshot {
+            url: url.to_string(),
+            title: string_field(value, "title").unwrap_or_default(),
+            ready_state: string_field(value, "readyState").unwrap_or_default(),
+            captured_at: value
+                .get("capturedAt")
+                .and_then(Value::as_u64)
+                .unwrap_or_default(),
+            in_scope: scope
+                .get("inScope")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            html: ReaHtmlCapture::from_json(value.get("html").unwrap_or(&Value::Null)),
+            text: ReaPageText::from_json(value.get("text").unwrap_or(&Value::Null)),
+            forms: value
+                .get("forms")
+                .and_then(Value::as_array)
+                .map(|items| items.iter().filter_map(ReaFormSummary::from_json).collect())
+                .unwrap_or_default(),
+            meta: ReaPageMeta::from_json(value.get("meta").unwrap_or(&Value::Null)),
+            links: ReaLinkSummary {
+                total: value
+                    .get("links")
+                    .and_then(|links| links.get("total"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default(),
+                external: value
+                    .get("links")
+                    .and_then(|links| links.get("external"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default(),
+                sample: value
+                    .get("links")
+                    .map(|links| string_list(links, "sample"))
+                    .unwrap_or_default(),
+            },
+            scripts: ReaScriptSummary {
+                total: value
+                    .get("scripts")
+                    .and_then(|scripts| scripts.get("total"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default(),
+                external_hosts: value
+                    .get("scripts")
+                    .map(|scripts| string_list(scripts, "externalHosts"))
+                    .unwrap_or_default(),
+            },
+            frames: ReaFrameSummary {
+                total: value
+                    .get("frames")
+                    .and_then(|frames| frames.get("total"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default(),
+                srcs: value
+                    .get("frames")
+                    .map(|frames| string_list(frames, "srcs"))
+                    .unwrap_or_default(),
+            },
+            storage: ReaStorageSummary {
+                local_keys: value
+                    .get("storage")
+                    .map(|storage| string_list(storage, "localKeys"))
+                    .unwrap_or_default(),
+                session_keys: value
+                    .get("storage")
+                    .map(|storage| string_list(storage, "sessionKeys"))
+                    .unwrap_or_default(),
+                local_bytes: value
+                    .get("storage")
+                    .and_then(|storage| storage.get("localBytes"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default(),
+                session_bytes: value
+                    .get("storage")
+                    .and_then(|storage| storage.get("sessionBytes"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default(),
+                available: value
+                    .get("storage")
+                    .and_then(|storage| storage.get("available"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            },
+            cookie_names: string_list(value, "cookieNames"),
+            dom: ReaDomSummary {
+                element_count: value
+                    .get("dom")
+                    .and_then(|dom| dom.get("elementCount"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default(),
+                max_depth: value
+                    .get("dom")
+                    .and_then(|dom| dom.get("maxDepth"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default(),
+                shadow_roots: value
+                    .get("dom")
+                    .and_then(|dom| dom.get("shadowRoots"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default(),
+                top_tags: value
+                    .get("dom")
+                    .and_then(|dom| dom.get("topTags"))
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| {
+                                Some(ReaTagCount {
+                                    tag: string_field(item, "tag")?,
+                                    count: item.get("count").and_then(Value::as_u64).unwrap_or(0),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            },
+            resource_hosts: string_list(value, "resourceHosts"),
+            post_login: ReaPostLoginVerdict {
+                authenticated: value
+                    .get("postLogin")
+                    .and_then(|verdict| verdict.get("authenticated"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                signals: value
+                    .get("postLogin")
+                    .map(|verdict| string_list(verdict, "signals"))
+                    .unwrap_or_default(),
+                has_password_field: value
+                    .get("postLogin")
+                    .and_then(|verdict| verdict.get("hasPasswordField"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            },
+        })
+    }
+}
+
+/// What a caller may ask a snapshot for. Every field has a safe default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReaPageSnapshotOptions {
+    /// Return the page's HTML. Defaults to true.
+    pub include_html: bool,
+    /// Return the page's visible text. Defaults to true.
+    pub include_text: bool,
+    /// Cap on each returned HTML string, in characters.
+    pub max_html_bytes: u64,
+    /// Cap on the returned visible text, in characters.
+    pub max_text_chars: u64,
+    /// Cap on every list in the snapshot.
+    pub max_list_items: u64,
+}
+
+impl Default for ReaPageSnapshotOptions {
+    fn default() -> Self {
+        ReaPageSnapshotOptions {
+            include_html: true,
+            include_text: true,
+            max_html_bytes: 512_000,
+            max_text_chars: 64_000,
+            max_list_items: 50,
+        }
+    }
+}
+
+impl ReaPageSnapshotOptions {
+    /// The fields the bridge posts for this request.
+    pub fn to_payload(self) -> Value {
+        json!({
+            "includeHtml": self.include_html,
+            "includeText": self.include_text,
+            "maxHtmlBytes": self.max_html_bytes,
+            "maxTextChars": self.max_text_chars,
+            "maxListItems": self.max_list_items,
+        })
+    }
+}
+
+/// Capture the page as it stands, including its HTML and visible text.
+///
+/// This is the post-login view: the login-form capture says what to type into,
+/// this says what is on the page once the session is through.
+pub async fn page_snapshot(cdp: &mut CdpSession) -> BrowserResult<ReaPageSnapshot> {
+    page_snapshot_with(
+        cdp,
+        ReaPageSnapshotOptions::default(),
+        DEFAULT_BRIDGE_TIMEOUT_MS,
+        DEFAULT_BRIDGE_ATTEMPTS,
+    )
+    .await
+}
+
+/// [`page_snapshot`] with explicit options, deadline, and attempt budget.
+pub async fn page_snapshot_with(
+    cdp: &mut CdpSession,
+    options: ReaPageSnapshotOptions,
+    timeout_ms: u64,
+    attempts: u32,
+) -> BrowserResult<ReaPageSnapshot> {
+    let payload = run_command_with_payload(
+        cdp,
+        "PAGE_SNAPSHOT",
+        &options.to_payload(),
+        timeout_ms,
+        attempts,
+    )
+    .await?;
+    let snapshot = payload.get("snapshot").cloned().unwrap_or(Value::Null);
+    ReaPageSnapshot::from_json(&snapshot)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -890,5 +1488,184 @@ mod tests {
         assert!(snapshot.stale);
         assert!(snapshot.selectors.is_empty());
         assert!(snapshot.field(ReaFieldRole::Username).is_none());
+    }
+
+    #[test]
+    fn a_page_snapshot_parses_every_section() {
+        let snapshot = ReaPageSnapshot::from_json(&json!({
+            "url": "https://app.example.edu/dashboard",
+            "title": "Dashboard",
+            "readyState": "complete",
+            "capturedAt": 1_700_000_000_000u64,
+            "scope": { "host": "app.example.edu", "inScope": true },
+            "html": {
+                "innerHTML": "<body>x</body>",
+                "outerHTML": "<html><body>x</body></html>",
+                "innerHTMLLength": 14,
+                "outerHTMLLength": 27,
+                "truncated": false,
+                "sha256": "abc123"
+            },
+            "text": {
+                "innerText": "hello",
+                "innerTextLength": 5,
+                "textContentLength": 5,
+                "truncated": false
+            },
+            "forms": [{
+                "selector": "#login",
+                "id": "login",
+                "action": "/session",
+                "method": "post",
+                "fieldCount": 2,
+                "fields": [{
+                    "tag": "input",
+                    "type": "password",
+                    "name": "secret",
+                    "autocomplete": "current-password",
+                    "required": true,
+                    "disabled": false,
+                    "selector": "#secret"
+                }]
+            }],
+            "meta": {
+                "description": "portal",
+                "csrfFieldNames": ["_csrf"]
+            },
+            "links": { "total": 4, "external": 1, "sample": ["https://other.example/"] },
+            "scripts": { "total": 2, "externalHosts": ["cdn.example"] },
+            "frames": { "total": 1, "srcs": ["https://embed.example/"] },
+            "storage": {
+                "localKeys": ["token"],
+                "sessionKeys": ["tab"],
+                "localBytes": 12,
+                "sessionBytes": 3,
+                "available": true
+            },
+            "cookieNames": ["sid"],
+            "dom": {
+                "elementCount": 42,
+                "maxDepth": 7,
+                "shadowRoots": 1,
+                "topTags": [{ "tag": "div", "count": 9 }]
+            },
+            "resourceHosts": ["cdn.example"],
+            "postLogin": {
+                "authenticated": true,
+                "signals": ["logout_control", "session_cookie"],
+                "hasPasswordField": false
+            }
+        }))
+        .expect("snapshot");
+
+        assert_eq!(snapshot.url, "https://app.example.edu/dashboard");
+        assert_eq!(snapshot.ready_state, "complete");
+        assert!(snapshot.in_scope);
+        assert_eq!(snapshot.html.sha256, "abc123");
+        assert!(snapshot.html.is_complete());
+        assert_eq!(snapshot.html.outer_html_length, 27);
+        assert_eq!(snapshot.text.inner_text, "hello");
+        assert_eq!(snapshot.forms.len(), 1);
+        assert_eq!(snapshot.forms[0].method, "post");
+        assert_eq!(snapshot.forms[0].fields[0].name.as_deref(), Some("secret"));
+        assert!(snapshot.forms[0].fields[0].required);
+        assert_eq!(snapshot.meta.csrf_field_names, vec!["_csrf".to_string()]);
+        assert_eq!(snapshot.links.external, 1);
+        assert_eq!(
+            snapshot.scripts.external_hosts,
+            vec!["cdn.example".to_string()]
+        );
+        assert_eq!(
+            snapshot.frames.srcs,
+            vec!["https://embed.example/".to_string()]
+        );
+        assert_eq!(snapshot.storage.local_keys, vec!["token".to_string()]);
+        assert!(snapshot.storage.available);
+        assert_eq!(snapshot.cookie_names, vec!["sid".to_string()]);
+        assert_eq!(snapshot.dom.top_tags[0].tag, "div");
+        assert_eq!(snapshot.resource_hosts, vec!["cdn.example".to_string()]);
+        assert!(snapshot.post_login.authenticated);
+        assert_eq!(snapshot.post_login.signals.len(), 2);
+        assert!(!snapshot.post_login.has_password_field);
+    }
+
+    #[test]
+    fn a_snapshot_without_a_url_is_an_error() {
+        let error = ReaPageSnapshot::from_json(&json!({ "title": "x" })).unwrap_err();
+        assert!(error.to_string().contains("no url"));
+    }
+
+    #[test]
+    fn a_truncated_snapshot_says_so() {
+        let snapshot = ReaPageSnapshot::from_json(&json!({
+            "url": "https://app.example.edu/",
+            "html": {
+                "innerHTML": "abc",
+                "outerHTML": "abcdef",
+                "innerHTMLLength": 900,
+                "outerHTMLLength": 900,
+                "truncated": true,
+                "sha256": "deadbeef"
+            }
+        }))
+        .expect("snapshot");
+        assert!(snapshot.html.truncated);
+        assert!(!snapshot.html.is_complete());
+        assert_eq!(snapshot.html.inner_html_length, 900);
+        assert!(snapshot.forms.is_empty());
+        assert!(!snapshot.post_login.authenticated);
+    }
+
+    #[test]
+    fn snapshot_options_default_to_a_bounded_capture() {
+        let options = ReaPageSnapshotOptions::default();
+        assert!(options.include_html);
+        assert!(options.include_text);
+        assert_eq!(options.max_html_bytes, 512_000);
+        assert_eq!(options.max_text_chars, 64_000);
+        assert_eq!(options.max_list_items, 50);
+
+        let payload = options.to_payload();
+        assert_eq!(payload["includeHtml"], json!(true));
+        assert_eq!(payload["maxHtmlBytes"], json!(512_000));
+    }
+
+    #[test]
+    fn the_snapshot_expression_carries_its_options() {
+        let expression = bridge_expression_with_payload(
+            "PAGE_SNAPSHOT",
+            &ReaPageSnapshotOptions {
+                include_html: false,
+                include_text: true,
+                max_html_bytes: 1024,
+                max_text_chars: 2048,
+                max_list_items: 5,
+            }
+            .to_payload(),
+            9000,
+        );
+        assert!(expression.contains("\"PAGE_SNAPSHOT\""));
+        assert!(expression.contains("includeHtml: false"));
+        assert!(expression.contains("maxHtmlBytes: 1024"));
+        assert!(expression.contains("maxListItems: 5"));
+        assert!(expression.contains("9000"));
+    }
+
+    #[test]
+    fn the_expression_cannot_be_talked_out_of_its_envelope() {
+        let expression = bridge_expression_with_payload(
+            "PAGE_SNAPSHOT",
+            &json!({
+                "requestId": "hijack",
+                "type": "OTHER",
+                "command": "OTHER",
+                "source": "x",
+                "force": true
+            }),
+            1000,
+        );
+        assert!(!expression.contains("hijack"));
+        assert!(!expression.contains("\"OTHER\""));
+        assert!(expression.contains("force: true"));
     }
 }

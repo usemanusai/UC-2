@@ -101,10 +101,13 @@ pub use page::{AutomationPage, LogLevel};
 pub use process::{launch, launch_with_retries, Browser, RetryPolicy, TargetInfo};
 pub use profile::{prepare_profile, ProfileOutcome};
 pub use rea_bridge::{
-    bridge_expression, bridge_expression_with, capture_login_form, capture_login_form_with,
-    capture_page_evidence, challenge_verdict, challenge_verdict_with, live_selectors,
-    live_selectors_with, ReaChallengeVerdict, ReaFieldRole, ReaLiveSelectorSnapshot, ReaLoginField,
-    ReaLoginFormCapture, ReaPageEvidence, ReaSelectorRecord, DEFAULT_BRIDGE_ATTEMPTS,
+    bridge_expression, bridge_expression_with, bridge_expression_with_payload, capture_login_form,
+    capture_login_form_with, capture_page_evidence, challenge_verdict, challenge_verdict_with,
+    live_selectors, live_selectors_with, page_snapshot, page_snapshot_with, ReaChallengeVerdict,
+    ReaDomSummary, ReaFieldRole, ReaFormField, ReaFormSummary, ReaFrameSummary, ReaHtmlCapture,
+    ReaLinkSummary, ReaLiveSelectorSnapshot, ReaLoginField, ReaLoginFormCapture, ReaPageEvidence,
+    ReaPageMeta, ReaPageSnapshot, ReaPageSnapshotOptions, ReaPageText, ReaPostLoginVerdict,
+    ReaScriptSummary, ReaSelectorRecord, ReaStorageSummary, ReaTagCount, DEFAULT_BRIDGE_ATTEMPTS,
     DEFAULT_BRIDGE_TIMEOUT_MS,
 };
 pub use reinstaller::{
