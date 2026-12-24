@@ -1037,6 +1037,14 @@ fn verify_click_order(puzzle: &Puzzle, raw: &Value) -> Verification {
                 .collect();
             return Verification::ok(Value::Array(normalized), "click-order");
         }
+        let limit = if puzzle.expected_count > 0 {
+            puzzle.expected_count as i64
+        } else {
+            i64::MAX
+        };
+        if indices.iter().any(|index| *index < 0 || *index >= limit) {
+            return Verification::fail("click index outside the order");
+        }
         let normalized: Vec<Value> = indices.iter().map(|index| Value::from(*index)).collect();
         return Verification::ok(Value::Array(normalized), "click-order");
     }
@@ -1060,6 +1068,13 @@ fn verify_click_order(puzzle: &Puzzle, raw: &Value) -> Verification {
             points.len(),
             puzzle.expected_count
         ));
+    }
+    for (index, (x, y)) in points.iter().enumerate() {
+        for (other_x, other_y) in &points[index + 1..] {
+            if (x - other_x).abs() <= 2 && (y - other_y).abs() <= 2 {
+                return Verification::fail("duplicate click");
+            }
+        }
     }
     let normalized: Vec<Value> = points
         .iter()
@@ -2300,11 +2315,21 @@ mod tests {
     }
 
     #[test]
+    fn click_order_verifier_bounds_indices_without_a_grid() {
+        let puzzle = Puzzle::new(kind::CLICK_ORDER).with_expected_count(3);
+        assert!(verify_answer(&puzzle, &json!("[1, 0, 2]")).ok);
+        assert!(!verify_answer(&puzzle, &json!("[1, 4, 0]")).ok);
+        assert!(!verify_answer(&puzzle, &json!("[1, 4, 0, -1000]")).ok);
+        assert!(!verify_answer(&puzzle, &json!("[-1, 0, 2]")).ok);
+    }
+
+    #[test]
     fn click_order_verifier_accepts_points() {
         let puzzle = Puzzle::from_image(png(100, 100), kind::CLICK_ORDER).with_expected_count(2);
         let result = verify_answer(&puzzle, &json!("[[10, 10], [90, 90]]"));
         assert!(result.ok);
         assert_eq!(result.value, Some(json!([[10, 10], [90, 90]])));
+        assert!(!verify_answer(&puzzle, &json!("[[10, 10], [10, 11]]")).ok);
     }
 
     #[test]

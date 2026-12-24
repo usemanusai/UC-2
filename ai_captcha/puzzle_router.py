@@ -855,6 +855,11 @@ def _verify_click_order(puzzle: Puzzle, raw: Any) -> Verification:
             if any(index < base or index >= base + total for index in indices):
                 return Verification(False, None, "click index outside the grid")
             return Verification(True, [index - base for index in indices], "click-order")
+        if puzzle.expected_count:
+            if any(index < 0 or index >= puzzle.expected_count for index in indices):
+                return Verification(False, None, "click index outside the order")
+        elif any(index < 0 for index in indices):
+            return Verification(False, None, "click index outside the order")
         return Verification(True, indices, "click-order")
     points = _parse_points(raw)
     if points is None:
@@ -866,6 +871,10 @@ def _verify_click_order(puzzle: Puzzle, raw: Any) -> Verification:
         return Verification(False, None, "click outside the image")
     if puzzle.expected_count and len(points) != puzzle.expected_count:
         return Verification(False, None, f"{len(points)} clicks != {puzzle.expected_count}")
+    for index, (x, y) in enumerate(points):
+        for other_x, other_y in points[index + 1 :]:
+            if abs(x - other_x) <= 2 and abs(y - other_y) <= 2:
+                return Verification(False, None, "duplicate click")
     return Verification(True, [[x, y] for x, y in points], "click-order")
 
 

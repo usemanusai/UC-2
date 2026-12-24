@@ -505,11 +505,21 @@ def test_click_order_verifier_preserves_the_order():
 
 
 @pytest.mark.unit
+def test_click_order_verifier_bounds_indices_without_a_grid():
+    puzzle = Puzzle(kind=KIND_CLICK_ORDER, expected_count=3)
+    assert verify_answer(puzzle, "[1, 0, 2]").ok
+    assert not verify_answer(puzzle, "[1, 4, 0]").ok
+    assert not verify_answer(puzzle, "[1, 4, 0, -1000]").ok
+    assert not verify_answer(puzzle, "[-1, 0, 2]").ok
+
+
+@pytest.mark.unit
 def test_click_order_verifier_accepts_points():
     puzzle = Puzzle(kind=KIND_CLICK_ORDER, images=(_png(100, 100),), expected_count=2)
     result = verify_answer(puzzle, "[[10, 10], [90, 90]]")
     assert result.ok
     assert result.value == [[10, 10], [90, 90]]
+    assert not verify_answer(puzzle, "[[10, 10], [10, 11]]").ok
 
 
 @pytest.mark.unit
