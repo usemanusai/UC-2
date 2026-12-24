@@ -741,7 +741,8 @@ work does mirror (`engine/kernel/solver_rotation.py` and the extended
   sessions narrow `--load-extension` to that solver, adding
   `--enable-unsafe-extension-debugging` because Chrome 137+ ignores
   `--load-extension` without it. `uc solvers list|status|plan|record|reset|
-  activate|deactivate|fetch` drives the whole cycle.
+  activate|deactivate|fetch|registry` drives the whole cycle, and `uc-env::registry`
+  merges the external `uc-solver-registry` index over the built-in records.
 - ✅ `P12-T2` Universal BYOK. `uc-core::ai` is one registry of 23 providers over
   five wire protocols — OpenAI chat, Anthropic messages, Gemini
   `generateContent`, Cohere v2, and Bedrock converse — with per-provider default
