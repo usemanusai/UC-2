@@ -1245,7 +1245,19 @@ pub fn vision_prompt(puzzle: &Puzzle) -> String {
         kind::CLICK_ORDER => format!(
             "This is a CAPTCHA image with numbered circles. {instruction} Reply with a JSON list of their centers as [x, y] in a 0-1000 normalized grid, in click order. No explanation."
         ),
-        kind::SLIDER => "This is a slide-to-verify CAPTCHA. A dark square sits at the left edge and an outlined square marks the gap. Reply with a JSON object {\"offset\": N} where N is the horizontal distance the dark square must be dragged to fill the gap, in a 0-1000 normalized grid (0 = left edge, 1000 = right edge of the track). No explanation.".to_string(),
+        kind::SLIDER => {
+            let mut width = puzzle.track_width;
+            if width == 0 {
+                width = puzzle.image_size_or_png().0;
+            }
+            if width > 0 {
+                format!(
+                    "This is a {width} pixel wide slide-to-verify CAPTCHA. A dark square sits at the left edge (x = 0) and an outlined square marks the gap. Estimate the gap's left edge x coordinate in pixels (0 to {width}). Reply with a JSON object {{\"offset\": N}}. No explanation."
+                )
+            } else {
+                "This is a slide-to-verify CAPTCHA. A dark square sits at the left edge and an outlined square marks the gap. Reply with a JSON object {\"offset\": N} where N is the horizontal distance in pixels the dark square must be dragged to fill the gap. No explanation.".to_string()
+            }
+        }
         kind::ROTATE => "The arrow in this image points in a direction. Reply with a JSON object {\"angle\": N} where N is the angle of the arrow in degrees clockwise from straight up (0 = up, 90 = right, 180 = down, 270 = left). No explanation.".to_string(),
         _ => {
             if instruction.is_empty() {
@@ -1264,11 +1276,11 @@ pub const NORMALIZED_GRID: f64 = 1000.0;
 
 /// Convert a vision model's normalized coordinates to pixels.
 ///
-/// The vision prompts ask for coordinates and distances on a 0-1000 grid
+/// The point and click-order prompts ask for coordinates on a 0-1000 grid
 /// because that is the space vision-language models report positions in; the
 /// verifiers and the click targets work in pixels. The vision route's reply is
-/// converted here using the puzzle's own geometry. Other kinds and other
-/// routes pass through unchanged.
+/// converted here using the puzzle's own geometry. Other kinds (the slider
+/// prompt asks for pixels directly) and other routes pass through unchanged.
 pub fn normalize_vision_answer(puzzle: &Puzzle, raw: &Value) -> Value {
     match puzzle.canonical_kind() {
         kind::IMAGE_POINT | kind::CLICK_ORDER => {
@@ -1288,21 +1300,6 @@ pub fn normalize_vision_answer(puzzle: &Puzzle, raw: &Value) -> Value {
                 })
                 .collect();
             Value::Array(scaled)
-        }
-        kind::SLIDER => {
-            let Some(value) = parse_number(raw, &["offset", "x", "distance", "value", "answer"])
-            else {
-                return raw.clone();
-            };
-            let mut width = f64::from(puzzle.track_width);
-            if width <= 0.0 {
-                width = f64::from(puzzle.image_size_or_png().0);
-            }
-            if width <= 0.0 {
-                return raw.clone();
-            }
-            let offset = (value * width / NORMALIZED_GRID).round() as i64;
-            serde_json::json!({ "offset": offset })
         }
         _ => raw.clone(),
     }
@@ -2407,7 +2404,15 @@ mod tests {
         assert!(vision_prompt(&order).contains("click order"));
 
         assert!(vision_prompt(&Puzzle::new(kind::SLIDER)).contains("\"offset\""));
-        assert!(vision_prompt(&Puzzle::new(kind::SLIDER)).contains("0-1000"));
+        assert!(vision_prompt(&Puzzle::new(kind::SLIDER)).contains("pixels"));
+        assert!(
+            vision_prompt(&Puzzle::new(kind::SLIDER).with_track_width(400))
+                .contains("400 pixel wide")
+        );
+        assert!(
+            vision_prompt(&Puzzle::from_image(png(300, 60), kind::SLIDER))
+                .contains("300 pixel wide")
+        );
         assert!(vision_prompt(&Puzzle::new(kind::ROTATE)).contains("\"angle\""));
         assert!(vision_prompt(&Puzzle::new(kind::ROTATE)).contains("clockwise"));
         assert!(vision_prompt(&Puzzle::new(kind::MATH)).contains("arithmetic"));
@@ -2442,12 +2447,8 @@ mod tests {
 
         let slider = Puzzle::from_image(png(300, 60), kind::SLIDER).with_track_width(300);
         assert_eq!(
-            normalize_vision_answer(&slider, &json!({"offset": 290})),
+            normalize_vision_answer(&slider, &json!({"offset": 87})),
             json!({"offset": 87})
-        );
-        assert_eq!(
-            normalize_vision_answer(&slider, &json!("no offset")),
-            json!("no offset")
         );
 
         let grid = Puzzle::from_image(png(300, 300), kind::IMAGE_GRID).with_grid(3, 3, 0);
@@ -2696,7 +2697,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_router_solves_a_slider_and_a_rotate_puzzle() {
-        let slider_vision = FixedVision(Some(r#"{"offset": 290}"#));
+        let slider_vision = FixedVision(Some(r#"{"offset": 87}"#));
         let router = PuzzleRouter::new().with_vision(&slider_vision);
         let answer = router
             .solve(&Puzzle::from_image(png(300, 60), kind::SLIDER).with_track_width(300))

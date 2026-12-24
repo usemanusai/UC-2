@@ -614,7 +614,9 @@ def test_vision_prompts_carry_the_instruction_and_the_shape():
 
     slider = Puzzle(kind=KIND_SLIDER)
     assert '"offset"' in vision_prompt(slider)
-    assert "0-1000" in vision_prompt(slider)
+    assert "pixels" in vision_prompt(slider)
+    assert "400 pixel wide" in vision_prompt(Puzzle(kind=KIND_SLIDER, track_width=400))
+    assert "300 pixel wide" in vision_prompt(Puzzle(kind=KIND_SLIDER, images=(_png(300, 60),)))
     rotate = Puzzle(kind=KIND_ROTATE)
     assert '"angle"' in vision_prompt(rotate)
     assert "clockwise" in vision_prompt(rotate)
@@ -634,8 +636,7 @@ def test_normalize_vision_answer_scales_normalized_coordinates_to_pixels():
     assert normalize_vision_answer(order, "[2, 0, 1]") == "[2, 0, 1]"
 
     slider = Puzzle(kind=KIND_SLIDER, images=(_png(300, 60),), track_width=300)
-    assert normalize_vision_answer(slider, '{"offset": 290}') == {"offset": 87}
-    assert normalize_vision_answer(slider, "no offset") == "no offset"
+    assert normalize_vision_answer(slider, '{"offset": 87}') == '{"offset": 87}'
 
     grid = Puzzle(kind=KIND_IMAGE_GRID, images=(_png(300, 300),), grid_rows=3, grid_cols=3)
     assert normalize_vision_answer(grid, "[0, 4, 8]") == "[0, 4, 8]"
@@ -843,7 +844,7 @@ def test_the_router_declines_a_grid_the_model_got_wrong():
 
 @pytest.mark.unit
 def test_the_router_solves_a_slider_and_a_rotate_puzzle():
-    slider = PuzzleRouter(vision_reader=lambda puzzle, prompt: '{"offset": 290}')
+    slider = PuzzleRouter(vision_reader=lambda puzzle, prompt: '{"offset": 87}')
     answer = slider.solve(
         Puzzle(kind=KIND_SLIDER, images=(_png(300, 60),), track_width=300)
     )

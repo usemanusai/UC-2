@@ -1024,12 +1024,20 @@ def vision_prompt(puzzle: Puzzle) -> str:
             "normalized grid, in click order. No explanation."
         )
     if kind == KIND_SLIDER:
+        width = puzzle.track_width or puzzle.image_size_or_png()[0]
+        if width > 0:
+            return (
+                f"This is a {width} pixel wide slide-to-verify CAPTCHA. A dark "
+                "square sits at the left edge (x = 0) and an outlined square "
+                "marks the gap. Estimate the gap's left edge x coordinate in "
+                f"pixels (0 to {width}). Reply with a JSON object "
+                '{"offset": N}. No explanation.'
+            )
         return (
             "This is a slide-to-verify CAPTCHA. A dark square sits at the left "
             "edge and an outlined square marks the gap. Reply with a JSON object "
-            '{"offset": N} where N is the horizontal distance the dark square '
-            "must be dragged to fill the gap, in a 0-1000 normalized grid "
-            "(0 = left edge, 1000 = right edge of the track). No explanation."
+            '{"offset": N} where N is the horizontal distance in pixels the dark '
+            "square must be dragged to fill the gap. No explanation."
         )
     if kind == KIND_ROTATE:
         return (
@@ -1050,11 +1058,11 @@ NORMALIZED_GRID = 1000.0
 def normalize_vision_answer(puzzle: Puzzle, raw: Any) -> Any:
     """Convert a vision model's normalized coordinates to pixels.
 
-    The vision prompts ask for coordinates and distances on a 0-1000 grid
+    The point and click-order prompts ask for coordinates on a 0-1000 grid
     because that is the space vision-language models report positions in; the
     verifiers and the click targets work in pixels. The vision route's reply is
-    converted here using the puzzle's own geometry. Other kinds and other
-    routes pass through unchanged.
+    converted here using the puzzle's own geometry. Other kinds (the slider
+    prompt asks for pixels directly) and other routes pass through unchanged.
     """
     kind = puzzle.canonical_kind
     if kind in (KIND_IMAGE_POINT, KIND_CLICK_ORDER):
@@ -1071,14 +1079,6 @@ def normalize_vision_answer(puzzle: Puzzle, raw: Any) -> Any:
             ]
             for x, y in points
         ]
-    if kind == KIND_SLIDER:
-        value = _parse_number(raw, ("offset", "x", "distance", "value", "answer"))
-        if value is None:
-            return raw
-        width = puzzle.track_width or puzzle.image_size_or_png()[0]
-        if width <= 0:
-            return raw
-        return {"offset": int(round(value * width / NORMALIZED_GRID))}
     return raw
 
 
