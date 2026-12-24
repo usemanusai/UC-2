@@ -188,7 +188,7 @@ is an environment variable:
 | `UC_OCR_VERIFY_SHARE` | `0.85` | share that confirming panel must exceed |
 | `UC_OCR_MIN_PANEL_VOTES` | `2` | judges that must back the answer |
 | `UC_OCR_ADJUDICATE` | off | `1` lets the model choose among the panel's candidates |
-| `UC_OCR_REQUIRE_MODEL` | off | `1` types an OCR answer only when a model reads it too |
+| `UC_OCR_REQUIRE_MODEL` | **on** | types an OCR answer only when a model reads it too; `0` restores the tier ladder |
 | `UC_OCR_PERSISTENT` | on | `0` runs one OCR process per image instead of a daemon |
 | `UC_OCR_DAEMON_COMMAND` | `python -m ai_captcha.ocr_daemon --stdio` | the persistent command |
 | `UC_OCR_COMMAND` | `python -m ai_captcha.ocr_cli --stdin --json` | the one-shot command |
@@ -289,14 +289,23 @@ threshold separates from a correct confirmation.
 
 #### When "perfect" is the requirement
 
-`UC_OCR_REQUIRE_MODEL=1` is the strictest mode the stack has: an OCR answer is
-typed only when the proxy's model reads the same string independently, and a
-mismatch - or an unreachable proxy - declines the image entirely so the solve
-loop takes a fresh challenge. It costs one model call per CAPTCHA and it is the
-only setting that can promise the form never sees an unconfirmed answer, because
-the panels are one engine looking at one image and can share a blind spot. Live,
-that blind spot is real: a run under the strict panel typed `4B588` with both
-panels behind it, and the challenge was something else.
+Model confirmation is the standing behaviour wherever a model is configured to
+confirm with: an OCR answer is typed only when the proxy's model reads the same
+string independently, and a mismatch - or an unreachable proxy - declines the
+image entirely so the solve loop takes a fresh challenge. It costs one model
+call per CAPTCHA and it is the only setting that can promise the form never
+sees an unconfirmed answer, because the panels are one engine looking at one
+image and can share a blind spot. Live, that blind spot is real: a run under
+the strict panel typed `4B588` with both panels behind it, and the challenge
+was something else.
+
+The mode engages where a model is available: in the Python dispatcher when the
+proxy tier is on and the local OCR tier is reading the image, and in the Rust
+solver when the OpenRouter client has credentials. Where no model is configured
+- no proxy, no keys - there is nothing to confirm with, so the strict panel
+stays the last word and the tier ladder runs as before. `UC_OCR_REQUIRE_MODEL=0`
+switches confirmation off and restores that ladder even when a model is
+available.
 
 Measured on the same 26 served challenges, the model reading blind
 (`qwen3.8-27b`, temperature 0) got 21 of 26 exactly right, and its five misses
@@ -332,8 +341,8 @@ tier that would rather take a fresh challenge than type a guess.
 `uc captcha health --probe` starts the tier and reports `warm` or `cold`, which
 is the fastest way to tell a missing package from a broken command line. Every
 tier records its own attempts, so `uc stats` shows how often `local-ocr` answered,
-how often `local-ocr-adjudicated` settled a refusal from the panel's shortlist,
-and how often the run deferred to the proxy.
+how often `local-ocr-adjudicated` confirmed an answer or settled a refusal from
+the panel's shortlist, and how often the run deferred to the proxy.
 
 Measured with RapidOCRLite 5.0.0a18: the warmup costs 2.0 s once, then every
 image — including the first CAPTCHA of the run — reads in 20–25 ms. Six images

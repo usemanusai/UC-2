@@ -624,16 +624,89 @@ fn solver_with_ocr(
     answer: Option<(&'static str, f64)>,
     stats: &'static uc_reporting::CaptchaStatsManager,
 ) -> VisionCaptchaSolver {
+    solver_with_client(
+        answer,
+        stats,
+        uc_integrations::openrouter::OpenRouterClient::new(Vec::new()),
+        true,
+    )
+}
+
+fn solver_with_client(
+    answer: Option<(&'static str, f64)>,
+    stats: &'static uc_reporting::CaptchaStatsManager,
+    client: uc_integrations::openrouter::OpenRouterClient,
+    require_model: bool,
+) -> VisionCaptchaSolver {
     let tier = uc_captcha::ocr::LocalOcrTier::with_backend(
         uc_captcha::ocr::OcrConfig::default(),
         Box::new(FixedOcr(answer)),
     );
     VisionCaptchaSolver {
-        client: uc_integrations::openrouter::OpenRouterClient::new(Vec::new()),
-        model: String::new(),
+        client,
+        model: "vision-test".to_string(),
         ocr: std::sync::Arc::new(tier),
+        require_model,
         stats,
     }
+}
+
+/// A one-shot OpenRouter stand-in that answers every request with one reading.
+struct VisionStub {
+    url: String,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+fn vision_stub(reading: &'static str) -> VisionStub {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = std::sync::Arc::clone(&requests);
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 2048];
+        loop {
+            let read = stream.read(&mut chunk).unwrap_or(0);
+            if read == 0 {
+                break;
+            }
+            buffer.extend_from_slice(&chunk[..read]);
+            if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        recorded
+            .lock()
+            .expect("lock")
+            .push(String::from_utf8_lossy(&buffer).to_string());
+        let body = format!(r#"{{"choices":[{{"message":{{"content":"{reading}"}}}}]}}"#);
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
+    });
+    VisionStub {
+        url: format!("http://127.0.0.1:{port}/api/v1/chat/completions"),
+        requests,
+    }
+}
+
+fn solver_with_stub(
+    answer: Option<(&'static str, f64)>,
+    stats: &'static uc_reporting::CaptchaStatsManager,
+    stub: &VisionStub,
+    require_model: bool,
+) -> VisionCaptchaSolver {
+    let client = uc_integrations::openrouter::OpenRouterClient::new(vec!["sk-test".to_string()])
+        .with_base_url(stub.url.clone());
+    solver_with_client(answer, stats, client, require_model)
 }
 
 /// A statistics store in a scratch directory, leaked for the solver's lifetime.
@@ -699,4 +772,71 @@ fn the_solver_skips_an_answer_the_form_already_rejected() {
 
     assert!(answer.is_none());
     assert_eq!(stats.get_stats().service_stats["local-ocr"].failures, 1);
+}
+
+#[test]
+fn the_solver_confirms_an_ocr_answer_with_the_model() {
+    let stub = vision_stub("k7xq2");
+    let stats = scratch_stats("solver-confirmed");
+    let mut solver = solver_with_stub(Some(("K7XQ2", 0.95)), stats, &stub, true);
+
+    let answer =
+        runtime()
+            .expect("runtime")
+            .block_on(uc_browser::account::CaptchaSolver::solve_image(
+                &mut solver,
+                b"png".to_vec(),
+                &[],
+            ));
+
+    assert_eq!(answer.as_deref(), Some("K7XQ2"));
+    let recorded = stats.get_stats();
+    assert_eq!(recorded.service_stats["local-ocr"].successes, 1);
+    assert_eq!(recorded.service_stats["local-ocr-adjudicated"].successes, 1);
+    assert_eq!(stub.requests.lock().expect("lock").len(), 1);
+}
+
+#[test]
+fn the_solver_declines_an_ocr_answer_the_model_reads_differently() {
+    let stub = vision_stub("K7XQ3");
+    let stats = scratch_stats("solver-unconfirmed");
+    let mut solver = solver_with_stub(Some(("K7XQ2", 0.95)), stats, &stub, true);
+
+    let answer =
+        runtime()
+            .expect("runtime")
+            .block_on(uc_browser::account::CaptchaSolver::solve_image(
+                &mut solver,
+                b"png".to_vec(),
+                &[],
+            ));
+
+    assert!(answer.is_none(), "an unconfirmed answer must not be typed");
+    let recorded = stats.get_stats();
+    assert_eq!(recorded.service_stats["local-ocr-adjudicated"].failures, 1);
+    assert!(!recorded.service_stats.contains_key("claude-proxy"));
+    assert_eq!(stub.requests.lock().expect("lock").len(), 1);
+}
+
+#[test]
+fn the_solver_skips_confirmation_when_asked() {
+    let stub = vision_stub("K7XQ3");
+    let stats = scratch_stats("solver-unconfirmed-off");
+    let mut solver = solver_with_stub(Some(("K7XQ2", 0.95)), stats, &stub, false);
+
+    let answer =
+        runtime()
+            .expect("runtime")
+            .block_on(uc_browser::account::CaptchaSolver::solve_image(
+                &mut solver,
+                b"png".to_vec(),
+                &[],
+            ));
+
+    assert_eq!(answer.as_deref(), Some("K7XQ2"));
+    assert!(stub.requests.lock().expect("lock").is_empty());
+    assert!(!stats
+        .get_stats()
+        .service_stats
+        .contains_key("local-ocr-adjudicated"));
 }

@@ -4369,11 +4369,74 @@ struct VisionCaptchaSolver {
     /// Shared across every account in a run, so the OCR process and its loaded
     /// model are paid for once rather than once per account.
     ocr: std::sync::Arc<uc_captcha::ocr::LocalOcrTier>,
+    /// Type an OCR answer only when the vision model reads the same string.
+    ///
+    /// On by default wherever the client has credentials; `UC_OCR_REQUIRE_MODEL=0`
+    /// restores the plain tier order. Without credentials there is nothing to
+    /// confirm with, so the strict panel stays the last word.
+    require_model: bool,
     /// Store the local tier's attempts are recorded in.
     ///
     /// Injected rather than reached for, so a test can point it at a scratch
     /// document instead of the operator's real `captcha_stats.json`.
     stats: &'static uc_reporting::CaptchaStatsManager,
+}
+
+/// Whether the solver confirms an OCR answer with the vision model.
+///
+/// On unless `UC_OCR_REQUIRE_MODEL` is set to a falsey value, matching the
+/// Python dispatcher's default.
+fn ocr_require_model() -> bool {
+    match std::env::var("UC_OCR_REQUIRE_MODEL") {
+        Ok(raw) => !matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        ),
+        Err(_) => true,
+    }
+}
+
+impl VisionCaptchaSolver {
+    /// Ask the model to read the image independently and compare its reading
+    /// with the OCR answer, ignoring case and non-alphanumerics.
+    ///
+    /// The panels are one engine looking at one image and can share a blind
+    /// spot; a model reading the image on its own is a different reader. Any
+    /// failure to get a reading counts as no confirmation, so nothing unconfirmed
+    /// is ever typed.
+    async fn confirm_with_model(
+        &self,
+        image_png: &[u8],
+        answer: &str,
+        previous: &[String],
+    ) -> bool {
+        let mut prompt = String::from(
+            "Read the text in this CAPTCHA image. Reply with the characters only, no spaces, no punctuation, no explanation.",
+        );
+        if !previous.is_empty() {
+            prompt.push_str(&format!(
+                " These answers were already rejected: {}.",
+                previous.join(", ")
+            ));
+        }
+        let model = (!self.model.trim().is_empty()).then_some(self.model.as_str());
+        let Ok(response) = self
+            .client
+            .vision(
+                &prompt,
+                &uc_browser::page::base64_encode(image_png),
+                model,
+                0.0,
+                32,
+            )
+            .await
+        else {
+            return false;
+        };
+        let reading = uc_captcha::ocr::normalize_captcha_text(&response).to_lowercase();
+        let expected = uc_captcha::ocr::normalize_captcha_text(answer).to_lowercase();
+        !reading.is_empty() && reading == expected
+    }
 }
 
 impl uc_browser::account::CaptchaSolver for VisionCaptchaSolver {
@@ -4386,8 +4449,25 @@ impl uc_browser::account::CaptchaSolver for VisionCaptchaSolver {
         self.stats
             .record_attempt("local-ocr", local.is_some(), elapsed);
         if let Some(answer) = local {
-            tracing::info!("[Captcha] solved locally by OCR: {answer}");
-            return Some(answer);
+            if !self.require_model || !self.client.has_credentials() {
+                tracing::info!("[Captcha] solved locally by OCR: {answer}");
+                return Some(answer);
+            }
+            let confirm_started = std::time::Instant::now();
+            let confirmed = self.confirm_with_model(&image_png, &answer, previous).await;
+            self.stats.record_attempt(
+                "local-ocr-adjudicated",
+                confirmed,
+                confirm_started.elapsed().as_secs_f64(),
+            );
+            if confirmed {
+                tracing::info!("[Captcha] OCR answer {answer} confirmed by the model");
+                return Some(answer);
+            }
+            tracing::info!(
+                "[Captcha] OCR answer {answer} was not confirmed by the model; declining the image"
+            );
+            return None;
         }
         if !self.client.has_credentials() {
             return None;
@@ -4737,6 +4817,7 @@ impl AccountRunner for ChromeRunner {
                 .with_byok(self.byok.clone()),
             model: self.model.clone(),
             ocr: std::sync::Arc::clone(&self.ocr),
+            require_model: ocr_require_model(),
             stats: uc_reporting::global_stats(),
         };
         let mut discovery = NoDiscovery;

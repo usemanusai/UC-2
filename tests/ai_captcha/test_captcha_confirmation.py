@@ -202,8 +202,14 @@ def test_a_tier_with_no_answer_declines_without_asking(tiers, stats):
     assert log["confirm"] == []
 
 
-def test_the_mode_is_off_unless_asked_for(monkeypatch):
+def test_the_mode_is_on_by_default(monkeypatch):
     monkeypatch.delenv("UC_OCR_REQUIRE_MODEL", raising=False)
+
+    assert CaptchaDispatcher("capsolver", "key").require_model is True
+
+
+def test_the_mode_can_be_switched_off(monkeypatch):
+    monkeypatch.setenv("UC_OCR_REQUIRE_MODEL", "0")
 
     assert CaptchaDispatcher("capsolver", "key").require_model is False
 
@@ -212,3 +218,33 @@ def test_the_mode_follows_the_environment(monkeypatch):
     monkeypatch.setenv("UC_OCR_REQUIRE_MODEL", "1")
 
     assert CaptchaDispatcher("capsolver", "key").require_model is True
+
+
+def test_confirmation_is_the_standing_behaviour(tiers, stats, monkeypatch):
+    monkeypatch.delenv("UC_OCR_REQUIRE_MODEL", raising=False)
+    state, log = tiers
+    state["local"] = "K7XQ2"
+    state["agrees"] = True
+    dispatcher = CaptchaDispatcher("capsolver", "key")
+
+    assert dispatcher.solve_image(b"png") == "K7XQ2"
+    assert len(log["confirm"]) == 1
+
+
+def test_no_model_to_confirm_with_keeps_the_panel_as_the_last_word(tiers, stats):
+    state, log = tiers
+    state["local"] = "K7XQ2"
+    dispatcher = CaptchaDispatcher("capsolver", "key", use_proxy=False)
+
+    assert dispatcher.solve_image(b"png") == "K7XQ2"
+    assert log["confirm"] == []
+
+
+def test_the_forced_proxy_toggle_still_sends_the_image_to_the_model(tiers, stats):
+    state, log = tiers
+    state["local"] = "K7XQ2"
+    state["vision"] = "a9Bd4"
+    dispatcher = CaptchaDispatcher("capsolver", "key", use_local_ocr=False)
+
+    assert dispatcher.solve_image(b"png") == "a9Bd4"
+    assert log["confirm"] == []
