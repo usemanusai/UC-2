@@ -156,17 +156,20 @@ scripts.
 
 ## CAPTCHA solver rotation
 
-`uc-env::solvers` is the single catalogue for the seven Chrome Web Store solvers that replace the
-retired Moodle/Shaparak packages. Each entry carries the real store ID, listing URL, capabilities,
-host scope, credential requirements, and the exact `chrome.storage` document taken from the
-published extension. `uc-captcha::solver_rotation` decides which one a page gets (host-specific
-first, then priority; capability, credential, and cooldown gates) and persists attempt telemetry
-to `engine/registry/solver_rotation.json`. `uc-browser::solver_switchboard` applies that decision
-to a live Chrome through the CDP `Extensions` domain, unloading every other solver so exactly one
-runs at a time.
+`uc-env::solvers` is the single catalogue for the six Chrome Web Store solvers and the local REA
+capture suite that replace the retired Moodle/Shaparak packages. Each store entry carries the
+real store ID, listing URL, capabilities, host scope, credential requirements, and the exact
+`chrome.storage` document taken from the published extension. The REA record carries an
+unpacked directory instead of a store ID (default `%USERPROFILE%\.mcp\rea-chrome-extension`,
+relocatable with `UC_REA_EXTENSION_DIR`), reports page state rather than solving a challenge,
+and `uc solvers fetch` reports it in place. `uc-captcha::solver_rotation` decides which one a
+page gets (host-specific first, then priority; capability, credential, and cooldown gates) and
+persists attempt telemetry to `engine/registry/solver_rotation.json`.
+`uc-browser::solver_switchboard` applies that decision to a live Chrome through the CDP
+`Extensions` domain, unloading every other solver so exactly one runs at a time.
 
 ```bash
-uc solvers fetch                       # download all eight CRXs (verified by verified_contents)
+uc solvers fetch                       # download the six store CRXs (verified by verified_contents)
 uc solvers list                        # catalogue, capabilities, credential requirements
 uc solvers plan --kind recaptcha --host example.com
 uc solvers status
