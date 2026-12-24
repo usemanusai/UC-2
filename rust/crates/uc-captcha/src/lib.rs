@@ -14,12 +14,15 @@
 //!   returned by the model.
 //! * `ocr_engine.py` — the local CPU OCR tier that reads a text CAPTCHA before
 //!   any vision-model call is spent, over a stdin/stdout command contract.
+//! * `puzzle_router.py` — per-kind route plans, vendor task mapping, and
+//!   structural answer verification for every puzzle kind.
 
 pub mod dispatcher;
 pub mod error;
 pub mod ocr;
 pub mod providers;
 pub mod proxy_bridge;
+pub mod puzzle;
 pub mod solver_rotation;
 
 pub use dispatcher::{
@@ -38,6 +41,12 @@ pub use providers::{
 pub use proxy_bridge::{
     build_proxy_config, get_proxy_config_if_available, intercept_and_verify_response,
     is_proxy_healthy, proxy_defaults, verify_llm_action_sequence, ProxyDefaults,
+};
+pub use puzzle::{
+    evaluate_arithmetic, extract_arithmetic_expression, normalize_vision_answer, png_dimensions,
+    puzzle_kind, required_capability, route_plan, vendor_task, verify_answer, vision_prompt,
+    BoxFuture, Confirmer, ExtensionSolver, OcrReader, Puzzle, PuzzleAnswer, PuzzleRouter, Route,
+    RouteAttempt, VendorSolver, Verification, VisionReader, ALL_KINDS, NORMALIZED_GRID,
 };
 pub use solver_rotation::{
     cooldown_for, host_is_scoped, host_specific_solver, now_ms, RotationAction, RotationError,

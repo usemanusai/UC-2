@@ -380,6 +380,100 @@ is what buys the precision above.
 `UC_OCR_COMMAND`, the simpler one-shot contract (image on stdin, answer on
 stdout) for an operator-supplied binary that does not speak the framing.
 
+#### Puzzle kinds and verified routes
+
+Not every CAPTCHA is a line of text. A page can ask for tile indices, click
+coordinates, a drag distance, a rotation angle, an audio transcript, or a signed
+token, and each of those has a different right answer shape.
+`ai_captcha/puzzle_router.py` (and its Rust port `uc-captcha::puzzle`) is the
+one place that knows, per kind, which routes can solve it, which vendor task
+serves it, and what a structurally valid answer looks like. Every route's answer
+is verified before it is returned: a reading that fails its verifier is
+discarded and the next route runs, and when every route declines the router
+returns a decline rather than a guess.
+
+| Kind | Aliases | Routes, in order | Answer check | Vendor task (CapSolver / 2Captcha / AntiCaptcha) |
+|---|---|---|---|---|
+| `text_image` | `text`, `image_select`, `6char_alphanum`, `ocr` | local OCR → local vision → vendor → extension | normalized text, length, charset, rejected answers | `ImageToTextTask` |
+| `math_captcha` | `math`, `arithmetic` | local OCR → local vision → vendor | digits, or an expression the router evaluates; checked against the prompt's expression when it has one | `ImageToTextTask` |
+| `numeric_text` | `numeric`, `numbers` | local OCR → local vision → vendor → extension | digits only, length, rejected answers | `ImageToTextTask` |
+| `image_grid` | `grid`, `recaptcha_grid` | local vision → vendor → extension | indices inside the grid, no duplicates, expected count | widget task when `widget` is set |
+| `image_point` | `point`, `click` | local vision → vendor → extension | points inside the image, no near-duplicates, expected count | widget task when `widget` is set |
+| `click_order` | `order`, `sequence` | local vision → vendor | ordered indices inside the order, or distinct points inside the image | widget task when `widget` is set |
+| `slider` | `jigsaw`, `slide` | local vision → vendor → extension | positive offset within the track | widget task when `widget` is set |
+| `rotate` | `rotation` | local vision → vendor | angle normalized to [-180, 180), non-zero | widget task when `widget` is set |
+| `audio_captcha` | `audio` | local vision → vendor | normalized transcript, length, rejected answers | — |
+| `recaptcha_v2` / `recaptcha_v3` | `recaptcha`, `recaptchav3` | vendor → extension | `03A…` token, at least 80 characters | `ReCaptchaV2TaskProxyLess` / `ReCaptchaV3TaskProxyLess` (CapSolver), `RecaptchaV2TaskProxyless` / `RecaptchaV3TaskProxyless` (2Captcha, AntiCaptcha) |
+| `hcaptcha` | — | vendor → extension | `P1_`/`P0_`/`E0_` token, at least 60 characters | `HCaptchaTaskProxyLess` / `HCaptchaTaskProxyless` |
+| `turnstile` | `cloudflare_turnstile` | vendor → extension | `0.` token, at least 80 characters | `AntiTurnstileTaskProxyLess` / `TurnstileTaskProxyless` |
+| `geetest` | — | vendor → extension | v3 (`geetest_challenge`, `geetest_validate`, `geetest_seccode`) or v4 (`lot_number`, `captcha_output`, `pass_token`, `gen_time`) | `GeeTestTaskProxyLess` / `GeeTestTaskProxyless` |
+| `funcaptcha` | `arkose` | vendor → extension | token of at least 20 characters | `FunCaptchaTaskProxyLess` / `FunCaptchaTaskProxyless` |
+| `auto` | anything unknown | local OCR → local vision → vendor → extension | first verifier that accepts | — |
+
+The vendor route is skipped when the vendor has no task for the kind (a
+standalone slider, for example) or when the widget's required parameters are
+missing; the extension route is skipped unless an installed solver advertises
+the kind's capability (`image_text`, `numeric_text`, `image_grid`, `slider`,
+`recaptcha`, `hcaptcha`, `turnstile`). A grid or point puzzle that belongs to a
+token widget carries `widget` so the vendor task is the widget's task rather
+than a generic image task. Text readings keep the model-confirmation rule: when
+`require_model` is on and a confirmer is configured, a local OCR answer for
+`text_image`, `math_captcha`, or `numeric_text` is accepted only after the model
+reads the same string independently.
+
+The vision prompts are written in the coordinate space vision-language models
+actually report in, and the router converts the reply back:
+
+- **Grid** asks for the tile indices in row-major order, with no example. A
+  concrete example in the prompt is copied verbatim: with `for example [0, 4, 8]`
+  the model returned three tiles for a four-tile puzzle and three for a
+  two-tile one; without it, three of three live grids were exact.
+- **Point** and **click-order** ask for `[x, y]` on a 0-1000 normalized grid;
+  `normalize_vision_answer` scales the reply to pixels with the puzzle's own
+  image size. The model ignores a request for pixel coordinates and answers on
+  the 0-1000 grid anyway, so asking in that space and scaling is the contract
+  that holds. Pointing objects of the form `{"point_2d": [x, y], "label": "1"}`
+  are accepted and ordered by label.
+- **Slider** asks for the gap's left edge in pixels with the track width stated
+  in the prompt. Measured on the live model, that landed within 9 px on every
+  variant, where the normalized-grid wording missed one by 32 px.
+- **Rotate** asks for the arrow's tail and tip on the normalized grid and the
+  router computes the angle from them. A direct angle estimate landed up to 19°
+  off; the tail/tip angle landed within 10° on every live variant.
+
+Python:
+
+```python
+from ai_captcha.captcha_dispatcher import CaptchaDispatcher
+from ai_captcha.puzzle_router import Puzzle
+
+dispatcher = CaptchaDispatcher("capsolver", api_key, proxy_base_url=gateway, proxy_token=token)
+puzzle = Puzzle.from_image(
+    png_bytes, "image_grid", prompt="Select all tiles with a bus",
+    grid_rows=3, grid_cols=3, grid_base=0, expected_count=3,
+)
+answer = dispatcher.solve_puzzle(puzzle)
+if answer.solved:
+    print(answer.route, answer.answer)   # e.g. "local-vision" [0, 4, 8]
+```
+
+Rust:
+
+```bash
+uc captcha puzzle --kind image_grid --image grid.png --prompt "Select all tiles with a bus" \
+  --grid 3x3 --expected-count 3 --json
+uc captcha puzzle --kind slider --image slider.png --track-width 400
+uc captcha puzzle --kind recaptcha_v2 --site-key 6Lc... --page-url https://example.com/login
+```
+
+`uc captcha puzzle` composes the same routes from the environment: the local
+OCR tier (`UC_OCR_*`), the vision model (`UC_OCR_CONFIRM_BASE_URL` /
+`UC_OCR_CONFIRM_MODEL` / `UC_OCR_CONFIRM_TOKEN`, or the OpenRouter keys), and
+the vendor (`--service` plus `--api-key` or the service's environment variable).
+It prints the answer and exits 0 when one was verified, prints `declined: …` and
+exits 1 otherwise; `--json` emits the route, the answer, and every attempt with
+its reason and timing.
+
 ### 5. Routing the AI calls
 
 Three tiers, tried in order:

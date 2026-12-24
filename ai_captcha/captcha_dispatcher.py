@@ -449,6 +449,72 @@ class CaptchaDispatcher:
         logger.warning("[CaptchaDispatcher] every image tier declined (%s)", captcha_type)
         return None
 
+    def _vision_read_puzzle(self, puzzle: Any, prompt: str) -> Optional[str]:
+        """Read a structured puzzle (grid, point, slider, ...) with the model."""
+        if not self.use_proxy or not getattr(puzzle, "images", ()):
+            return None
+        try:
+            from .claude_proxy_bridge import read_puzzle_with_model
+
+            return read_puzzle_with_model(
+                puzzle.images[0],
+                prompt,
+                model=self.proxy_model,
+                base_url=self.proxy_base_url,
+                auth_token=self.proxy_token,
+            )
+        except Exception as exc:
+            logger.warning("[CaptchaDispatcher] puzzle vision read failed: %s", exc)
+            return None
+
+    def _vendor_solve_puzzle(self, task_type: str, params: dict) -> Optional[Any]:
+        """Send one puzzle task to the configured vendor."""
+        if not self.api or not (self.api_key or "").strip():
+            return None
+        try:
+            return self.api.solve(task_type, **params)
+        except Exception as exc:
+            logger.error("[CaptchaDispatcher] vendor puzzle task failed: %s", exc)
+            return None
+
+    def solve_puzzle(self, puzzle: Any) -> Any:
+        """
+        Solve any puzzle kind through the router: text, math, numeric, grid,
+        point, click-order, slider, rotate, audio, or a token widget.
+
+        The router tries the puzzle's routes in cost order — local OCR, the
+        local vision model, the vendor, an extension solver — and verifies each
+        answer structurally before returning it. Returns a
+        :class:`ai_captcha.puzzle_router.PuzzleAnswer`; ``answer.solved`` is
+        false when every route declined.
+        """
+        from .puzzle_router import PuzzleRouter
+
+        confirmer = None
+        if self.use_proxy:
+            from .claude_proxy_bridge import confirm_with_model
+
+            confirmer = lambda image, expected: confirm_with_model(  # noqa: E731
+                image,
+                expected,
+                model=self.proxy_model,
+                base_url=self.proxy_base_url,
+                auth_token=self.proxy_token,
+            )
+        router = PuzzleRouter(
+            ocr_reader=(
+                (lambda image: self._solve_local_ocr(image, list(getattr(puzzle, "previous", ()))))
+                if self.use_local_ocr
+                else None
+            ),
+            vision_reader=self._vision_read_puzzle,
+            vendor_solver=self._vendor_solve_puzzle,
+            vendor_name=self.service,
+            confirmer=confirmer,
+            require_model=bool(self.require_model and self.use_proxy and self.use_local_ocr),
+        )
+        return router.solve(puzzle)
+
 
 def get_dispatcher(
     service: str = "capsolver",

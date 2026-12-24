@@ -1043,6 +1043,11 @@ enum DriverAction {
     },
 }
 
+// `Puzzle` carries the whole puzzle surface (images, geometry, vendor
+// parameters) and so is much larger than the other variants. The enum is
+// built by clap and matched once at startup, never stored in a collection, so
+// the size difference costs nothing worth the indirection a box would add.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 enum CaptchaAction {
     /// Create a provider task and poll until it is ready.
@@ -1083,6 +1088,81 @@ enum CaptchaAction {
         /// An answer the form already rejected (repeatable).
         #[arg(long = "previous")]
         previous: Vec<String>,
+    },
+    /// Solve any puzzle kind through its verified route plan.
+    Puzzle {
+        /// Puzzle kind: text_image, math_captcha, numeric_text, image_grid,
+        /// image_point, click_order, slider, rotate, audio_captcha,
+        /// recaptcha_v2, recaptcha_v3, hcaptcha, turnstile, geetest,
+        /// funcaptcha, or auto.
+        #[arg(long, default_value = "auto")]
+        kind: String,
+        /// Challenge image file (repeatable).
+        #[arg(long = "image")]
+        images: Vec<PathBuf>,
+        /// Audio challenge file.
+        #[arg(long)]
+        audio: Option<PathBuf>,
+        /// The instruction shown to the user.
+        #[arg(long)]
+        prompt: Option<String>,
+        /// Widget site key.
+        #[arg(long)]
+        site_key: Option<String>,
+        /// Page URL the widget lives on.
+        #[arg(long)]
+        page_url: Option<String>,
+        /// Widget action (login, submit, ...).
+        #[arg(long)]
+        action: Option<String>,
+        /// Minimum score for reCAPTCHA v3.
+        #[arg(long)]
+        min_score: Option<f64>,
+        /// Enterprise widget flag.
+        #[arg(long)]
+        enterprise: bool,
+        /// Grid geometry as ROWSxCOLS.
+        #[arg(long)]
+        grid: Option<String>,
+        /// Index of the top-left tile (0 or 1).
+        #[arg(long, default_value_t = 0)]
+        grid_base: u32,
+        /// How many tiles, points, or clicks the puzzle expects.
+        #[arg(long, default_value_t = 0)]
+        expected_count: usize,
+        /// Slider track width in pixels.
+        #[arg(long, default_value_t = 0)]
+        track_width: u32,
+        /// Widget kind a grid or point puzzle belongs to.
+        #[arg(long)]
+        widget: Option<String>,
+        /// Vendor metadata entry as KEY=VALUE (repeatable).
+        #[arg(long = "metadata")]
+        metadata: Vec<String>,
+        /// An answer the form already rejected (repeatable).
+        #[arg(long = "previous")]
+        previous: Vec<String>,
+        /// Expected text length.
+        #[arg(long, default_value_t = 0)]
+        expected_length: usize,
+        /// Allowed characters.
+        #[arg(long)]
+        charset: Option<String>,
+        /// Vendor service: capsolver, 2captcha, or anticaptcha.
+        #[arg(long, default_value = "capsolver")]
+        service: String,
+        /// Vendor API key; falls back to the service's environment variable.
+        #[arg(long)]
+        api_key: Option<String>,
+        /// Require model confirmation for text readings.
+        #[arg(long)]
+        require_model: bool,
+        /// Skip model confirmation for text readings.
+        #[arg(long)]
+        no_require_model: bool,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -3801,6 +3881,77 @@ fn panel_suffix(ocr: &uc_captcha::ocr::OcrConfig) -> String {
     format!("{consensus}{panel}{verify}")
 }
 
+/// Local OCR tier as a puzzle router reader.
+struct TierOcrReader<'a> {
+    tier: &'a uc_captcha::ocr::LocalOcrTier,
+    previous: &'a [String],
+}
+
+impl uc_captcha::OcrReader for TierOcrReader<'_> {
+    fn read(&self, image: &[u8]) -> Option<String> {
+        self.tier.read_text(image, self.previous)
+    }
+}
+
+/// OpenRouter vision client as a puzzle router reader.
+struct OpenRouterVisionReader<'a> {
+    client: &'a uc_integrations::openrouter::OpenRouterClient,
+    model: Option<&'a str>,
+}
+
+impl uc_captcha::VisionReader for OpenRouterVisionReader<'_> {
+    fn read<'a>(
+        &'a self,
+        prompt: &'a str,
+        image: &'a [u8],
+    ) -> uc_captcha::BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            self.client
+                .vision(
+                    prompt,
+                    &uc_browser::page::base64_encode(image),
+                    self.model,
+                    0.0,
+                    64,
+                )
+                .await
+                .ok()
+        })
+    }
+}
+
+/// OpenRouter vision client as a text-reading confirmer.
+struct OpenRouterConfirmer<'a> {
+    client: &'a uc_integrations::openrouter::OpenRouterClient,
+    model: Option<&'a str>,
+}
+
+impl uc_captcha::Confirmer for OpenRouterConfirmer<'_> {
+    fn confirm<'a>(
+        &'a self,
+        image: &'a [u8],
+        expected: &'a str,
+    ) -> uc_captcha::BoxFuture<'a, Option<bool>> {
+        Box::pin(async move {
+            let prompt = "Read the text in this CAPTCHA image. Reply with the characters only, no spaces, no punctuation, no explanation.";
+            let response = self
+                .client
+                .vision(
+                    prompt,
+                    &uc_browser::page::base64_encode(image),
+                    self.model,
+                    0.0,
+                    32,
+                )
+                .await
+                .ok()?;
+            let reading = uc_captcha::normalize_captcha_text(&response).to_lowercase();
+            let expected = uc_captcha::normalize_captcha_text(expected).to_lowercase();
+            Some(!reading.is_empty() && reading == expected)
+        })
+    }
+}
+
 /// Read one image CAPTCHA and report it, returning the process exit code.
 ///
 /// Split out of the command handler so the printing paths and the rejected-answer
@@ -3988,6 +4139,165 @@ fn captcha(action: CaptchaAction) -> Result<()> {
             let code = captcha_ocr(&image, json, &previous, &tier)?;
             if code != 0 {
                 std::process::exit(code);
+            }
+            Ok(())
+        }
+        CaptchaAction::Puzzle {
+            kind,
+            images,
+            audio,
+            prompt,
+            site_key,
+            page_url,
+            action,
+            min_score,
+            enterprise,
+            grid,
+            grid_base,
+            expected_count,
+            track_width,
+            widget,
+            metadata,
+            previous,
+            expected_length,
+            charset,
+            service,
+            api_key,
+            require_model,
+            no_require_model,
+            json,
+        } => {
+            let mut puzzle = uc_captcha::Puzzle::new(&kind);
+            for path in &images {
+                let bytes =
+                    std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+                puzzle.images.push(bytes);
+            }
+            if let Some(path) = &audio {
+                puzzle.audio =
+                    std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+            }
+            if let Some(prompt) = prompt {
+                puzzle.prompt = prompt;
+            }
+            if let Some(site_key) = site_key {
+                puzzle.site_key = site_key;
+            }
+            if let Some(page_url) = page_url {
+                puzzle.page_url = page_url;
+            }
+            if let Some(action) = action {
+                puzzle.action = action;
+            }
+            if let Some(min_score) = min_score {
+                puzzle.min_score = min_score;
+            }
+            puzzle.enterprise = enterprise;
+            if let Some(grid) = grid {
+                let (rows, cols) = grid
+                    .split_once(['x', 'X'])
+                    .with_context(|| format!("grid '{grid}' is not ROWSxCOLS"))?;
+                puzzle.grid_rows = rows
+                    .trim()
+                    .parse()
+                    .with_context(|| format!("grid rows in '{grid}'"))?;
+                puzzle.grid_cols = cols
+                    .trim()
+                    .parse()
+                    .with_context(|| format!("grid columns in '{grid}'"))?;
+            }
+            puzzle.grid_base = grid_base;
+            puzzle.expected_count = expected_count;
+            puzzle.track_width = track_width;
+            if let Some(widget) = widget {
+                puzzle.widget = widget;
+            }
+            for entry in &metadata {
+                let (key, value) = entry
+                    .split_once('=')
+                    .with_context(|| format!("metadata '{entry}' is not KEY=VALUE"))?;
+                let value = serde_json::from_str(value)
+                    .unwrap_or_else(|_| serde_json::Value::String(value.to_string()));
+                puzzle.metadata.insert(key.to_string(), value);
+            }
+            puzzle.previous = previous.clone();
+            puzzle.expected_length = expected_length;
+            if let Some(charset) = charset {
+                puzzle.charset = charset;
+            }
+
+            let tier = uc_captcha::ocr::LocalOcrTier::from_env();
+            let (keys, preferred) = resolve_ai_settings(None, None)?;
+            let (vision_client, vision_model) = match confirm_endpoint_from_env() {
+                Some((client, model)) => (client, Some(model)),
+                None => {
+                    let model = std::env::var("UC_VISION_MODEL")
+                        .ok()
+                        .filter(|model| !model.trim().is_empty())
+                        .unwrap_or(preferred);
+                    (
+                        uc_integrations::openrouter::OpenRouterClient::new(keys),
+                        (!model.trim().is_empty()).then_some(model),
+                    )
+                }
+            };
+            let vendor_key = api_key
+                .or_else(|| match service.as_str() {
+                    "2captcha" => std::env::var("TWOCAPTCHA_API_KEY").ok(),
+                    "anticaptcha" => std::env::var("ANTICAPTCHA_API_KEY").ok(),
+                    _ => std::env::var("CAPSOLVER_API_KEY").ok(),
+                })
+                .filter(|key| !key.trim().is_empty());
+            let dispatcher = vendor_key
+                .map(|key| CaptchaDispatcher::new(&service, key))
+                .filter(CaptchaDispatcher::has_client);
+
+            let ocr_reader = TierOcrReader {
+                tier: &tier,
+                previous: &previous,
+            };
+            let vision_reader = OpenRouterVisionReader {
+                client: &vision_client,
+                model: vision_model.as_deref(),
+            };
+            let confirmer = OpenRouterConfirmer {
+                client: &vision_client,
+                model: vision_model.as_deref(),
+            };
+            let mut router = uc_captcha::PuzzleRouter::new()
+                .with_ocr(&ocr_reader)
+                .with_vision(&vision_reader)
+                .with_confirmer(&confirmer)
+                .requiring_model(require_model || (!no_require_model && ocr_require_model()));
+            if let Some(dispatcher) = &dispatcher {
+                router = router.with_vendor(&service, dispatcher);
+            }
+            let answer = runtime()?.block_on(router.solve(&puzzle));
+            if json {
+                let document = serde_json::json!({
+                    "kind": puzzle.canonical_kind(),
+                    "route": answer.route.as_str(),
+                    "verified": answer.verified,
+                    "answer": &answer.answer,
+                    "reason": &answer.reason,
+                    "attempts": answer.attempts.iter().map(|attempt| serde_json::json!({
+                        "route": attempt.route.as_str(),
+                        "ok": attempt.ok,
+                        "detail": &attempt.detail,
+                        "elapsed_ms": attempt.elapsed_ms,
+                    })).collect::<Vec<_>>(),
+                });
+                println!("{}", serde_json::to_string_pretty(&document)?);
+            } else if let Some(value) = &answer.answer {
+                match value {
+                    serde_json::Value::String(text) => println!("{text}"),
+                    other => println!("{}", serde_json::to_string(other)?),
+                }
+            } else {
+                eprintln!("declined: {}", answer.reason);
+            }
+            if !answer.solved() {
+                std::process::exit(1);
             }
             Ok(())
         }
@@ -4401,6 +4711,20 @@ fn ocr_require_model() -> bool {
     }
 }
 
+/// Resolve `UC_OCR_CONFIRM_BASE_URL` to a chat-completions endpoint.
+///
+/// The Python bridge treats the value as a base URL and appends
+/// `/v1/chat/completions`; the Rust client posts to the URL as given. Accepting
+/// both forms keeps one environment variable working for both sides.
+fn chat_completions_url(base: &str) -> String {
+    let trimmed = base.trim().trim_end_matches('/');
+    if trimmed.ends_with("/chat/completions") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/v1/chat/completions")
+    }
+}
+
 /// A dedicated confirmation endpoint from `UC_OCR_CONFIRM_BASE_URL` and
 /// `UC_OCR_CONFIRM_MODEL`, authenticated with `UC_OCR_CONFIRM_TOKEN`.
 fn confirm_endpoint_from_env() -> Option<(uc_integrations::openrouter::OpenRouterClient, String)> {
@@ -4425,7 +4749,8 @@ fn confirm_endpoint_from_env() -> Option<(uc_integrations::openrouter::OpenRoute
         vec![token]
     };
     Some((
-        uc_integrations::openrouter::OpenRouterClient::new(keys).with_base_url(base_url),
+        uc_integrations::openrouter::OpenRouterClient::new(keys)
+            .with_base_url(chat_completions_url(&base_url)),
         model,
     ))
 }
@@ -6313,6 +6638,65 @@ mod tests {
         use clap::Parser;
         let cli = Cli::parse_from(["uc", "config"]);
         assert!(matches!(cli.command, Command::Config { .. }));
+    }
+
+    #[test]
+    fn chat_completions_url_accepts_a_base_or_a_full_endpoint() {
+        use super::chat_completions_url;
+        assert_eq!(
+            chat_completions_url("http://127.0.0.1:16384"),
+            "http://127.0.0.1:16384/v1/chat/completions"
+        );
+        assert_eq!(
+            chat_completions_url("http://127.0.0.1:16384/"),
+            "http://127.0.0.1:16384/v1/chat/completions"
+        );
+        assert_eq!(
+            chat_completions_url("http://127.0.0.1:16384/v1/chat/completions"),
+            "http://127.0.0.1:16384/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn cli_parses_the_captcha_puzzle_subcommand() {
+        use super::{CaptchaAction, Cli, Command};
+        use clap::Parser;
+        let cli = Cli::parse_from([
+            "uc",
+            "captcha",
+            "puzzle",
+            "--kind",
+            "image_grid",
+            "--image",
+            "grid.png",
+            "--prompt",
+            "Select all tiles with a bus",
+            "--grid",
+            "3x3",
+            "--expected-count",
+            "3",
+            "--json",
+        ]);
+        match cli.command {
+            Command::Captcha {
+                action:
+                    CaptchaAction::Puzzle {
+                        kind,
+                        images,
+                        grid,
+                        expected_count,
+                        json,
+                        ..
+                    },
+            } => {
+                assert_eq!(kind, "image_grid");
+                assert_eq!(images.len(), 1);
+                assert_eq!(grid.as_deref(), Some("3x3"));
+                assert_eq!(expected_count, 3);
+                assert!(json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 
     #[test]

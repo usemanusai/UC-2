@@ -340,6 +340,39 @@ def adjudicate_candidates(
     return None
 
 
+def read_puzzle_with_model(
+    image_bytes: bytes,
+    prompt: str,
+    *,
+    model: Optional[str] = None,
+    base_url: Optional[str] = None,
+    auth_token: Optional[str] = None,
+    timeout: float = 60.0,
+    temperature: float = 0.0,
+    max_tokens: int = 64,
+) -> Optional[str]:
+    """
+    Ask the vision model to answer a structured puzzle prompt.
+
+    Used by the puzzle router for grid, point, click-order, slider and rotate
+    challenges, where the model's reply is JSON rather than a bare reading. The
+    endpoint and model resolve the same way as :func:`confirm_with_model`, so
+    one gateway configuration serves both.
+    """
+    if not image_bytes or not prompt:
+        return None
+    return _chat_vision(
+        image_bytes,
+        prompt,
+        model=model or _CONFIRM_DEFAULT_MODEL,
+        base_url=base_url or _CONFIRM_DEFAULT_URL,
+        auth_token=auth_token or _CONFIRM_DEFAULT_TOKEN,
+        timeout=timeout,
+        temperature=temperature,
+        max_tokens=max_tokens,
+    )
+
+
 def confirm_with_model(
     image_bytes: bytes,
     expected: str,

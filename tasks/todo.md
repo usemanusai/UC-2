@@ -1258,3 +1258,55 @@ flowchart TB
 
 - **Existing Code Reused (95% Rule):** `confirm_with_model`, `_chat_vision`, `OpenRouterClient::vision` and the confirmation gate from Sections 17 and 22; only the default model and the endpoint override were added.
 - **Impact:** confirmation now uses the strongest abliterated vision model the catalog offers, reachable through the OpenProxy gateway, with the model and endpoint swappable by environment variable.
+
+---
+
+## Section 24: Verified puzzle routes for every CAPTCHA kind (Completed: 2026-12-24 18:10)
+
+- [x] 24.1 Mapped the puzzle surface the stack already touched — text, math, numeric, grid, point, click-order, slider, rotate, audio and the six token widgets — against the existing `ai_captcha` dispatcher, the vendor task contracts, the extension solver catalogue (`uc-env::solvers::CaptchaKind`) and the converter's captcha types, so every kind reuses the existing OCR tier, proxy bridge, provider clients and telemetry instead of a parallel solver.
+- [x] 24.2 Verified the vendor task names against each provider's `createTask` contract with Context7 (`/websites/capsolver`, `/2captcha/2captcha-python`, `/anti-captcha/anticaptcha-python`): CapSolver `ImageToTextTask`, `ReCaptchaV2TaskProxyLess`, `ReCaptchaV3TaskProxyLess`, `HCaptchaTaskProxyLess`, `AntiTurnstileTaskProxyLess`, `GeeTestTaskProxyLess`, `FunCaptchaTaskProxyLess`; 2Captcha and AntiCaptcha `ImageToTextTask`, `RecaptchaV2TaskProxyless`, `RecaptchaV3TaskProxyless`, `HCaptchaTaskProxyless`, `TurnstileTaskProxyless`, `GeeTestTaskProxyless`, `FunCaptchaTaskProxyless`.
+- [x] 24.3 Added `ai_captcha/puzzle_router.py`: sixteen canonical kinds with aliases, per-kind route plans (local OCR → local vision → vendor → extension → decline), the extension capability table, the vendor task catalogue and parameter builder (enterprise payloads, v3 action/score, Turnstile metadata, GeeTest v3/v4, FunCaptcha public key), structural verifiers for every kind, arithmetic extraction and evaluation, PNG geometry, vision prompts, normalized-coordinate conversion, and `PuzzleRouter` returning the first verified answer with every attempt recorded.
+- [x] 24.4 Wired the router into the Python dispatcher (`CaptchaDispatcher.solve_puzzle`, with `_vision_read_puzzle` and `_vendor_solve_puzzle`) and added `read_puzzle_with_model` to the proxy bridge using the confirmation defaults.
+- [x] 24.5 Ported the module to Rust (`uc-captcha::puzzle`, 149 crate tests) with boxed-future solver traits, `impl VendorSolver for TaskApi` and `CaptchaDispatcher`, and wired `uc captcha puzzle` in the CLI with the OCR tier, the vision client, the confirmer and the vendor dispatcher composed from the environment.
+- [x] 24.6 Measured the vision prompts against the live model and fixed what the measurements showed: removed the concrete examples (the model copied them), asked point/click-order on the 0-1000 grid and scaled to pixels, asked the slider for pixels with the track width stated, asked rotate for the arrow's tail and tip and computed the angle, and evaluated expression readings in the math verifier.
+- [x] 24.7 Ran the router live against a puzzle lab serving all eight image kinds with server-side truth. Clean run with `qwen/qwen3.8-27b` on the main gateway: text 5/5, math 5/5, numeric 5/5, rotate 5/5, slider 4/5 (the one wrong answer was a 400 on a 400 px track, now rejected by the exclusive bound and confirmed declined on the rerun), point 2/5 with 3 declined, click-order 1/5 with 4 declined, grid 0/5 with 5 declined. Prompt experiments with `gemini-3-1-flash-lite` while its lane was live: grid 3/3, point 3/3, click-order 3/3, slider 4/4, rotate 5/5. Every malformed, echoed or cached reply was declined by its verifier; the only wrong answer in the clean run was the slider edge case the tightened bound now declines.
+- [x] 24.8 Added 118 Python tests and 149 Rust crate tests, updated README and `rust/PARITY.md`.
+
+### Architectural Integration Diagram — Section 24
+
+```mermaid
+flowchart TB
+  classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+  classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+  classDef verified fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+  subgraph Existing_Captcha_Stack ["Reused CAPTCHA Stack"]
+    OCR["uc-captcha ocr LocalOcrTier"];
+    BRIDGE["claude_proxy_bridge chat vision"];
+    VENDOR["uc-captcha providers TaskApi"];
+    DISPATCH["CaptchaDispatcher telemetry"];
+    SOLVERS["uc-env solvers CaptchaKind"];
+  end
+  subgraph Added_Puzzle_Router ["Added in Section 24"]
+    PY["ai_captcha puzzle_router.py"];
+    RS["uc-captcha puzzle.rs"];
+    CLI["uc captcha puzzle"];
+    LAB["puzzle lab and live harness"];
+  end
+  OCR -->|"Local OCR Route"| PY;
+  BRIDGE -->|"Local Vision Route"| PY;
+  VENDOR -->|"Vendor Route"| PY;
+  SOLVERS -->|"Extension Capability"| PY;
+  DISPATCH -->|"solve_puzzle"| PY;
+  PY -->|"Ported To"| RS;
+  RS -->|"Exposed As"| CLI;
+  LAB -->|"Live Verification"| PY;
+  LAB -->|"Live Verification"| CLI;
+  class OCR,BRIDGE,VENDOR,DISPATCH,SOLVERS existing;
+  class PY,RS,CLI added;
+  class LAB verified;
+```
+
+### Section 24 Review Summary
+
+- **Existing Code Reused (95% Rule):** the local OCR tier, the proxy bridge's `_chat_vision`, the three provider clients and their telemetry, the extension solver catalogue's `CaptchaKind` names, and the converter's captcha type table; the router only adds the per-kind tables, verifiers and route loop, and both languages reuse their existing HTTP, OCR and confirmation code.
+- **Impact:** every CAPTCHA kind the stack meets now has a defined route plan, a vendor task mapping, an extension capability and a structural verifier; a route that cannot prove its answer declines instead of typing, clicking or injecting a guess.
