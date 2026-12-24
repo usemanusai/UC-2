@@ -4711,6 +4711,20 @@ fn ocr_require_model() -> bool {
     }
 }
 
+/// Resolve `UC_OCR_CONFIRM_BASE_URL` to a chat-completions endpoint.
+///
+/// The Python bridge treats the value as a base URL and appends
+/// `/v1/chat/completions`; the Rust client posts to the URL as given. Accepting
+/// both forms keeps one environment variable working for both sides.
+fn chat_completions_url(base: &str) -> String {
+    let trimmed = base.trim().trim_end_matches('/');
+    if trimmed.ends_with("/chat/completions") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/v1/chat/completions")
+    }
+}
+
 /// A dedicated confirmation endpoint from `UC_OCR_CONFIRM_BASE_URL` and
 /// `UC_OCR_CONFIRM_MODEL`, authenticated with `UC_OCR_CONFIRM_TOKEN`.
 fn confirm_endpoint_from_env() -> Option<(uc_integrations::openrouter::OpenRouterClient, String)> {
@@ -4735,7 +4749,8 @@ fn confirm_endpoint_from_env() -> Option<(uc_integrations::openrouter::OpenRoute
         vec![token]
     };
     Some((
-        uc_integrations::openrouter::OpenRouterClient::new(keys).with_base_url(base_url),
+        uc_integrations::openrouter::OpenRouterClient::new(keys)
+            .with_base_url(chat_completions_url(&base_url)),
         model,
     ))
 }
@@ -6623,6 +6638,65 @@ mod tests {
         use clap::Parser;
         let cli = Cli::parse_from(["uc", "config"]);
         assert!(matches!(cli.command, Command::Config { .. }));
+    }
+
+    #[test]
+    fn chat_completions_url_accepts_a_base_or_a_full_endpoint() {
+        use super::chat_completions_url;
+        assert_eq!(
+            chat_completions_url("http://127.0.0.1:16384"),
+            "http://127.0.0.1:16384/v1/chat/completions"
+        );
+        assert_eq!(
+            chat_completions_url("http://127.0.0.1:16384/"),
+            "http://127.0.0.1:16384/v1/chat/completions"
+        );
+        assert_eq!(
+            chat_completions_url("http://127.0.0.1:16384/v1/chat/completions"),
+            "http://127.0.0.1:16384/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn cli_parses_the_captcha_puzzle_subcommand() {
+        use super::{CaptchaAction, Cli, Command};
+        use clap::Parser;
+        let cli = Cli::parse_from([
+            "uc",
+            "captcha",
+            "puzzle",
+            "--kind",
+            "image_grid",
+            "--image",
+            "grid.png",
+            "--prompt",
+            "Select all tiles with a bus",
+            "--grid",
+            "3x3",
+            "--expected-count",
+            "3",
+            "--json",
+        ]);
+        match cli.command {
+            Command::Captcha {
+                action:
+                    CaptchaAction::Puzzle {
+                        kind,
+                        images,
+                        grid,
+                        expected_count,
+                        json,
+                        ..
+                    },
+            } => {
+                assert_eq!(kind, "image_grid");
+                assert_eq!(images.len(), 1);
+                assert_eq!(grid.as_deref(), Some("3x3"));
+                assert_eq!(expected_count, 3);
+                assert!(json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 
     #[test]
