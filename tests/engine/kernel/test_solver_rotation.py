@@ -137,11 +137,9 @@ def test_wildcard_pattern_matches_every_host():
 @pytest.mark.parametrize(
     "text, expected",
     [
-        ("Free AI ReCaptcha Solver", "raptor-recaptcha"),
-        ("reCAPTCHA Solver by Raptor", "raptor-recaptcha"),
         ("Captcha Plugin: Turnstile Solver by Raptor", "raptor-turnstile"),
         ("Captcha Helper", "captcha-helper"),
-        ("iomcoelgdkghlligeempdbfcaobodacg", "raptor-recaptcha"),
+        ("ijmhjekchmipnifjiahkapifokdffffo", "raptor-turnstile"),
         ("something unrelated", None),
         ("", None),
     ],
@@ -160,21 +158,21 @@ def test_solver_for_text_joins_multiple_haystacks():
 
 
 def test_solver_for_dir_uses_the_directory_name(tmp_path):
-    directory = tmp_path / "free-ai-recaptcha-solver"
+    directory = tmp_path / "turnstile-solver"
     directory.mkdir()
 
-    assert solver_for_dir(str(directory)).slug == "raptor-recaptcha"
+    assert solver_for_dir(str(directory)).slug == "raptor-turnstile"
 
 
 def test_solver_for_dir_reads_the_manifest(tmp_path):
     directory = tmp_path / "extension-1234"
     directory.mkdir()
     (directory / "manifest.json").write_text(
-        json.dumps({"name": "Captcha Plugin: ReCaptcha Solver by Raptor", "description": "solves"}),
+        json.dumps({"name": "Captcha Plugin: Turnstile Solver by Raptor", "description": "solves"}),
         encoding="utf-8",
     )
 
-    assert solver_for_dir(str(directory)).slug == "raptor-recaptcha"
+    assert solver_for_dir(str(directory)).slug == "raptor-turnstile"
 
 
 def test_solver_for_dir_returns_none_without_a_match(tmp_path):

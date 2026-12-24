@@ -156,7 +156,7 @@ scripts.
 
 ## CAPTCHA solver rotation
 
-`uc-env::solvers` is the single catalogue for the eight Chrome Web Store solvers that replace the
+`uc-env::solvers` is the single catalogue for the seven Chrome Web Store solvers that replace the
 retired Moodle/Shaparak packages. Each entry carries the real store ID, listing URL, capabilities,
 host scope, credential requirements, and the exact `chrome.storage` document taken from the
 published extension. `uc-captcha::solver_rotation` decides which one a page gets (host-specific

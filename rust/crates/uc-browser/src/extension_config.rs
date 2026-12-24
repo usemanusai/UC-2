@@ -650,7 +650,6 @@ mod tests {
     fn every_replacement_solver_with_local_defaults_has_a_rule() {
         let rules = extension_rules();
         let slugs: Vec<&str> = rules.iter().map(|rule| rule.slug).collect();
-        assert!(slugs.contains(&"raptor-recaptcha"));
         assert!(slugs.contains(&"raptor-turnstile"));
         assert!(slugs.contains(&"captcha-helper"));
         assert!(slugs.contains(&"captchax"));
@@ -681,15 +680,11 @@ mod tests {
             true
         );
 
-        let raptor = rules
-            .iter()
-            .find(|rule| rule.slug == "raptor-recaptcha")
-            .expect("raptor");
         assert_eq!(
-            rule_index_for_extension_id("iomcoelgdkghlligeempdbfcaobodacg"),
+            rule_index_for_extension_id("ijmhjekchmipnifjiahkapifokdffffo"),
             rules
                 .iter()
-                .position(|rule| rule.slug == "raptor-recaptcha")
+                .position(|rule| rule.slug == "raptor-turnstile")
         );
         assert_eq!(rule_index_for_extension_id("unknown"), None);
         assert_eq!(
@@ -705,7 +700,12 @@ mod tests {
                 .map(|index| rules[index].slug),
             Some("captchax")
         );
-        assert!(raptor.ext_id.is_some());
+        assert!(rules
+            .iter()
+            .find(|rule| rule.slug == "raptor-turnstile")
+            .expect("turnstile")
+            .ext_id
+            .is_some());
     }
 
     #[test]
