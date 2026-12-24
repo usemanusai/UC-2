@@ -50,6 +50,9 @@ chromedriver*.exe
 *.sqlite
 engine/registry/discovery_results.db
 engine/registry/last_working_model.txt
+engine/registry/ai_models.json
+engine/registry/ai_models.json.bak
+engine/registry/ai_models.json.tmp
 
 # ── Log files ────────────────────────────────────────────────────────────────
 *.log

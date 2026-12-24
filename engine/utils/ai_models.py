@@ -10,12 +10,19 @@ This module reads and writes the *same* document
 same rules:
 
 * ranking — non-chat families removed, vision-capable entries first when the
-  caller needs vision, then the newest version tuple, then the id;
+  caller needs vision, gateway priority when the listing reports it, then the
+  newest version tuple, then the id;
 * precedence — explicit model, then the provider's environment override, then a
   fresh catalogue entry, then the provider's static default;
 * freshness — entries older than ``DEFAULT_TTL`` are ignored until refreshed;
 * failure handling — a failed refresh keeps the previous models and records the
   error, so an outage degrades to the last known catalogue.
+
+A gateway listing (OpenProxy and similar) carries routing metadata —
+``live_targets``, ``priority`` and ``health`` — on each entry. When that
+metadata is present only ids the gateway reports as live are ranked, highest
+priority first, so a resolver picks a model that is actually served instead of
+an obscure fine-tune from the long tail.
 
 Run it directly to refresh or inspect from the Python side::
 
@@ -83,6 +90,18 @@ VISION_MARKERS = (
     "mistral-large",
 )
 
+#: Ids that match a vision marker but are known text-only families.
+NON_VISION_MARKERS = (
+    "gpt-oss",
+    "gpt-3.5",
+)
+
+#: Catalogue provider ids for the two OpenAI-compatible endpoints the CAPTCHA
+#: bridge talks to. They are not BYOK providers: each is refreshed from its own
+#: `/v1/models` listing and resolved the same way.
+OCR_CONFIRM_PROVIDER = "ocr-confirm"
+CLAUDE_PROXY_PROVIDER = "claude-proxy"
+
 SOURCE_EXPLICIT = "explicit"
 SOURCE_ENVIRONMENT = "environment"
 SOURCE_DISCOVERED = "discovered"
@@ -100,6 +119,8 @@ def catalogue_path(project_root: Optional[str] = None) -> str:
 
 def looks_like_vision_model(model: str) -> bool:
     lowered = model.lower()
+    if any(marker in lowered for marker in NON_VISION_MARKERS):
+        return False
     return any(marker in lowered for marker in VISION_MARKERS)
 
 
@@ -130,21 +151,50 @@ def version_tuple(model: str) -> list:
     return groups[:4]
 
 
-def make_entry(model_id: str, created: Optional[int] = None) -> dict:
-    return {
+def make_entry(
+    model_id: str,
+    created: Optional[int] = None,
+    *,
+    live_targets: Optional[int] = None,
+    priority: Optional[int] = None,
+    health: Optional[str] = None,
+) -> dict:
+    entry = {
         "id": model_id,
         "created": created,
         "vision": looks_like_vision_model(model_id),
     }
+    if live_targets is not None:
+        entry["live_targets"] = live_targets
+    if priority is not None:
+        entry["priority"] = priority
+    if health is not None:
+        entry["health"] = health
+    return entry
+
+
+def is_live(entry: dict) -> bool:
+    """Whether a gateway listing reports the id as currently servable."""
+    if not entry.get("live_targets"):
+        return False
+    health = str(entry.get("health") or "").lower()
+    return health not in ("degraded", "down", "unhealthy", "offline")
 
 
 def _compare_entries(left: dict, right: dict) -> int:
     """Total order of `uc_core::ai_catalog::rank_models`.
 
-    Newer version tuple first, then the longer id (a more specific variant), then
-    the id itself. Comparing the tuples directly — rather than negated keys —
-    keeps ``[4, 1]`` ahead of ``[4]`` exactly as the Rust `Vec<u32>` ordering does.
+    Gateway priority first (higher wins), then the newer version tuple, then the
+    longer id (a more specific variant), then the id itself. Comparing the tuples
+    directly — rather than negated keys — keeps ``[4, 1]`` ahead of ``[4]``
+    exactly as the Rust `Vec<u32>` ordering does.
     """
+    left_priority = left.get("priority")
+    right_priority = right.get("priority")
+    left_priority = -(10**9) if left_priority is None else int(left_priority)
+    right_priority = -(10**9) if right_priority is None else int(right_priority)
+    if left_priority != right_priority:
+        return -1 if left_priority > right_priority else 1
     left_version = version_tuple(left.get("id", ""))
     right_version = version_tuple(right.get("id", ""))
     if left_version != right_version:
@@ -160,11 +210,14 @@ def _compare_entries(left: dict, right: dict) -> int:
 
 def rank_models(models: Iterable[dict], vision_required: bool = False) -> list:
     """Rank entries best-first with the same total order the Rust engine uses."""
+    models = list(models)
+    gateway_listing = any(entry.get("live_targets") is not None for entry in models)
     candidates = [
         entry
         for entry in models
         if is_chat_model(entry.get("id", ""))
         and (not vision_required or entry.get("vision", False))
+        and (not gateway_listing or is_live(entry))
     ]
     candidates.sort(key=functools.cmp_to_key(_compare_entries))
     return candidates
@@ -254,6 +307,72 @@ def resolve_model(
         if picked:
             return picked, SOURCE_DISCOVERED
     return static_default, SOURCE_DEFAULT
+
+
+def resolve_live_model(
+    provider_id: str,
+    *,
+    base_url: str,
+    api_key: str = "",
+    explicit: Optional[str] = None,
+    catalog: Optional[dict] = None,
+    vision_required: bool = True,
+    now: Optional[int] = None,
+    ttl: int = DEFAULT_TTL_SECONDS,
+    refresh: bool = True,
+    timeout: float = 20.0,
+) -> Optional[str]:
+    """
+    Resolve a model for an OpenAI-compatible endpoint from its live listing.
+
+    Precedence: an explicit pin (``explicit``, anything but empty or ``auto``),
+    then a fresh catalogue entry whose ``source`` matches the endpoint, then a
+    refresh from ``{base_url}/v1/models``. Returns ``None`` when nothing
+    resolves — callers with no static default decline instead of sending a
+    retired id.
+    """
+    pin = (explicit or "").strip()
+    if pin and pin.lower() != "auto":
+        return pin
+    source = models_url_for_base(base_url)
+    catalog = load_catalog() if catalog is None else catalog
+    now = int(time.time()) if now is None else now
+    entry = entry_for(catalog, provider_id)
+    if entry is not None and entry.get("source") != source:
+        catalog = {
+            **catalog,
+            "providers": [
+                current
+                for current in catalog.get("providers", [])
+                if current.get("provider") != provider_id
+            ],
+        }
+        entry = None
+    if not is_fresh(entry, now, ttl):
+        if not refresh:
+            return None
+        entry = refresh_provider(
+            {"id": provider_id, "protocol": "openai_chat"},
+            api_key=api_key,
+            base_url=chat_completions_url(base_url),
+            catalog=catalog,
+            now=now,
+            timeout=timeout,
+        )
+        catalog["providers"] = [
+            current
+            for current in catalog.get("providers", [])
+            if current.get("provider") != provider_id
+        ]
+        catalog["providers"].append(entry)
+        catalog["providers"].sort(key=lambda current: current.get("provider", ""))
+        try:
+            save_catalog(catalog)
+        except OSError:
+            pass
+    if entry is None or entry.get("source") != source or not is_fresh(entry, now, ttl):
+        return None
+    return best_model(entry.get("models", []), vision_required=vision_required)
 
 
 def provider_static_default(provider_id: str) -> str:
@@ -349,6 +468,26 @@ def models_url(protocol: str, base_url: str, api_key: str) -> str:
     return ""
 
 
+def chat_completions_url(base_url: str) -> str:
+    """Chat-completions endpoint for a base URL or a full endpoint."""
+    trimmed = (base_url or "").strip().rstrip("/")
+    if trimmed.endswith("/chat/completions"):
+        return trimmed
+    if trimmed.endswith("/v1"):
+        return trimmed + "/chat/completions"
+    return trimmed + "/v1/chat/completions"
+
+
+def models_url_for_base(base_url: str) -> str:
+    """Listing endpoint for an OpenAI-compatible base URL or full endpoint."""
+    trimmed = (base_url or "").strip().rstrip("/")
+    if trimmed.endswith("/chat/completions"):
+        return trimmed[: -len("/chat/completions")] + "/models"
+    if trimmed.endswith("/v1"):
+        return trimmed + "/models"
+    return trimmed + "/v1/models"
+
+
 def _request_headers(protocol: str, api_key: str) -> dict:
     headers = {"accept": "application/json"}
     if protocol in ("openai_chat", "anthropic_messages", "cohere_chat"):
@@ -361,22 +500,51 @@ def _request_headers(protocol: str, api_key: str) -> dict:
     return headers
 
 
-def parse_models(protocol: str, payload: Any) -> list:
-    """Extract model ids from a listing payload."""
-    models: list = []
+def parse_model_entries(protocol: str, payload: Any) -> list:
+    """Extract model entries, keeping gateway routing metadata when present."""
+    entries: list = []
     if protocol in ("gemini_generate_content", "cohere_chat"):
         items = payload.get("models") if isinstance(payload, dict) else None
         for item in items or []:
             name = item.get("name") if isinstance(item, dict) else None
             if isinstance(name, str) and name:
-                models.append(name[len("models/"):] if name.startswith("models/") else name)
-        return models
+                model_id = name[len("models/"):] if name.startswith("models/") else name
+                entries.append(make_entry(model_id))
+        return entries
     items = payload.get("data") if isinstance(payload, dict) else None
     for item in items or []:
-        identifier = item.get("id") if isinstance(item, dict) else None
-        if isinstance(identifier, str) and identifier:
-            models.append(identifier)
-    return models
+        if not isinstance(item, dict):
+            continue
+        identifier = item.get("id")
+        if not isinstance(identifier, str) or not identifier:
+            continue
+        created = item.get("created")
+        live_targets = item.get("live_targets")
+        priority = item.get("priority")
+        health = item.get("health")
+        entries.append(
+            make_entry(
+                identifier,
+                created if isinstance(created, int) and not isinstance(created, bool) else None,
+                live_targets=(
+                    live_targets
+                    if isinstance(live_targets, int) and not isinstance(live_targets, bool)
+                    else None
+                ),
+                priority=(
+                    priority
+                    if isinstance(priority, int) and not isinstance(priority, bool)
+                    else None
+                ),
+                health=health if isinstance(health, str) else None,
+            )
+        )
+    return entries
+
+
+def parse_models(protocol: str, payload: Any) -> list:
+    """Extract model ids from a listing payload."""
+    return [entry["id"] for entry in parse_model_entries(protocol, payload)]
 
 
 def _redact(text: str, api_key: str = "") -> str:
@@ -417,11 +585,18 @@ def refresh_provider(
         entry["error"] = _redact(str(error), api_key)
         return entry
     models = [
-        make_entry(model_id)
-        for model_id in dict.fromkeys(parse_models(protocol, payload))
-        if is_chat_model(model_id)
+        entry
+        for entry in parse_model_entries(protocol, payload)
+        if is_chat_model(entry["id"])
     ]
-    models = rank_models(models, False)
+    seen = set()
+    unique = []
+    for entry in models:
+        if entry["id"] in seen:
+            continue
+        seen.add(entry["id"])
+        unique.append(entry)
+    models = rank_models(unique, False)
     return {
         "provider": provider_id,
         "fetched_at": now,

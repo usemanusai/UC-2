@@ -8,8 +8,11 @@
 //!
 //! Defaults come from the environment exactly like the Python module:
 //! `ANTHROPIC_BASE_URL` (default `http://localhost:8080`), `CLAUDE_PROXY_MODEL`
-//! (default `gemini-3-flash`), and `ANTHROPIC_AUTH_TOKEN` (default `test`).
+//! (an explicit pin; unset resolves the best vision model the proxy currently
+//! serves from its `/v1/models` listing), and `ANTHROPIC_AUTH_TOKEN` (default
+//! `test`).
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
@@ -17,6 +20,85 @@ use serde_json::{json, Map, Value};
 use uc_math::verification::{ActionVerifier, UiAction};
 
 use crate::error::{CaptchaError, CaptchaResult};
+
+/// Where the discovered model catalogue lives for this install.
+fn catalog_path() -> PathBuf {
+    uc_core::ai_catalog::catalog_path_in(&uc_env::install_root())
+}
+
+/// Resolve the proxy model from a catalogue and an explicit pin.
+fn resolve_proxy_model_at(
+    base_url: &str,
+    pin: Option<&str>,
+    catalog: &uc_core::ai_catalog::ModelCatalog,
+    now: i64,
+) -> String {
+    if let Some(pin) = pin.map(str::trim).filter(|pin| !pin.is_empty()) {
+        if !pin.eq_ignore_ascii_case("auto") {
+            return pin.to_string();
+        }
+    }
+    let source = uc_core::ai_catalog::models_url_for_base(base_url);
+    catalog
+        .fresh_entry(
+            uc_core::ai_catalog::CLAUDE_PROXY_PROVIDER,
+            now,
+            uc_core::ai_catalog::DEFAULT_TTL,
+        )
+        .filter(|entry| entry.source == source)
+        .and_then(|entry| entry.best(true))
+        .map(|entry| entry.id.clone())
+        .unwrap_or_default()
+}
+
+/// Resolve the proxy model from the live catalogue.
+///
+/// `CLAUDE_PROXY_MODEL` is an explicit pin; otherwise the best vision model in
+/// a fresh catalogue entry for the proxy endpoint is used. Returns an empty
+/// string when nothing resolves, so no retired id is sent.
+fn resolve_proxy_model(base_url: &str) -> String {
+    let pin = std::env::var("CLAUDE_PROXY_MODEL").ok();
+    let catalog = uc_core::ai_catalog::ModelCatalog::load(&catalog_path());
+    resolve_proxy_model_at(
+        base_url,
+        pin.as_deref(),
+        &catalog,
+        uc_core::ai_catalog::unix_now(),
+    )
+}
+
+/// Refresh the proxy's catalogue entry from `{base_url}/v1/models`.
+///
+/// A fresh entry for the same endpoint is left alone; a failed refresh keeps
+/// the previous models and records the error.
+pub async fn refresh_proxy_catalog(
+    client: &reqwest::Client,
+    base_url: &str,
+    auth_token: &str,
+) -> uc_core::ai_catalog::ModelCatalog {
+    let path = catalog_path();
+    let mut catalog = uc_core::ai_catalog::ModelCatalog::load(&path);
+    let now = uc_core::ai_catalog::unix_now();
+    if catalog
+        .refresh_gateway(
+            client,
+            uc_core::ai_catalog::CLAUDE_PROXY_PROVIDER,
+            base_url,
+            auth_token,
+            now,
+            uc_core::ai_catalog::DEFAULT_TTL,
+        )
+        .await
+    {
+        if let Err(error) = catalog.save(&path) {
+            tracing::warn!(
+                "[CaptchaProxyBridge] could not persist {}: {error}",
+                path.display()
+            );
+        }
+    }
+    catalog
+}
 
 /// Proxy connection settings resolved from the environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,10 +118,7 @@ impl ProxyDefaults {
             .ok()
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "http://localhost:8080".to_string());
-        let model = std::env::var("CLAUDE_PROXY_MODEL")
-            .ok()
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "gemini-3-flash".to_string());
+        let model = resolve_proxy_model(&base_url);
         let auth_token = std::env::var("ANTHROPIC_AUTH_TOKEN")
             .ok()
             .filter(|value| !value.is_empty())
@@ -101,9 +180,11 @@ pub fn build_proxy_config(
     extra: Option<&Map<String, Value>>,
 ) -> Value {
     let defaults = proxy_defaults();
-    let resolved_model = model.unwrap_or(&defaults.model);
     let resolved_base_url = base_url.unwrap_or(&defaults.base_url);
     let resolved_token = auth_token.unwrap_or(&defaults.auth_token);
+    let resolved_model = model
+        .map(str::to_string)
+        .unwrap_or_else(|| resolve_proxy_model(resolved_base_url));
     let endpoint = format!(
         "{}/v1/chat/completions",
         resolved_base_url.trim_end_matches('/')
@@ -112,8 +193,8 @@ pub fn build_proxy_config(
     let mut config = json!({
         "OPENROUTER_API_KEY": resolved_token,
         "OPENROUTER_API_ENDPOINT": endpoint,
-        "AI_VISION_MODEL": resolved_model,
-        "AI_AUDIO_MODEL": resolved_model,
+        "AI_VISION_MODEL": resolved_model.as_str(),
+        "AI_AUDIO_MODEL": resolved_model.as_str(),
         "OPENROUTER_TIMEOUT": 60,
         "RETRY_DELAY": 3.0,
         "ENABLE_CACHING": true,
@@ -162,8 +243,22 @@ pub async fn get_proxy_config_if_available_at(
     }
 
     if is_proxy_healthy_at(client, base_url, Duration::from_secs(3)).await {
+        let defaults = proxy_defaults();
+        refresh_proxy_catalog(client, base_url, &defaults.auth_token).await;
+        let config = build_proxy_config(None, Some(base_url), None, None);
+        if config
+            .get("AI_VISION_MODEL")
+            .and_then(Value::as_str)
+            .map(str::is_empty)
+            .unwrap_or(true)
+        {
+            tracing::warn!(
+                "[CaptchaProxyBridge] Proxy healthy at {base_url} but no live vision model resolved; declining the proxy config."
+            );
+            return None;
+        }
         tracing::info!("[CaptchaProxyBridge] Proxy healthy — captcha will use claude proxy.");
-        return Some(build_proxy_config(None, Some(base_url), None, None));
+        return Some(config);
     }
 
     if force_proxy {
@@ -310,11 +405,67 @@ mod tests {
 
     #[test]
     fn defaults_have_documented_fallbacks() {
-        // Only assert the shape; environment variables may override them.
+        // Only assert the shape; environment variables and the live catalogue
+        // decide the model.
         let defaults = proxy_defaults();
         assert!(defaults.chat_endpoint().ends_with("/v1/chat/completions"));
         assert!(defaults.health_url().ends_with("/health"));
-        assert!(!defaults.model.is_empty());
+        assert!(!defaults.auth_token.is_empty());
+    }
+
+    #[test]
+    fn proxy_model_resolves_from_the_live_catalogue() {
+        let mut catalog = uc_core::ai_catalog::ModelCatalog::default();
+        catalog.set(uc_core::ai_catalog::ProviderModels {
+            provider: uc_core::ai_catalog::CLAUDE_PROXY_PROVIDER.to_string(),
+            fetched_at: 1_000,
+            source: "http://localhost:8080/v1/models".to_string(),
+            models: vec![
+                uc_core::ai_catalog::ModelEntry::listed(
+                    "openai/gpt-oss-20b",
+                    None,
+                    Some(1),
+                    Some(90),
+                    Some("healthy".to_string()),
+                ),
+                uc_core::ai_catalog::ModelEntry::listed(
+                    "qwen/qwen3.8-27b",
+                    None,
+                    Some(1),
+                    Some(87),
+                    Some("healthy".to_string()),
+                ),
+            ],
+            error: None,
+        });
+
+        assert_eq!(
+            resolve_proxy_model_at("http://localhost:8080", None, &catalog, 1_010),
+            "qwen/qwen3.8-27b"
+        );
+        assert_eq!(
+            resolve_proxy_model_at(
+                "http://localhost:8080",
+                Some("pinned/model"),
+                &catalog,
+                1_010
+            ),
+            "pinned/model"
+        );
+        assert_eq!(
+            resolve_proxy_model_at("http://localhost:8080", Some("auto"), &catalog, 1_010),
+            "qwen/qwen3.8-27b"
+        );
+        assert_eq!(
+            resolve_proxy_model_at("http://localhost:8080", None, &catalog, 100_000),
+            "",
+            "a stale entry resolves to nothing rather than a retired id"
+        );
+        assert_eq!(
+            resolve_proxy_model_at("http://other:9", None, &catalog, 1_010),
+            "",
+            "an entry for another endpoint is not used"
+        );
     }
 
     #[tokio::test]
@@ -339,13 +490,22 @@ mod tests {
 
     #[tokio::test]
     async fn proxy_config_only_returned_when_needed_and_healthy() {
-        let (base_url, _captured, handle) = scripted_server(vec!["{}"]).await;
+        let directory = tempfile::tempdir().expect("tempdir");
+        let catalog = directory.path().join("ai_models.json");
+        std::env::set_var(uc_core::ai_catalog::CATALOG_PATH_ENV, &catalog);
+        let (base_url, _captured, handle) = scripted_server(vec![
+            "{}",
+            r#"{"data":[{"id":"qwen/qwen3.8-27b","live_targets":1,"priority":87,"health":"healthy"}]}"#,
+        ])
+        .await;
         let client = reqwest::Client::new();
         let healthy = get_proxy_config_if_available_at(&client, &base_url, &[], false).await;
         handle.await.expect("server task");
+        std::env::remove_var(uc_core::ai_catalog::CATALOG_PATH_ENV);
 
         let config = healthy.expect("healthy proxy should yield a config");
         assert_eq!(config["_via_claude_proxy"], true);
+        assert_eq!(config["AI_VISION_MODEL"], "qwen/qwen3.8-27b");
         assert_eq!(
             config["OPENROUTER_API_ENDPOINT"],
             format!("{base_url}/v1/chat/completions")

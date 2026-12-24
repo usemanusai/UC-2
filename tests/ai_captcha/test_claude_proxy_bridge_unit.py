@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -17,6 +18,13 @@ import pytest
 from ai_captcha import claude_proxy_bridge as bridge
 
 pytestmark = pytest.mark.network
+
+_MODEL_LISTING = {
+    "data": [
+        {"id": "openai/gpt-oss-20b", "live_targets": 1, "priority": 90, "health": "healthy"},
+        {"id": "qwen/qwen3.8-27b", "live_targets": 1, "priority": 87, "health": "healthy"},
+    ]
+}
 
 
 class _HealthServer:
@@ -30,15 +38,19 @@ class _HealthServer:
             protocol_version = "HTTP/1.1"
 
             def do_GET(self):  # noqa: N802 - http.server API
-                import time
-
                 if server.delay:
                     time.sleep(server.delay)
+                if self.path.endswith("/v1/models"):
+                    body = json.dumps(_MODEL_LISTING).encode("utf-8")
+                    content_type = "application/json"
+                else:
+                    body = server.body
+                    content_type = "text/plain"
                 self.send_response(server.status)
-                self.send_header("Content-Type", "text/plain")
-                self.send_header("Content-Length", str(len(server.body)))
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(server.body)
+                self.wfile.write(body)
 
             def log_message(self, *_args):
                 return
@@ -75,11 +87,39 @@ def proxy_url(monkeypatch):
 
 
 @pytest.mark.unit
-def test_default_model_matches_the_registry_gemini_entry():
-    from extension_configurator import BYOK_PROVIDERS
+def test_proxy_model_resolves_from_the_live_catalogue():
+    from engine.utils import ai_models
 
-    assert bridge.provider_static_default("gemini") == BYOK_PROVIDERS["gemini"]["model"]
-    assert bridge._PROXY_DEFAULT_MODEL in {BYOK_PROVIDERS["gemini"]["model"], __import__("os").environ.get("CLAUDE_PROXY_MODEL")}
+    catalog = {
+        "version": ai_models.CATALOG_VERSION,
+        "providers": [
+            {
+                "provider": ai_models.CLAUDE_PROXY_PROVIDER,
+                "fetched_at": int(time.time()),
+                "source": "http://localhost:8080/v1/models",
+                "models": [
+                    ai_models.make_entry(
+                        "openai/gpt-oss-20b", live_targets=1, priority=90, health="healthy"
+                    ),
+                    ai_models.make_entry(
+                        "qwen/qwen3.8-27b", live_targets=1, priority=87, health="healthy"
+                    ),
+                ],
+            }
+        ],
+    }
+
+    assert (
+        bridge.resolve_proxy_model("http://localhost:8080", catalog=catalog, refresh=False)
+        == "qwen/qwen3.8-27b"
+    )
+
+
+@pytest.mark.unit
+def test_proxy_model_can_be_pinned(monkeypatch):
+    monkeypatch.setenv("CLAUDE_PROXY_MODEL", "pinned/model")
+
+    assert bridge.resolve_proxy_model("http://localhost:8080", refresh=False) == "pinned/model"
 
 
 @pytest.mark.unit
@@ -127,10 +167,29 @@ def test_proxy_config_routes_every_workflow_key():
 
 
 @pytest.mark.unit
-def test_proxy_config_defaults_come_from_the_module_constants():
+def test_proxy_config_defaults_resolve_the_model_from_the_catalogue():
+    from engine.utils import ai_models
+
+    catalog = {
+        "version": ai_models.CATALOG_VERSION,
+        "providers": [
+            {
+                "provider": ai_models.CLAUDE_PROXY_PROVIDER,
+                "fetched_at": int(time.time()),
+                "source": ai_models.models_url_for_base(bridge._PROXY_DEFAULT_URL),
+                "models": [
+                    ai_models.make_entry(
+                        "qwen/qwen3.8-27b", live_targets=1, priority=87, health="healthy"
+                    )
+                ],
+            }
+        ],
+    }
+    ai_models.save_catalog(catalog)
+
     config = bridge.build_proxy_config()
 
-    assert config["AI_VISION_MODEL"] == bridge._PROXY_DEFAULT_MODEL
+    assert config["AI_VISION_MODEL"] == "qwen/qwen3.8-27b"
     assert config["OPENROUTER_API_KEY"] == bridge._PROXY_DEFAULT_TOKEN
     assert config["OPENROUTER_API_ENDPOINT"].startswith(bridge._PROXY_DEFAULT_URL)
 
@@ -240,10 +299,20 @@ class _ChatServer:
         self.content = content
         self.status = status
         self.requests = []
+        self.model_requests = []
         server = self
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+
+            def do_GET(self):  # noqa: N802 - http.server API
+                server.model_requests.append(self.path)
+                body = json.dumps(_MODEL_LISTING).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
 
             def do_POST(self):  # noqa: N802 - http.server API
                 length = int(self.headers.get("Content-Length", "0"))
