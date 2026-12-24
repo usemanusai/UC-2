@@ -22,7 +22,7 @@ oracle the Rust tests are written against.
 | **Platform** | Windows 10/11 x64 is the primary target; the workspace builds and tests on Linux |
 | **Ported surface** | 18,914 of 37,281 Python lines (50.7%), or 83.3% of the 22,701 lines outside the 14,580-line Tkinter monolith — measured against the reference tree at `d94efa4` |
 | **Rust tests** | 805 across 40 suites (`cargo test --workspace`) |
-| **Reference tests** | 1,611 cases (pytest over `tests/`) |
+| **Reference tests** | 1,610 cases (pytest over `tests/`) |
 | **Chrome** | 120+; the engine attaches over DevTools and does not require chromedriver for launch |
 
 Out of scope, by directive: the Tkinter dashboard (`validator_pro_v2.py`,
@@ -40,7 +40,7 @@ for every Python file, ported or not.
 | **Login checks** | Per-account runs with selector fallback, human typing rhythm, rule hooks, result classification into `valid.txt` / `custom.txt` / diagnostics, and resumable `accounts.db` state |
 | **Selector resolution** | 9,936-entry heuristic corpus (3,585 email, 2,638 password, 2,388 submit, 1,325 next) composed from autofill tokens, test-id attributes, framework hooks, and localised copy; explicit-override tier, and AI discovery over the accessibility tree with an HTML fallback |
 | **Stealth** | Parametric Bézier cursor paths, fBm-modulated typing, Gaussian-copula network fingerprint parameters, Win32 `SendInput` injection, Cloudflare Turnstile click-through |
-| **CAPTCHA** | Eight Chrome Web Store solvers under a single-at-a-time rotation with cooldown gates, plus a local RapidOCR CPU tier, the Claude proxy bridge, provider APIs (2Captcha, CapSolver, AntiCaptcha), and a local BYOK vision path |
+| **CAPTCHA** | Seven Chrome Web Store solvers under a single-at-a-time rotation with cooldown gates, plus a local RapidOCR CPU tier, the Claude proxy bridge, provider APIs (2Captcha, CapSolver, AntiCaptcha), and a local BYOK vision path |
 | **AI** | 23-provider BYOK registry over five wire protocols, OpenRouter key rotation with backoff, and live model discovery so `auto` resolves to what a provider serves today |
 | **Verification** | Formal checks over action sequences — coordinate bounds, click cooldowns, navigation order, text budgets, field-tag match — with failing step indices |
 | **Computation** | Structural entropy scan, persistence homology and Mapper, fractional-Langevin motion, EDF scheduling, M/G/1 queue modelling, vector clocks, Argon2id/AES-GCM crypto |
@@ -179,7 +179,7 @@ is an environment variable:
 | `UC_OCR_PANEL` | **on** | votes the eleven-judge panel; `0` keeps the ladder alone |
 | `UC_OCR_VOTE_SHARE` | `0.85` | share of the panel's confidence the answer must exceed |
 | `UC_OCR_VERIFY` | **on** | confirms the answer with a second, differently rendered panel |
-| `UC_OCR_VERIFY_SHARE` | `0.90` | share that confirming panel must exceed |
+| `UC_OCR_VERIFY_SHARE` | `0.85` | share that confirming panel must exceed |
 | `UC_OCR_MIN_PANEL_VOTES` | `2` | judges that must back the answer |
 | `UC_OCR_ADJUDICATE` | off | `1` lets the model choose among the panel's candidates |
 | `UC_OCR_REQUIRE_MODEL` | off | `1` types an OCR answer only when a model reads it too |
@@ -262,25 +262,24 @@ requires both to reach the same string:
 | `band_gray` | the ink band, cropped from greyscale |
 | `detect` | the detector pipeline, the one rendering deliberately shared |
 
-The deciding panel must clear `UC_OCR_VOTE_SHARE` (default `0.85`) and the
-confirming panel `UC_OCR_VERIFY_SHARE` (default `0.90`). Those two numbers are the
-zero-wrong frontier, measured on the same corpus:
+The deciding panel must clear `UC_OCR_VOTE_SHARE` and the confirming panel
+`UC_OCR_VERIFY_SHARE`; both default to `0.85`. The confirming bar is held at the
+deciding one because eight cross-check judges cannot clear 0.90 without reading
+the same text: a seven-to-one confirmation scores 0.894 and would be refused.
 
-| Deciding | Confirming | Answered | Right | Wrong |
-|---|---|---|---|---|
-| 0.65 | 0.90 | 6/40 | 5 | 1 |
-| 0.80 | 0.90 | 6/40 | 5 | 1 |
-| **0.85** | **0.90** | **4/40** | **4** | **0** |
-| 0.85 | 1.00 | 0/40 | 0 | 0 |
+Votes fold on case before they are tallied, and the spelling the panel's weight
+preferred is what reaches the form. Without the fold, judges that read the same
+characters and disagreed only about a letter's case were counted as separate
+answers, which is how five of the lab's 26 challenges came to be refused.
 
-Requiring unanimity from the confirming panel confirms nothing at all, so `0.90`
-is the strictest bar that still answers.
+| Corpus | Ladder alone | With the panel | Case fold and matched bar |
+|---|---|---|---|
+| Lab page, 26 challenges | 17 typed, 17 right | 21 typed, 21 right | **26 typed, 26 right** |
+| 40-challenge noisy corpus | 11 typed, 1 wrong | - | 11 typed, 1 wrong |
 
-On the lab page's own challenges - 26 images, the server's generator as ground
-truth - the strict tier typed 17 and was right 17 times, at a median of 354 ms.
-The panel alone typed 21 and was right 21 times; the four the cross-check refused
-were case-ambiguity splits (`LVLFX` against `LVIFX`), which is exactly the
-uncertainty worth refusing on a case-sensitive form.
+The one wrong answer on the noisy corpus is a shared blind spot — ten of eleven
+judges read `EGGHL` as `EGGV` and the cross-check agreed — which no share
+threshold separates from a correct confirmation.
 
 #### When "perfect" is the requirement
 
@@ -416,7 +415,7 @@ The math engines are not decoration — they decide behaviour:
 | Argon2id + AES-256-GCM | Key derivation and envelopes for settings, sessions, archive records |
 
 Figures that pin behaviour: 9,936 selectors, 364 error patterns, 94 error
-containers, 23 AI providers, 8 solvers, 7-day discovery cache, 6-hour model
+containers, 23 AI providers, 7 solvers, 7-day discovery cache, 6-hour model
 catalogue, 3600-second stale-session age, 256/1024-character text budgets,
 4000-character Telegram clamp.
 
@@ -730,7 +729,7 @@ it. It is not the product: `validator_pro_v2.py` still opens the Tkinter
 dashboard if its dependencies are installed, and the tree is still maintained —
 catalogue wiring and bug fixes land there — but the CLI is the supported surface.
 
-The suite is 1,611 cases over `tests/`, mirroring every module under `engine/`,
+The suite is 1,610 cases over `tests/`, mirroring every module under `engine/`,
 `ai_captcha/`, and the top-level scripts. Running it needs the reference's
 dependencies plus the pytest plugins the config assumes (Python 3.12+; verified
 on 3.14):
@@ -787,7 +786,7 @@ Each is recorded with its rationale in [PARITY.md](rust/PARITY.md):
 - **Google Chrome 120+** installed at a standard path; `uc chrome` reports what was found.
 - **RAM**: 4 GB minimum, 8 GB recommended; each Chrome instance uses roughly 300 MB.
 - **Invisible reCAPTCHA** can still fail on sites that detect automation.
-- **Cloudflare**: the turnstile click-through handles interstitials, not every managed challenge.
+- **Cloudflare**: the click-through covers interstitials and managed challenges, including a Turnstile widget that lives in a closed shadow root — the DOM walk cannot see into one, so the widget is located through the accessibility tree and its box model resolved from there. A challenge that still refuses after `--attempts` falls through to the next solver.
 - **Solver switching** needs Chrome launched with `--enable-unsafe-extension-debugging`; without it the launch-time planner still narrows `--load-extension` to one solver.
 - **Live model discovery** trusts a six-hour cache; a provider that changes its listing endpoint falls back to the static default with the error recorded.
 

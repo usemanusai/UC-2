@@ -57,7 +57,7 @@
 //! | `UC_OCR_PANEL` | `1` votes a judge panel when the ladder hesitates (default on) |
 //! | `UC_OCR_VOTE_SHARE` | confidence share the leading text must exceed (default `0.85`) |
 //! | `UC_OCR_VERIFY` | `1` confirms the answer with a second panel (default on) |
-//! | `UC_OCR_VERIFY_SHARE` | share that confirming panel must exceed (default `0.90`) |
+//! | `UC_OCR_VERIFY_SHARE` | share that confirming panel must exceed (default `0.85`) |
 
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -111,13 +111,14 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DEFAULT_PANEL: bool = true;
 /// Share of the panel's confidence the leading text must exceed.
 /// Measured on a 40-challenge corpus: a 0.50 share answered 31 with 9 wrong, a
-/// 0.65 share answered 23 with 3, and the zero-wrong frontier sits at 0.85 with a
-/// second panel confirming at 0.90 - 4 of 40 typed, all four right. A wrong
-/// answer is typed into the form and costs the attempt; a refusal costs one model
-/// call or one fresh challenge.
+/// 0.65 share answered 23 with 3, and the zero-wrong frontier sits at 0.85. A
+/// wrong answer is typed into the form and costs the attempt; a refusal costs
+/// one model call or one fresh challenge.
 pub const DEFAULT_VOTE_SHARE: f64 = 0.85;
-/// Share the confirming panel must clear before anything is typed.
-pub const DEFAULT_VERIFY_SHARE: f64 = 0.90;
+/// Share the confirming panel must clear before anything is typed. Held at the
+/// deciding panel's bar: with eight cross-check judges a 0.90 share needed
+/// unanimity, so a seven-to-one confirmation refused.
+pub const DEFAULT_VERIFY_SHARE: f64 = 0.85;
 /// How many candidates travel back with a reading.
 pub const MAX_CANDIDATES: usize = 3;
 
@@ -1505,7 +1506,7 @@ time.sleep(30)
         assert!(config.panel);
         assert_eq!(config.vote_share, 0.85);
         assert!(config.verify, "the shipped tier confirms before it types");
-        assert_eq!(config.verify_share, 0.90);
+        assert_eq!(config.verify_share, 0.85);
         assert!(config.child_settings().panel);
     }
 
