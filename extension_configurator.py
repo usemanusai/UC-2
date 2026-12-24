@@ -7,9 +7,9 @@ Responsibilities:
      starts (pre-launch pinning via Preferences seeding).
   2. CONFIGURE extension-specific settings AFTER Chrome attaches, via CDP:
      - rektCaptcha: enable recaptcha_auto_open + recaptcha_auto_solve
-     - The replacement Web Store solvers (Raptor reCAPTCHA, Raptor Turnstile,
-       Captcha Helper, CaptchaX and BlazCaptcha): write their autonomous
-       defaults into chrome.storage.local.
+     - The replacement Web Store solvers (Raptor Turnstile, Captcha Helper,
+       CaptchaX and BlazCaptcha): write their autonomous defaults into
+       chrome.storage.local.
      - Each solver is its own EXT_CONFIGS rule; only one solver extension is
        loaded per session (see engine/kernel/solver_rotation.py and the Rust
        uc-captcha rotation), so a pass only requires the rules whose extension
@@ -551,23 +551,6 @@ EXT_CONFIGS: dict[str, dict] = {
             "turnstile_auto_solve": True,
             "turnstile_solve_delay_time": 2000,
             "turnstile_solve_delay": True,
-        },
-    },
-    # Raptor reCAPTCHA solver (iomcoelgdkghlligeempdbfcaobodacg).
-    # Settings version 20; auto-open and auto-solve are the two flags the
-    # content script reads before touching a challenge.
-    "raptor": {
-        "settings": {
-            "version": 20,
-            "key": "",
-            "keys": [],
-            "enabled": True,
-            "disabled_hosts": [],
-            "recaptcha_auto_open": True,
-            "recaptcha_auto_solve": True,
-            "recaptcha_delay_between_clicks": 300,
-            "recaptcha_delay_dynamic_reveal": 850,
-            "recaptcha_delay_before_verify": 850,
         },
     },
     # Captcha Helper (jdpjgicecfidnfbpfdnihpjhpjcahada). Version 9 document;

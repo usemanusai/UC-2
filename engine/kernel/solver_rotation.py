@@ -10,7 +10,7 @@ keeps one coherent rotation history.
 
 Responsibilities
 ----------------
-* Mirror the eight Chrome Web Store solver definitions (slug, store ID, name,
+* Mirror the seven Chrome Web Store solver definitions (slug, store ID, name,
   priority, capabilities, host scope, credential requirements).
 * Classify an unpacked extension directory (``uc-solver-<slug>-<id>_<hash>`` or
   a store-style folder name) back to its catalogue entry.
@@ -152,14 +152,6 @@ class SolverExtension:
 
 
 SOLVER_CATALOGUE: tuple[SolverExtension, ...] = (
-    SolverExtension(
-        slug="raptor-recaptcha",
-        extension_id="iomcoelgdkghlligeempdbfcaobodacg",
-        name="Captcha Plugin: ReCaptcha Solver by Raptor",
-        priority=10,
-        fragments=("free ai recaptcha solver", "recaptcha solver by raptor", "free-ai-recaptcha-solver"),
-        capabilities=("recaptcha", "detection"),
-    ),
     SolverExtension(
         slug="raptor-turnstile",
         extension_id="ijmhjekchmipnifjiahkapifokdffffo",

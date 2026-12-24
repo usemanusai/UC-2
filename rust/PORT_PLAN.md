@@ -729,7 +729,7 @@ work does mirror (`engine/kernel/solver_rotation.py` and the extended
 `extension_configurator.py`/`session_isolation.py`).
 
 - ✅ `P12-T1` One solver at a time. `uc-env::solvers` is the single catalogue for
-  the eight Chrome Web Store solvers (store ID, listing URL, capabilities, host
+  the seven Chrome Web Store solvers (store ID, listing URL, capabilities, host
   scope, credential requirements, and the exact `chrome.storage` document taken
   from each published package), replacing the retired Moodle and Shaparak
   packages. `uc-captcha::solver_rotation` picks one per page — host-specific

@@ -122,7 +122,7 @@ trades that isolation for speed by reusing one profile and port.
 
 There are two independent paths, and they can both be on:
 
-- **Solver extensions**: eight Chrome Web Store solvers held in one catalogue
+- **Solver extensions**: seven Chrome Web Store solvers held in one catalogue
   with their real store IDs, capabilities, host scope, credentials, and storage
   documents. `uc solvers plan` picks one per challenge and host (host-specific
   first, then priority, gated by capability, credentials, and cooldown);
@@ -558,7 +558,7 @@ Every command speaks `--json` where a machine-readable answer is useful.
 | Command | Purpose |
 |---|---|
 | `uc solvers list\|status\|plan\|record\|reset` | Catalogue, rotation state, cooldowns, attempt telemetry |
-| `uc solvers fetch` | Download the eight solver CRXs, verified against `verified_contents` |
+| `uc solvers fetch` | Download the seven solver CRXs, verified against `verified_contents` |
 | `uc solvers activate --port 9222 --solver captcha-helper` | Activate exactly one solver in a running Chrome |
 | `uc captcha solve --task-type … [--params p.json]` | Create and poll a provider task |
 | `uc captcha health [--url …] [--probe]` | Claude proxy health probe, local OCR configuration, and `--probe` to start the OCR tier and report whether it came up warm |

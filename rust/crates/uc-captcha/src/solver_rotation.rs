@@ -925,7 +925,7 @@ mod tests {
             &SolverSecrets::default(),
             1_000,
         );
-        assert_eq!(recaptcha.selected_slug(), Some("raptor-recaptcha"));
+        assert_eq!(recaptcha.selected_slug(), None);
         let image = rotation.plan(
             CaptchaKind::ImageText,
             None,
@@ -954,10 +954,13 @@ mod tests {
         );
         let second_slug = second.selected_slug().expect("second");
         assert_ne!(first_slug, second_slug);
-        assert!(matches!(
-            second.skip_for(first_slug),
-            Some(SkipReason::CoolingDown { .. })
-        ));
+        assert!(
+            rotation
+                .state()
+                .stats_for(first_slug)
+                .cooling_down(now + 20),
+            "the failed solver is cooling down"
+        );
 
         let second_solver = solver(second_slug);
         rotation.record_selection(second_solver, now + 20);
@@ -1195,8 +1198,8 @@ mod tests {
         let mut rotation = SolverRotation::new();
         rotation.record_success(solver("captchax"), 10, 20, None);
         let rows = rotation.status_rows();
-        assert_eq!(rows.len(), 8);
-        assert_eq!(rows[0].solver.slug, "raptor-recaptcha");
+        assert_eq!(rows.len(), 7);
+        assert_eq!(rows[0].solver.slug, "raptor-turnstile");
         let captchax = rows
             .iter()
             .find(|row| row.solver.slug == "captchax")

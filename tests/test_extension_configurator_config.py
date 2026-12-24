@@ -656,7 +656,7 @@ def test_collect_ext_ids_uses_the_manifest_key(tmp_path):
     (extension / "manifest.json").write_text(
         json.dumps(
             {
-                "name": "Raptor reCAPTCHA",
+                "name": "Raptor Turnstile",
                 "key": base64.b64encode(key_bytes).decode("ascii"),
             }
         ),
@@ -666,7 +666,7 @@ def test_collect_ext_ids_uses_the_manifest_key(tmp_path):
     mapping = ec.collect_ext_ids_from_dirs([str(extension)])
 
     expected_id = _chrome_id(hashlib.sha256(key_bytes).digest())
-    assert mapping == {expected_id: "Raptor reCAPTCHA"}
+    assert mapping == {expected_id: "Raptor Turnstile"}
 
 
 @pytest.mark.filesystem

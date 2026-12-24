@@ -1,7 +1,7 @@
 //! CAPTCHA solver extension catalogue, CRX acquisition, and launch planning.
 //!
 //! Replaces the two retired solver packages (`Moodle-Eacads-Captcha-Solver` and
-//! `Shaparak-Captcha-Solver`) with the eight Chrome Web Store extensions the
+//! `Shaparak-Captcha-Solver`) with the seven Chrome Web Store extensions the
 //! operator selected. Every record here was taken from the published package
 //! itself: the store ID from the listing URL, the version from `manifest.json`,
 //! the capabilities from the manifest permission/host/content-script pair, and
@@ -46,12 +46,6 @@ pub const SOLVER_CRX_PREFIX: &str = "uc-solver-";
 
 /// Minimum bytes a plausible CRX/ZIP payload must have.
 pub const MIN_CRX_BYTES: usize = 1024;
-
-/// `settings` document version the Raptor reCAPTCHA solver migrates to. The
-/// extension rebuilds its settings from defaults whenever the stored version
-/// differs, so the document must carry this exact value or the auto-solve flags
-/// are discarded on start-up.
-pub const RAPTOR_RECAPTCHA_SETTINGS_VERSION: u32 = 20;
 
 /// `settings` document version the Raptor Turnstile solver migrates to.
 pub const RAPTOR_TURNSTILE_SETTINGS_VERSION: u32 = 19;
@@ -619,20 +613,6 @@ impl SolverExtension {
         context: &ActivationContext,
     ) -> Vec<SolverStorage> {
         match self.slug {
-            "raptor-recaptcha" => vec![SolverStorage::local(json!({
-                "settings": {
-                    "version": RAPTOR_RECAPTCHA_SETTINGS_VERSION,
-                    "key": "",
-                    "keys": [],
-                    "enabled": true,
-                    "disabled_hosts": [],
-                    "recaptcha_auto_open": true,
-                    "recaptcha_auto_solve": true,
-                    "recaptcha_delay_between_clicks": 300,
-                    "recaptcha_delay_dynamic_reveal": 850,
-                    "recaptcha_delay_before_verify": 850
-                }
-            }))],
             "raptor-turnstile" => vec![SolverStorage::local(json!({
                 "settings": {
                     "version": RAPTOR_TURNSTILE_SETTINGS_VERSION,
@@ -1171,25 +1151,7 @@ const CAPTCHA_HELPER_PATCHES: &[BundlePatch] = &[
 ];
 
 /// Every replacement solver, in rotation priority order.
-pub const SOLVERS: [SolverExtension; 8] = [
-    SolverExtension {
-        id: "iomcoelgdkghlligeempdbfcaobodacg",
-        slug: "raptor-recaptcha",
-        name: "Captcha Plugin: ReCaptcha Solver by Raptor",
-        store_url: "https://chromewebstore.google.com/detail/free-ai-recaptcha-solver/iomcoelgdkghlligeempdbfcaobodacg",
-        version: "0.2.4900",
-        fragments: &[
-            "free ai recaptcha solver",
-            "recaptcha solver by raptor",
-            "free-ai-recaptcha-solver",
-        ],
-        capabilities: &[SolverCapability::Recaptcha, SolverCapability::Detection],
-        priority: 10,
-        host_patterns: &[],
-        secret_fields: &[],
-        bundle_patches: &[],
-        notes: "Dedicated reCAPTCHA auto-open/auto-solve with a bundled neural network.",
-    },
+pub const SOLVERS: [SolverExtension; 7] = [
     SolverExtension {
         id: "ijmhjekchmipnifjiahkapifokdffffo",
         slug: "raptor-turnstile",
@@ -1641,12 +1603,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalogue_has_eight_unique_store_ids() {
-        assert_eq!(solvers().len(), 8);
+    fn catalogue_has_seven_unique_store_ids() {
+        assert_eq!(solvers().len(), 7);
         let mut ids: Vec<&str> = solvers().iter().map(|solver| solver.id).collect();
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), 8);
+        assert_eq!(ids.len(), 7);
         for solver in solvers() {
             assert_eq!(solver.id.len(), 32, "{}", solver.slug);
             assert!(
@@ -1669,18 +1631,6 @@ mod tests {
 
     #[test]
     fn raptor_settings_versions_and_auto_solve_flags_are_exact() {
-        let recaptcha = solver_by_slug("raptor-recaptcha").expect("recaptcha");
-        let documents =
-            recaptcha.storage_documents(&SolverSecrets::default(), &ActivationContext::default());
-        assert_eq!(documents.len(), 1);
-        assert_eq!(documents[0].area, StorageArea::Local);
-        let settings = &documents[0].values["settings"];
-        assert_eq!(settings["version"], 20);
-        assert_eq!(settings["enabled"], true);
-        assert_eq!(settings["recaptcha_auto_open"], true);
-        assert_eq!(settings["recaptcha_auto_solve"], true);
-        assert_eq!(settings["disabled_hosts"], json!([]));
-
         let turnstile = solver_by_slug("raptor-turnstile").expect("turnstile");
         let documents =
             turnstile.storage_documents(&SolverSecrets::default(), &ActivationContext::default());
@@ -1923,14 +1873,6 @@ mod tests {
     fn manifest_and_directory_classification_matches_real_packages() {
         assert_eq!(
             solver_for_manifest(
-                "Captcha Plugin: ReCaptcha Solver by Raptor (Captcha Plugin)",
-                "Automatically solves ReCaptcha images using a built-in neural network."
-            )
-            .map(|solver| solver.slug),
-            Some("raptor-recaptcha")
-        );
-        assert_eq!(
-            solver_for_manifest(
                 "Captcha Plugin: Turnstile Solver by Raptor",
                 "Automatically solves Cloudflare Turnstile challenges."
             )
@@ -1972,7 +1914,7 @@ mod tests {
         let rekt = root.path().join("Reviews-rektCaptcha-reCaptcha-Solver");
         let raptor = root
             .path()
-            .join("uc-solver-raptor-recaptcha-iomcoelgdkghlligeempdbfcaobodacg");
+            .join("uc-solver-raptor-turnstile-ijmhjekchmipnifjiahkapifokdffffo");
         let helper = root.path().join("Captcha-Helper");
         for dir in [&rekt, &raptor, &helper] {
             std::fs::create_dir_all(dir).expect("mkdir");
@@ -1986,11 +1928,11 @@ mod tests {
         assert_eq!(plan.excluded, vec![raptor.clone()]);
         assert_eq!(
             plan.available,
-            vec!["raptor-recaptcha".to_string(), "captcha-helper".to_string()]
+            vec!["raptor-turnstile".to_string(), "captcha-helper".to_string()]
         );
 
         let fallback = plan_launch_dirs(&dirs, Some("missing-solver"));
-        assert_eq!(fallback.active.as_deref(), Some("raptor-recaptcha"));
+        assert_eq!(fallback.active.as_deref(), Some("raptor-turnstile"));
         assert!(!fallback.dirs.contains(&helper));
 
         let no_argument = plan_launch_dirs(&dirs[..1], None);
