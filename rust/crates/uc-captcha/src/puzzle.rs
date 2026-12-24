@@ -1095,7 +1095,7 @@ fn verify_slider(puzzle: &Puzzle, raw: &Value) -> Verification {
     if width <= 0 {
         width = i64::from(puzzle.image_size_or_png().0);
     }
-    if width > 0 && offset > width {
+    if width > 0 && offset >= width {
         return Verification::fail("offset beyond the track");
     }
     Verification::ok(Value::from(offset), "slider")
@@ -2350,6 +2350,7 @@ mod tests {
         assert!(!verify_answer(&puzzle, &json!({"offset": 0})).ok);
         assert!(!verify_answer(&puzzle, &json!({"offset": -5})).ok);
         assert!(!verify_answer(&puzzle, &json!({"offset": 301})).ok);
+        assert!(!verify_answer(&puzzle, &json!({"offset": 300})).ok);
         assert!(!verify_answer(&puzzle, &json!("no offset")).ok);
     }
 

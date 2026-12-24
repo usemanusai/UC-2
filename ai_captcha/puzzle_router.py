@@ -888,7 +888,7 @@ def _verify_slider(puzzle: Puzzle, raw: Any) -> Verification:
     width = puzzle.track_width
     if width <= 0:
         width = puzzle.image_size_or_png()[0]
-    if width > 0 and offset > width:
+    if width > 0 and offset >= width:
         return Verification(False, None, "offset beyond the track")
     return Verification(True, offset, "slider")
 

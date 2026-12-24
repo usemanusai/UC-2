@@ -530,6 +530,7 @@ def test_slider_verifier_checks_the_offset():
     assert not verify_answer(puzzle, '{"offset": 0}').ok
     assert not verify_answer(puzzle, '{"offset": -5}').ok
     assert not verify_answer(puzzle, '{"offset": 301}').ok
+    assert not verify_answer(puzzle, '{"offset": 300}').ok
     assert not verify_answer(puzzle, "no offset").ok
 
 
