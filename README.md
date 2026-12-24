@@ -21,7 +21,7 @@ oracle the Rust tests are written against.
 | **Toolchain** | Rust 1.100.1, pinned in `rust/rust-toolchain.toml` |
 | **Platform** | Windows 10/11 x64 is the primary target; the workspace builds and tests on Linux |
 | **Ported surface** | 18,914 of 37,281 Python lines (50.7%), or 83.3% of the 22,701 lines outside the 14,580-line Tkinter monolith — measured against the reference tree at `d94efa4` |
-| **Rust tests** | 819 across 40 suites (`cargo test --workspace`) |
+| **Rust tests** | 825 across 40 suites (`cargo test --workspace`) |
 | **Reference tests** | 1,611 cases (pytest over `tests/`) |
 | **Chrome** | 120+; the engine attaches over DevTools and does not require chromedriver for launch |
 
