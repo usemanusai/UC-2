@@ -31,7 +31,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::solvers::{BundlePatch, SolverCapability, SolverExtension, SolverSecretField, SOLVERS};
+use crate::solvers::{
+    BundlePatch, SolverArtifact, SolverCapability, SolverExtension, SolverPackageFormat,
+    SolverSecretField, SOLVERS,
+};
 
 /// Environment variable naming the registry to load: an HTTPS URL or a path.
 pub const REGISTRY_ENV: &str = "UC_SOLVER_REGISTRY";
@@ -564,15 +567,32 @@ fn to_static(record: &RegistryExtension) -> Result<&'static SolverExtension, Reg
         })
         .collect::<Result<_, _>>()?;
 
-    let (id, store_url, local_path) = match &record.source {
+    let (id, store_url, local_path, artifact) = match &record.source {
         RegistrySource::Store { id, url } => {
             let listing = url
                 .clone()
                 .unwrap_or_else(|| format!("https://chromewebstore.google.com/detail/{id}"));
-            (leak(&id.clone()), leak(&listing), None)
+            (leak(&id.clone()), leak(&listing), None, None)
         }
-        RegistrySource::Local { path } => (leak(""), leak(""), Some(leak(path))),
-        RegistrySource::Artifact { url, .. } => (leak(""), leak(url), None),
+        RegistrySource::Local { path } => (leak(""), leak(""), Some(leak(path)), None),
+        RegistrySource::Artifact {
+            url,
+            sha256,
+            format,
+            ..
+        } => (
+            leak(""),
+            leak(url),
+            None,
+            Some(SolverArtifact {
+                url: leak(url),
+                sha256: leak(sha256),
+                format: match format {
+                    ArtifactFormat::Crx => SolverPackageFormat::Crx,
+                    ArtifactFormat::Zip => SolverPackageFormat::Zip,
+                },
+            }),
+        ),
     };
 
     let patches: Vec<BundlePatch> = record
@@ -603,6 +623,7 @@ fn to_static(record: &RegistryExtension) -> Result<&'static SolverExtension, Reg
         secret_fields: secret_fields.leak(),
         bundle_patches: patches.leak(),
         local_path,
+        artifact,
         notes: leak(&record.notes),
     };
     Ok(Box::leak(Box::new(solver)))

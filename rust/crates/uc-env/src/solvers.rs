@@ -82,6 +82,41 @@ pub const REA_EXTENSION_PATH: &str = r"%USERPROFILE%\.mcp\rea-chrome-extension";
 /// Environment variable overriding [`REA_EXTENSION_PATH`].
 pub const REA_EXTENSION_DIR_ENV: &str = "UC_REA_EXTENSION_DIR";
 
+/// Package format of a hosted extension archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SolverPackageFormat {
+    /// A signed Chrome package.
+    Crx,
+    /// An unpacked extension archive.
+    Zip,
+}
+
+impl SolverPackageFormat {
+    /// File extension the archive is stored under.
+    pub fn extension(self) -> &'static str {
+        match self {
+            SolverPackageFormat::Crx => "crx",
+            SolverPackageFormat::Zip => "zip",
+        }
+    }
+}
+
+/// A hosted extension archive, pinned by digest.
+///
+/// This is the third source kind: an extension that is neither on the store nor
+/// on this machine. The digest is the whole point — the download is refused
+/// unless the bytes hash to it, so a replaced asset cannot be installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SolverArtifact {
+    /// Direct HTTPS download.
+    pub url: &'static str,
+    /// Lowercase hex SHA-256 of the archive.
+    pub sha256: &'static str,
+    /// Archive format.
+    pub format: SolverPackageFormat,
+}
+
 /// CAPTCHA families the validator can meet on a login form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -563,6 +598,9 @@ pub struct SolverExtension {
     /// Unpacked directory on this machine for an extension that is not
     /// published to the store; installation uses it in place.
     pub local_path: Option<&'static str>,
+    /// Hosted archive for an extension that is neither on the store nor on this
+    /// machine; installation downloads it and checks the digest.
+    pub artifact: Option<SolverArtifact>,
     /// Why the extension sits at this position, for operator context.
     pub notes: &'static str,
 }
@@ -576,6 +614,16 @@ impl SolverExtension {
     /// True when the extension is loaded from a local directory.
     pub fn is_local(&self) -> bool {
         self.local_path.is_some()
+    }
+
+    /// True when the extension is downloaded from a pinned archive.
+    pub fn is_artifact(&self) -> bool {
+        self.artifact.is_some()
+    }
+
+    /// True when installation needs a download rather than a local directory.
+    pub fn needs_download(&self) -> bool {
+        !self.is_local()
     }
 
     /// Directory to load for a local extension, honouring
@@ -1249,6 +1297,7 @@ pub const SOLVERS: [SolverExtension; 7] = [
         secret_fields: &[],
         bundle_patches: &[],
         local_path: None,
+        artifact: None,
         notes: "Dedicated Cloudflare Turnstile solver using a debugger session.",
     },
     SolverExtension {
@@ -1270,6 +1319,7 @@ pub const SOLVERS: [SolverExtension; 7] = [
         secret_fields: &[],
         bundle_patches: CAPTCHA_HELPER_PATCHES,
         local_path: None,
+        artifact: None,
         notes: "Offline recognition of static text, arithmetic, grids, and sliders.",
     },
     SolverExtension {
@@ -1285,6 +1335,7 @@ pub const SOLVERS: [SolverExtension; 7] = [
         secret_fields: &[],
         bundle_patches: &[],
         local_path: None,
+        artifact: None,
         notes: "Heuristic CAPTCHA detection with an on-device Tesseract OCR pass.",
     },
     SolverExtension {
@@ -1303,6 +1354,7 @@ pub const SOLVERS: [SolverExtension; 7] = [
         secret_fields: &[],
         bundle_patches: &[],
         local_path: None,
+        artifact: None,
         notes: "Lightweight WASM OCR with auto-detect on suspicious images.",
     },
     SolverExtension {
@@ -1325,6 +1377,7 @@ pub const SOLVERS: [SolverExtension; 7] = [
         ],
         bundle_patches: &[LLM_BYOK_PATCH],
         local_path: None,
+        artifact: None,
         notes: "Universal BYOK vision adapter (23 providers) injected at unpack; needs a key and per-host selectors.",
     },
     SolverExtension {
@@ -1344,6 +1397,7 @@ pub const SOLVERS: [SolverExtension; 7] = [
         secret_fields: &[],
         bundle_patches: &[],
         local_path: Some(REA_EXTENSION_PATH),
+        artifact: None,
         notes: "Local unpacked capture suite: HAR, 6-strategy CSS selectors, API/OpenAPI, DOM, storage, and passive anti-bot detection. Never fills a field; UC fills logins itself.",
     },
     SolverExtension {
@@ -1362,6 +1416,7 @@ pub const SOLVERS: [SolverExtension; 7] = [
         secret_fields: &[],
         bundle_patches: &[],
         local_path: None,
+        artifact: None,
         notes: "Detection-only fallback used to classify an unknown challenge.",
     },
 ];
@@ -1637,13 +1692,16 @@ pub fn download_solver_crx(
 ) -> EnvResult<PathBuf> {
     if solver.is_local() {
         return Err(EnvError::Manifest(format!(
-            "{} is a local extension and has no store package to download",
+            "{} is a local extension and has no package to download",
             solver.slug
         )));
     }
     let destination_dir = destination_dir.as_ref();
     std::fs::create_dir_all(destination_dir)
         .map_err(|error| EnvError::io(destination_dir.display(), error))?;
+    if let Some(artifact) = solver.artifact {
+        return download_solver_artifact(solver, artifact, destination_dir, timeout);
+    }
     let client = reqwest::blocking::Client::builder()
         .timeout(timeout)
         .build()?;
@@ -1701,9 +1759,181 @@ pub fn download_solver_crx(
     Ok(target)
 }
 
+/// Download a hosted archive and refuse it unless the digest matches.
+///
+/// The record pins the SHA-256, so this is the only check that matters: a
+/// replaced asset, a truncated download, or a redirect to something else all
+/// fail here rather than installing silently.
+fn download_solver_artifact(
+    solver: &SolverExtension,
+    artifact: SolverArtifact,
+    destination_dir: &Path,
+    timeout: Duration,
+) -> EnvResult<PathBuf> {
+    if !artifact.url.starts_with("https://") {
+        return Err(EnvError::Manifest(format!(
+            "{} has an artifact url that is not https: {}",
+            solver.slug, artifact.url
+        )));
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(timeout)
+        .build()?;
+    let response = client.get(artifact.url).send().map_err(|error| {
+        EnvError::Manifest(format!(
+            "artifact download for {} failed: {error}",
+            solver.slug
+        ))
+    })?;
+    if !response.status().is_success() {
+        return Err(EnvError::Manifest(format!(
+            "artifact host returned HTTP {} for {}",
+            response.status(),
+            solver.slug
+        )));
+    }
+    let bytes = response
+        .bytes()
+        .map_err(|error| {
+            EnvError::Manifest(format!("artifact body for {} failed: {error}", solver.slug))
+        })?
+        .to_vec();
+    if bytes.len() < MIN_CRX_BYTES {
+        return Err(EnvError::Manifest(format!(
+            "artifact for {} is {} bytes, below the {MIN_CRX_BYTES}-byte floor",
+            solver.slug,
+            bytes.len()
+        )));
+    }
+    let observed = sha256_hex(&bytes);
+    if !observed.eq_ignore_ascii_case(artifact.sha256) {
+        return Err(EnvError::Manifest(format!(
+            "{} artifact digest mismatch: record says {}, the host served {observed}",
+            solver.slug, artifact.sha256
+        )));
+    }
+    let target = destination_dir.join(format!(
+        "{SOLVER_CRX_PREFIX}{}-{}.{}",
+        solver.slug,
+        &observed[..8],
+        artifact.format.extension()
+    ));
+    let temporary = target.with_extension(format!("{}.part", artifact.format.extension()));
+    std::fs::write(&temporary, &bytes).map_err(|error| EnvError::io(temporary.display(), error))?;
+    std::fs::rename(&temporary, &target).map_err(|error| EnvError::io(target.display(), error))?;
+    Ok(target)
+}
+
+/// Lowercase hex SHA-256 of a byte slice.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sha256_hex_matches_a_known_digest() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn a_store_record_is_neither_local_nor_an_artifact() {
+        let solver = solver_by_slug("captcha-helper").expect("helper");
+        assert!(!solver.is_local());
+        assert!(!solver.is_artifact());
+        assert!(solver.needs_download());
+    }
+
+    #[test]
+    fn the_local_record_needs_no_download() {
+        let solver = solver_by_slug("rea-extractor").expect("rea");
+        assert!(solver.is_local());
+        assert!(!solver.is_artifact());
+        assert!(!solver.needs_download());
+    }
+
+    #[test]
+    fn an_artifact_record_carries_its_digest_and_format() {
+        let artifact = SolverArtifact {
+            url: "https://example.com/rea.zip",
+            sha256: "114e80b149ca278025c8a17f5b9f5bf52b3fa4f489a3b8a992b35fb9a0199d63",
+            format: SolverPackageFormat::Zip,
+        };
+        let solver = SolverExtension {
+            id: "",
+            slug: "artifact-example",
+            name: "Artifact Example",
+            store_url: artifact.url,
+            version: "1.0.0",
+            fragments: &[],
+            capabilities: &[SolverCapability::Capture],
+            priority: 99,
+            host_patterns: &[],
+            secret_fields: &[],
+            bundle_patches: &[],
+            local_path: None,
+            artifact: Some(artifact),
+            notes: "test",
+        };
+        assert!(solver.is_artifact());
+        assert!(!solver.is_local());
+        assert!(solver.needs_download());
+        assert_eq!(solver.artifact.expect("artifact").format.extension(), "zip");
+        assert_eq!(SolverPackageFormat::Crx.extension(), "crx");
+    }
+
+    #[test]
+    fn a_local_record_refuses_to_download() {
+        let solver = solver_by_slug("rea-extractor").expect("rea");
+        let directory = tempfile::tempdir().expect("temp dir");
+        let error = download_solver_crx(solver, directory.path(), Duration::from_secs(1))
+            .expect_err("a local record has nothing to download");
+        assert!(error.to_string().contains("local extension"));
+    }
+
+    #[test]
+    fn an_artifact_over_plain_http_is_refused_before_any_request() {
+        let solver = SolverExtension {
+            id: "",
+            slug: "insecure",
+            name: "Insecure",
+            store_url: "",
+            version: "1.0.0",
+            fragments: &[],
+            capabilities: &[SolverCapability::Capture],
+            priority: 98,
+            host_patterns: &[],
+            secret_fields: &[],
+            bundle_patches: &[],
+            local_path: None,
+            artifact: Some(SolverArtifact {
+                url: "http://example.com/x.zip",
+                sha256: "0".repeat(64).leak(),
+                format: SolverPackageFormat::Zip,
+            }),
+            notes: "test",
+        };
+        let directory = tempfile::tempdir().expect("temp dir");
+        let error = download_solver_crx(&solver, directory.path(), Duration::from_secs(1))
+            .expect_err("http must be refused");
+        assert!(error.to_string().contains("not https"));
+    }
 
     #[test]
     fn catalogue_has_seven_unique_store_ids() {

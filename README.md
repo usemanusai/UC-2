@@ -582,7 +582,11 @@ A record names one of three sources, and only one of them is a store:
 - `store` — a Chrome Web Store ID, downloaded from the store update endpoint.
 - `artifact` — a direct HTTPS URL with a pinned SHA-256, so a private extension
   can ship from a GitHub release, an object store, or any other host without a
-  store listing.
+  store listing. `uc solvers fetch` downloads it and refuses the bytes unless
+  they hash to the pinned digest, so a replaced asset cannot be installed. The
+  REA capture suite ships this way: its archive is attached to the
+  [rea-v4.4.0 release](https://github.com/usemanusai/uc-solver-registry/releases/tag/rea-v4.4.0)
+  in the registry repository.
 - `local` — an unpacked directory on this machine, with `%USERPROFILE%` and `~`
   expanded at resolve time.
 
@@ -594,7 +598,7 @@ built-in catalogue is left in place: a network failure must not stop a run.
 | Command | Purpose |
 |---|---|
 | `uc solvers list\|status\|plan\|record\|reset` | Catalogue, rotation state, cooldowns, attempt telemetry |
-| `uc solvers fetch` | Download the six store solver CRXs, verified against `verified_contents`; the local REA suite is reported in place, not downloaded |
+| `uc solvers fetch` | Merge the registry, then download every packaged solver — store CRXs verified against `verified_contents`, hosted artifacts verified against their pinned SHA-256; a local record is reported in place, not downloaded |
 | `uc solvers registry [--source …] [--dry-run]` | Load the external registry, validate it, and merge it over the built-in catalogue |
 | `uc solvers activate --port 9222 --solver captcha-helper` | Activate exactly one solver in a running Chrome |
 | `uc captcha solve --task-type … [--params p.json]` | Create and poll a provider task |
