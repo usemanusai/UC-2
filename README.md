@@ -21,8 +21,8 @@ oracle the Rust tests are written against.
 | **Toolchain** | Rust 1.100.1, pinned in `rust/rust-toolchain.toml` |
 | **Platform** | Windows 10/11 x64 is the primary target; the workspace builds and tests on Linux |
 | **Ported surface** | 18,914 of 37,281 Python lines (50.7%), or 83.3% of the 22,701 lines outside the 14,580-line Tkinter monolith — measured against the reference tree at `d94efa4` |
-| **Rust tests** | 805 across 40 suites (`cargo test --workspace`) |
-| **Reference tests** | 1,610 cases (pytest over `tests/`) |
+| **Rust tests** | 855 across 40 suites (`cargo test --workspace`) |
+| **Reference tests** | 1,611 cases (pytest over `tests/`) |
 | **Chrome** | 120+; the engine attaches over DevTools and does not require chromedriver for launch |
 
 Out of scope, by directive: the Tkinter dashboard (`validator_pro_v2.py`,
@@ -771,7 +771,7 @@ it. It is not the product: `validator_pro_v2.py` still opens the Tkinter
 dashboard if its dependencies are installed, and the tree is still maintained —
 catalogue wiring and bug fixes land there — but the CLI is the supported surface.
 
-The suite is 1,610 cases over `tests/`, mirroring every module under `engine/`,
+The suite is 1,611 cases over `tests/`, mirroring every module under `engine/`,
 `ai_captcha/`, and the top-level scripts. Running it needs the reference's
 dependencies plus the pytest plugins the config assumes (Python 3.12+; verified
 on 3.14):
