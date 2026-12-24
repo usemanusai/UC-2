@@ -1258,7 +1258,7 @@ pub fn vision_prompt(puzzle: &Puzzle) -> String {
                 "This is a slide-to-verify CAPTCHA. A dark square sits at the left edge and an outlined square marks the gap. Reply with a JSON object {\"offset\": N} where N is the horizontal distance in pixels the dark square must be dragged to fill the gap. No explanation.".to_string()
             }
         }
-        kind::ROTATE => "The arrow in this image points in a direction. Reply with a JSON object {\"angle\": N} where N is the angle of the arrow in degrees clockwise from straight up (0 = up, 90 = right, 180 = down, 270 = left). No explanation.".to_string(),
+        kind::ROTATE => "This image shows an arrow. Reply with a JSON object {\"tail\": [x, y], \"tip\": [x, y]} giving the tail (the plain end) and the tip (the pointed end) of the arrow in a 0-1000 normalized grid (x from the left edge, y from the top edge). No explanation.".to_string(),
         _ => {
             if instruction.is_empty() {
                 TEXT_PROMPT.to_string()
@@ -1300,6 +1300,38 @@ pub fn normalize_vision_answer(puzzle: &Puzzle, raw: &Value) -> Value {
                 })
                 .collect();
             Value::Array(scaled)
+        }
+        kind::ROTATE => {
+            let Some(Value::Object(object)) = extract_json(raw) else {
+                return raw.clone();
+            };
+            let (Some(tail), Some(tip)) = (object.get("tail"), object.get("tip")) else {
+                return raw.clone();
+            };
+            let pair = |value: &Value| -> Option<(f64, f64)> {
+                let array = value.as_array()?;
+                if array.len() != 2 {
+                    return None;
+                }
+                Some((array[0].as_f64()?, array[1].as_f64()?))
+            };
+            let (Some((tail_x, tail_y)), Some((tip_x, tip_y))) = (pair(tail), pair(tip)) else {
+                return raw.clone();
+            };
+            let (width, height) = puzzle.image_size_or_png();
+            let (tx, ty, px, py) = if width > 0 && height > 0 {
+                (
+                    tail_x * f64::from(width) / NORMALIZED_GRID,
+                    tail_y * f64::from(height) / NORMALIZED_GRID,
+                    tip_x * f64::from(width) / NORMALIZED_GRID,
+                    tip_y * f64::from(height) / NORMALIZED_GRID,
+                )
+            } else {
+                (tail_x, tail_y, tip_x, tip_y)
+            };
+            let angle = (px - tx).atan2(-(py - ty)).to_degrees();
+            let rounded = (angle * 100.0).round() / 100.0;
+            serde_json::json!({ "angle": rounded })
         }
         _ => raw.clone(),
     }
@@ -2413,8 +2445,9 @@ mod tests {
             vision_prompt(&Puzzle::from_image(png(300, 60), kind::SLIDER))
                 .contains("300 pixel wide")
         );
-        assert!(vision_prompt(&Puzzle::new(kind::ROTATE)).contains("\"angle\""));
-        assert!(vision_prompt(&Puzzle::new(kind::ROTATE)).contains("clockwise"));
+        assert!(vision_prompt(&Puzzle::new(kind::ROTATE)).contains("\"tail\""));
+        assert!(vision_prompt(&Puzzle::new(kind::ROTATE)).contains("\"tip\""));
+        assert!(vision_prompt(&Puzzle::new(kind::ROTATE)).contains("0-1000"));
         assert!(vision_prompt(&Puzzle::new(kind::MATH)).contains("arithmetic"));
         assert!(vision_prompt(&Puzzle::new(kind::NUMERIC)).contains("number"));
     }
@@ -2449,6 +2482,24 @@ mod tests {
         assert_eq!(
             normalize_vision_answer(&slider, &json!({"offset": 87})),
             json!({"offset": 87})
+        );
+
+        let rotate = Puzzle::from_image(png(200, 200), kind::ROTATE);
+        assert_eq!(
+            normalize_vision_answer(&rotate, &json!({"tail": [500, 500], "tip": [1000, 500]})),
+            json!({"angle": 90.0})
+        );
+        assert_eq!(
+            normalize_vision_answer(&rotate, &json!({"tail": [500, 500], "tip": [500, 0]})),
+            json!({"angle": 0.0})
+        );
+        assert_eq!(
+            normalize_vision_answer(&rotate, &json!({"angle": -45})),
+            json!({"angle": -45})
+        );
+        assert_eq!(
+            normalize_vision_answer(&rotate, &json!("upright")),
+            json!("upright")
         );
 
         let grid = Puzzle::from_image(png(300, 300), kind::IMAGE_GRID).with_grid(3, 3, 0);

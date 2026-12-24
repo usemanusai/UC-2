@@ -618,8 +618,9 @@ def test_vision_prompts_carry_the_instruction_and_the_shape():
     assert "400 pixel wide" in vision_prompt(Puzzle(kind=KIND_SLIDER, track_width=400))
     assert "300 pixel wide" in vision_prompt(Puzzle(kind=KIND_SLIDER, images=(_png(300, 60),)))
     rotate = Puzzle(kind=KIND_ROTATE)
-    assert '"angle"' in vision_prompt(rotate)
-    assert "clockwise" in vision_prompt(rotate)
+    assert '"tail"' in vision_prompt(rotate)
+    assert '"tip"' in vision_prompt(rotate)
+    assert "0-1000" in vision_prompt(rotate)
     assert "arithmetic" in vision_prompt(Puzzle(kind=KIND_MATH))
     assert "number" in vision_prompt(Puzzle(kind=KIND_NUMERIC))
 
@@ -637,6 +638,16 @@ def test_normalize_vision_answer_scales_normalized_coordinates_to_pixels():
 
     slider = Puzzle(kind=KIND_SLIDER, images=(_png(300, 60),), track_width=300)
     assert normalize_vision_answer(slider, '{"offset": 87}') == '{"offset": 87}'
+
+    rotate = Puzzle(kind=KIND_ROTATE, images=(_png(200, 200),))
+    assert normalize_vision_answer(rotate, '{"tail": [500, 500], "tip": [1000, 500]}') == {
+        "angle": 90.0
+    }
+    assert normalize_vision_answer(rotate, '{"tail": [500, 500], "tip": [500, 0]}') == {
+        "angle": 0.0
+    }
+    assert normalize_vision_answer(rotate, '{"angle": -45}') == '{"angle": -45}'
+    assert normalize_vision_answer(rotate, "upright") == "upright"
 
     grid = Puzzle(kind=KIND_IMAGE_GRID, images=(_png(300, 300),), grid_rows=3, grid_cols=3)
     assert normalize_vision_answer(grid, "[0, 4, 8]") == "[0, 4, 8]"

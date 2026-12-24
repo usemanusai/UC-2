@@ -33,6 +33,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import re
 import struct
 from dataclasses import dataclass, field
@@ -1041,10 +1042,10 @@ def vision_prompt(puzzle: Puzzle) -> str:
         )
     if kind == KIND_ROTATE:
         return (
-            "The arrow in this image points in a direction. Reply with a JSON "
-            'object {"angle": N} where N is the angle of the arrow in degrees '
-            "clockwise from straight up (0 = up, 90 = right, 180 = down, "
-            "270 = left). No explanation."
+            "This image shows an arrow. Reply with a JSON object "
+            '{"tail": [x, y], "tip": [x, y]} giving the tail (the plain end) '
+            "and the tip (the pointed end) of the arrow in a 0-1000 normalized "
+            "grid (x from the left edge, y from the top edge). No explanation."
         )
     return instruction or _TEXT_PROMPT
 
@@ -1079,6 +1080,32 @@ def normalize_vision_answer(puzzle: Puzzle, raw: Any) -> Any:
             ]
             for x, y in points
         ]
+    if kind == KIND_ROTATE:
+        data = _extract_json(raw)
+        if isinstance(data, dict) and "tail" in data and "tip" in data:
+            tail = data.get("tail")
+            tip = data.get("tip")
+            if (
+                isinstance(tail, (list, tuple))
+                and len(tail) == 2
+                and isinstance(tip, (list, tuple))
+                and len(tip) == 2
+                and all(
+                    isinstance(value, (int, float)) and not isinstance(value, bool)
+                    for value in (*tail, *tip)
+                )
+            ):
+                width, height = puzzle.image_size_or_png()
+                if width > 0 and height > 0:
+                    tx = tail[0] * width / NORMALIZED_GRID
+                    ty = tail[1] * height / NORMALIZED_GRID
+                    px = tip[0] * width / NORMALIZED_GRID
+                    py = tip[1] * height / NORMALIZED_GRID
+                else:
+                    tx, ty, px, py = tail[0], tail[1], tip[0], tip[1]
+                angle = math.degrees(math.atan2(px - tx, -(py - ty)))
+                return {"angle": round(angle, 2)}
+        return raw
     return raw
 
 
