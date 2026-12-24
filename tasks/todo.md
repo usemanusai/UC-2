@@ -1310,3 +1310,56 @@ flowchart TB
 
 - **Existing Code Reused (95% Rule):** the local OCR tier, the proxy bridge's `_chat_vision`, the three provider clients and their telemetry, the extension solver catalogue's `CaptchaKind` names, and the converter's captcha type table; the router only adds the per-kind tables, verifiers and route loop, and both languages reuse their existing HTTP, OCR and confirmation code.
 - **Impact:** every CAPTCHA kind the stack meets now has a defined route plan, a vendor task mapping, an extension capability and a structural verifier; a route that cannot prove its answer declines instead of typing, clicking or injecting a guess.
+
+---
+
+## Section 25: Live model resolution for the CAPTCHA confirmation and vision paths (Completed: 2026-12-24 20:15)
+
+- [x] 25.1 Audited the static model defaults in the CAPTCHA confirmation/vision paths: `claude_proxy_bridge._CONFIRM_DEFAULT_MODEL` (`Hassim-Sellata/Qwen3.8-27B-OBLITERATED`), `_PROXY_DEFAULT_MODEL` (`provider_static_default("gemini")`), `uc-cli` `vision_model` (`google/gemini-3.5-flash-lite`), `confirm_endpoint_from_env` (required `UC_OCR_CONFIRM_MODEL`), and `uc-captcha::proxy_bridge` `ProxyDefaults` (`gemini-3-flash`); mapped them onto the existing `uc_core::ai_catalog` / `engine/utils/ai_models.py` catalogue machinery instead of adding a parallel resolver.
+- [x] 25.2 Extended the catalogue for gateway listings: `ModelEntry`/`make_entry` carry `live_targets`, `priority` and `health`; `rank_models` keeps only live, healthy ids when the listing reports routing metadata and orders by priority then version tuple then id; `parse_listing`/`parse_model_entries` keep the metadata; `refresh_gateway`/`resolve_live_model` fetch `{base}/v1/models` with the bearer token, cache under `ocr-confirm`/`claude-proxy` for the 6 h TTL, keep the previous models on failure, and return `None` when nothing resolves. `looks_like_vision_model` now excludes the text-only `gpt-oss` and `gpt-3.5` families.
+- [x] 25.3 Replaced the static defaults: Python `resolve_confirm_model`/`resolve_proxy_model` resolve from the endpoint's live listing with `UC_OCR_CONFIRM_MODEL`/`CLAUDE_PROXY_MODEL` as explicit pins and decline when nothing resolves; Rust `confirm_endpoint_from_env` resolves the gateway model the same way, `resolve_vision_model` resolves the OpenRouter model from the live catalogue with `UC_VISION_MODEL`/`preferred_model` as pins, and `VisionCaptchaSolver` declines instead of falling through to the client's static default; `uc-captcha::proxy_bridge` resolves `ProxyDefaults` from the proxy's live listing and refreshes it when healthy.
+- [x] 25.4 Added tests: Python gateway ranking/parsing/URL helpers/refresh/persist/decline and the bridge's live resolution, pin, decline and endpoint/token paths; Rust `ai_catalog` gateway ranking/parsing/refresh/decline, `ai.rs` vision-marker exclusions, `uc-captcha` proxy model resolution and healthy-config refresh, `uc-cli` endpoint resolution. Updated README env table/section and the OCR row in `rust/PARITY.md`.
+- [x] 25.5 Verified live against the OpenProxy gateway (port 16384): the resolver followed the gateway's live list as lanes flapped (`qwen/qwen3.8-27b` -> `gemini-4-carbon` -> `gpt-6.3-astra`), the Python confirmation agreed with `16517` and rejected `8` on the lab's numeric image, the Rust `uc captcha puzzle --expected-length 5` answered `16517`, and when the gateway misrouted `gemini-4-carbon` to a text-only model the confirmation declined both answers.
+
+### Architectural Integration Diagram — Section 25
+
+```mermaid
+flowchart TB
+  classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+  classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+  classDef verified fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+  subgraph Existing_Catalog ["Reused Catalogue Machinery"]
+    CATALOG["uc_core ai_catalog ModelCatalog"];
+    PYMODELS["engine utils ai_models parity"];
+    RANK["rank_models and resolve"];
+    FILE["engine registry ai_models.json"];
+  end
+  subgraph Added_Live_Resolution ["Added in Section 25"]
+    GATEWAY["refresh_gateway and resolve_live_model"];
+    PYBRIDGE["claude_proxy_bridge resolve_confirm_model and resolve_proxy_model"];
+    RUSTCLI["uc-cli resolve_endpoint_model and resolve_vision_model"];
+    PROXY["uc-captcha proxy_bridge ProxyDefaults"];
+  end
+  subgraph Verified_Live ["Live Verification"]
+    GW["OpenProxy gateway port 16384"];
+    LAB["puzzle lab numeric image 16517"];
+  end
+  CATALOG -->|"Extended With"| GATEWAY;
+  PYMODELS -->|"Extended With"| GATEWAY;
+  GATEWAY -->|"Ranks Through"| RANK;
+  GATEWAY -->|"Caches In"| FILE;
+  PYBRIDGE -->|"Resolves Through"| PYMODELS;
+  RUSTCLI -->|"Resolves Through"| CATALOG;
+  PROXY -->|"Resolves Through"| CATALOG;
+  PYBRIDGE -->|"Fetches Live Listing From"| GW;
+  RUSTCLI -->|"Fetches Live Listing From"| GW;
+  GW -->|"Confirmed"| LAB;
+  class CATALOG,PYMODELS,RANK,FILE existing;
+  class GATEWAY,PYBRIDGE,RUSTCLI,PROXY added;
+  class GW,LAB verified;
+```
+
+### Section 25 Review Summary
+
+- **Existing Code Reused (95% Rule):** `uc_core::ai_catalog` (`ModelCatalog`, `ModelEntry`, `rank_models`, `ProviderModels`, the 6 h TTL and the `engine/registry/ai_models.json` document), `engine/utils/ai_models.py` (the Python parity layer), `claude_proxy_bridge._chat_vision`, `OpenRouterClient::vision`, `confirm_endpoint_from_env` and `uc-captcha::proxy_bridge`; the change extends the existing ranking and resolution instead of adding a second resolver.
+- **Impact:** the CAPTCHA confirmation and vision paths no longer pin a model id that will be retired; they follow the endpoint's live `/v1/models` listing, keep env vars as explicit pins, and decline when no live vision model resolves.

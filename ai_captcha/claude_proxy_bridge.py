@@ -23,29 +23,82 @@ import os
 import json
 from typing import Optional, Dict, Any, List, Sequence
 
-from engine.utils.ai_models import provider_static_default
+from engine.utils import ai_models
 
 logger = logging.getLogger(__name__)
 
 # ── Proxy defaults (match discovery_manager.py constants) ────────────────────
 _PROXY_DEFAULT_URL   = os.getenv("ANTHROPIC_BASE_URL",  "http://localhost:8080")
-# The proxy exposes the provider registry's Gemini model unless the operator
-# pins one through CLAUDE_PROXY_MODEL.
-_PROXY_DEFAULT_MODEL = os.getenv("CLAUDE_PROXY_MODEL",  "") or provider_static_default("gemini")
 _PROXY_DEFAULT_TOKEN = os.getenv("ANTHROPIC_AUTH_TOKEN", "test")
 
 # OpenAI-compatible chat completions endpoint exposed by the proxy
 _PROXY_CHAT_ENDPOINT = f"{_PROXY_DEFAULT_URL.rstrip('/')}/v1/chat/completions"
 
-#: The model that confirms an OCR answer, and where to reach it. The default is
-#: the abliterated Qwen3.8-27B that won the 150-image benchmark on the OpenProxy
-#: catalog: 88/100 on served challenges, 42/50 on perturbed variants, and 122
-#: typed-right against 1 typed-wrong across 150 confirmation runs. Point
-#: ``UC_OCR_CONFIRM_BASE_URL``/``UC_OCR_CONFIRM_TOKEN`` at the gateway that
-#: serves it; when unset the proxy defaults above are used.
-_CONFIRM_DEFAULT_MODEL = os.getenv("UC_OCR_CONFIRM_MODEL", "") or "Hassim-Sellata/Qwen3.8-27B-OBLITERATED"
+#: Environment pins for the model each endpoint uses. Unset or ``auto`` resolves
+#: the best vision model the endpoint currently serves from its ``/v1/models``
+#: listing, cached in ``engine/registry/ai_models.json``; a retired id is never
+#: sent. ``UC_OCR_CONFIRM_BASE_URL``/``UC_OCR_CONFIRM_TOKEN`` point confirmation
+#: at the OpenProxy gateway (or any other endpoint); when unset the proxy
+#: defaults above are used.
+CONFIRM_MODEL_ENV = "UC_OCR_CONFIRM_MODEL"
+PROXY_MODEL_ENV = "CLAUDE_PROXY_MODEL"
 _CONFIRM_DEFAULT_URL = os.getenv("UC_OCR_CONFIRM_BASE_URL", "") or _PROXY_DEFAULT_URL
 _CONFIRM_DEFAULT_TOKEN = os.getenv("UC_OCR_CONFIRM_TOKEN", "") or _PROXY_DEFAULT_TOKEN
+
+
+def resolve_confirm_model(
+    base_url: Optional[str] = None,
+    auth_token: Optional[str] = None,
+    *,
+    explicit: Optional[str] = None,
+    catalog: Optional[dict] = None,
+    now: Optional[int] = None,
+    refresh: bool = True,
+) -> Optional[str]:
+    """
+    Resolve the confirmation model from the endpoint's live catalogue.
+
+    ``UC_OCR_CONFIRM_MODEL`` (or ``explicit``) is an explicit pin; unset or
+    ``auto`` resolves the best vision model the endpoint currently serves.
+    Returns ``None`` when nothing resolves, which the callers treat as "no
+    model to confirm with" and decline the image.
+    """
+    pin = explicit if explicit is not None else os.getenv(CONFIRM_MODEL_ENV, "")
+    resolved_base = (base_url or _CONFIRM_DEFAULT_URL).rstrip("/")
+    resolved_token = auth_token or _CONFIRM_DEFAULT_TOKEN
+    return ai_models.resolve_live_model(
+        ai_models.OCR_CONFIRM_PROVIDER,
+        base_url=resolved_base,
+        api_key=resolved_token,
+        explicit=pin,
+        catalog=catalog,
+        now=now,
+        refresh=refresh,
+    )
+
+
+def resolve_proxy_model(
+    base_url: Optional[str] = None,
+    auth_token: Optional[str] = None,
+    *,
+    explicit: Optional[str] = None,
+    catalog: Optional[dict] = None,
+    now: Optional[int] = None,
+    refresh: bool = True,
+) -> Optional[str]:
+    """Resolve the proxy's vision model from its live catalogue."""
+    pin = explicit if explicit is not None else os.getenv(PROXY_MODEL_ENV, "")
+    resolved_base = (base_url or _PROXY_DEFAULT_URL).rstrip("/")
+    resolved_token = auth_token or _PROXY_DEFAULT_TOKEN
+    return ai_models.resolve_live_model(
+        ai_models.CLAUDE_PROXY_PROVIDER,
+        base_url=resolved_base,
+        api_key=resolved_token,
+        explicit=pin,
+        catalog=catalog,
+        now=now,
+        refresh=refresh,
+    )
 
 
 def is_proxy_healthy(timeout: float = 3.0) -> bool:
@@ -74,9 +127,9 @@ def build_proxy_config(
     Build a solver config dict that points every workflow at the Claude proxy
     instead of OpenRouter.
     """
-    resolved_model    = model      or _PROXY_DEFAULT_MODEL
     resolved_base_url = base_url   or _PROXY_DEFAULT_URL
     resolved_token    = auth_token or _PROXY_DEFAULT_TOKEN
+    resolved_model    = model or resolve_proxy_model(resolved_base_url, resolved_token) or ""
     endpoint          = f"{resolved_base_url.rstrip('/')}/v1/chat/completions"
 
     cfg: Dict[str, Any] = {
@@ -114,8 +167,16 @@ def get_proxy_config_if_available(
 
     if force_proxy or not has_or_keys:
         if is_proxy_healthy():
+            config = build_proxy_config()
+            if not config.get("AI_VISION_MODEL"):
+                logger.warning(
+                    "[CaptchaProxyBridge] Proxy healthy at %s but no live vision model "
+                    "resolved; declining the proxy config.",
+                    _PROXY_DEFAULT_URL,
+                )
+                return None
             logger.info("[CaptchaProxyBridge] ✓ Proxy healthy — captcha will use claude proxy.")
-            return build_proxy_config()
+            return config
         else:
             if force_proxy:
                 logger.error(
@@ -161,7 +222,7 @@ def _chat_vision(
     image_bytes: bytes,
     prompt: str,
     *,
-    model: Optional[str] = None,
+    model: Optional[str],
     base_url: Optional[str] = None,
     auth_token: Optional[str] = None,
     timeout: float = 60.0,
@@ -171,12 +232,16 @@ def _chat_vision(
     """Post one image plus prompt to the proxy and return the raw reply, or ``None``."""
     if not image_bytes:
         return None
+    resolved_model = (model or "").strip()
+    if not resolved_model or resolved_model.lower() == "auto":
+        logger.warning("[CaptchaProxyBridge] no live vision model resolved; declining the call")
+        return None
 
     resolved_base = (base_url or _PROXY_DEFAULT_URL).rstrip("/")
     endpoint = f"{resolved_base}/v1/chat/completions"
 
     payload = {
-        "model": model or _PROXY_DEFAULT_MODEL,
+        "model": resolved_model,
         "messages": [
             {
                 "role": "user",
@@ -242,10 +307,14 @@ def solve_image_via_proxy(
     if previous:
         prompt += f" These answers were already rejected: {', '.join(previous)}."
 
+    resolved_model = model or resolve_proxy_model(base_url, auth_token)
+    if not resolved_model:
+        logger.warning("[CaptchaProxyBridge] no live vision model resolved for the proxy")
+        return None
     content = _chat_vision(
         image_bytes,
         prompt,
-        model=model,
+        model=resolved_model,
         base_url=base_url,
         auth_token=auth_token,
         timeout=timeout,
@@ -307,10 +376,14 @@ def adjudicate_candidates(
     if not proposals:
         return None
 
+    resolved_model = model or resolve_proxy_model(base_url, auth_token)
+    if not resolved_model:
+        logger.warning("[CaptchaProxyBridge] no live vision model resolved for the proxy")
+        return None
     content = _chat_vision(
         image_bytes,
         adjudication_prompt(proposals, previous),
-        model=model,
+        model=resolved_model,
         base_url=base_url,
         auth_token=auth_token,
         timeout=timeout,
@@ -361,10 +434,14 @@ def read_puzzle_with_model(
     """
     if not image_bytes or not prompt:
         return None
+    resolved_model = model or resolve_confirm_model(base_url, auth_token)
+    if not resolved_model:
+        logger.warning("[CaptchaProxyBridge] no live vision model resolved for confirmation")
+        return None
     return _chat_vision(
         image_bytes,
         prompt,
-        model=model or _CONFIRM_DEFAULT_MODEL,
+        model=resolved_model,
         base_url=base_url or _CONFIRM_DEFAULT_URL,
         auth_token=auth_token or _CONFIRM_DEFAULT_TOKEN,
         timeout=timeout,
@@ -398,10 +475,14 @@ def confirm_with_model(
     """
     if not image_bytes or not expected:
         return None
+    resolved_model = model or resolve_confirm_model(base_url, auth_token)
+    if not resolved_model:
+        logger.warning("[CaptchaProxyBridge] no live vision model resolved for confirmation")
+        return None
     content = _chat_vision(
         image_bytes,
         _VISION_PROMPT,
-        model=model or _CONFIRM_DEFAULT_MODEL,
+        model=resolved_model,
         base_url=base_url or _CONFIRM_DEFAULT_URL,
         auth_token=auth_token or _CONFIRM_DEFAULT_TOKEN,
         timeout=timeout,

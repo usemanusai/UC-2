@@ -43,18 +43,40 @@ def stats(tmp_path):
     return stats_module.CaptchaStatsManager(str(tmp_path / "captcha_stats.json"))
 
 
-class _ChatServer:
-    """A proxy stand-in that answers with a fixed completion."""
+_MODEL_LISTING = {
+    "data": [
+        {"id": "openai/gpt-oss-20b", "live_targets": 1, "priority": 90, "health": "healthy"},
+        {"id": "qwen/qwen3.8-27b", "live_targets": 1, "priority": 87, "health": "healthy"},
+        {"id": "Hassim-Sellata/Qwen3.8-27B-OBLITERATED", "tier": "tier1", "health": "healthy"},
+    ]
+}
 
-    def __init__(self, content="K7XQ2", status=200):
+
+class _ChatServer:
+    """A proxy stand-in that answers with a fixed completion and a model listing."""
+
+    def __init__(self, content="K7XQ2", status=200, models=None):
         self.content = content
         self.status = status
+        self.models = _MODEL_LISTING if models is None else models
         self.requests = []
         self.headers = []
+        self.model_requests = []
+        self.model_headers = []
         server = self
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+
+            def do_GET(self):  # noqa: N802 - http.server API
+                server.model_requests.append(self.path)
+                server.model_headers.append(dict(self.headers))
+                body = json.dumps(server.models).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
 
             def do_POST(self):  # noqa: N802 - http.server API
                 length = int(self.headers.get("Content-Length", "0"))
@@ -136,12 +158,35 @@ def test_nothing_to_confirm_means_no_call():
 
 
 @pytest.mark.unit
-def test_the_confirmation_uses_the_benchmarked_model_by_default():
-    assert bridge._CONFIRM_DEFAULT_MODEL == "Hassim-Sellata/Qwen3.8-27B-OBLITERATED"
+def test_the_confirmation_resolves_a_live_vision_model_from_the_catalogue():
     with _ChatServer("K7XQ2") as server:
         assert confirm_with_model(b"\x89PNG", "K7XQ2", base_url=server.url) is True
 
-    assert server.requests[0]["model"] == bridge._CONFIRM_DEFAULT_MODEL
+    assert server.model_requests == ["/v1/models"]
+    assert server.requests[0]["model"] == "qwen/qwen3.8-27b"
+
+
+@pytest.mark.unit
+def test_the_confirmation_model_can_be_pinned(monkeypatch):
+    monkeypatch.setenv("UC_OCR_CONFIRM_MODEL", "pinned/model")
+    with _ChatServer("K7XQ2") as server:
+        assert confirm_with_model(b"\x89PNG", "K7XQ2", base_url=server.url) is True
+
+    assert server.requests[0]["model"] == "pinned/model"
+    assert server.model_requests == []
+
+
+@pytest.mark.unit
+def test_no_live_vision_model_declines_instead_of_sending_a_static_default():
+    listing = {
+        "data": [
+            {"id": "openai/gpt-oss-20b", "live_targets": 1, "priority": 90, "health": "healthy"},
+        ]
+    }
+    with _ChatServer("K7XQ2", models=listing) as server:
+        assert confirm_with_model(b"\x89PNG", "K7XQ2", base_url=server.url) is None
+
+    assert server.requests == []
 
 
 @pytest.mark.unit
@@ -151,6 +196,7 @@ def test_the_confirmation_endpoint_and_token_can_be_pointed_elsewhere(monkeypatc
         monkeypatch.setattr(bridge, "_CONFIRM_DEFAULT_TOKEN", "gateway-key")
         assert confirm_with_model(b"\x89PNG", "K7XQ2") is True
 
+    assert server.model_headers[0]["Authorization"] == "Bearer gateway-key"
     assert server.headers[0]["Authorization"] == "Bearer gateway-key"
 
 
