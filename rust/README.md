@@ -14,7 +14,7 @@ rust/
 │   ├── uc-reporting/  engine/reporting + engine/registry (CSV, captcha stats)
 │   ├── uc-personas/   engine/personas (circadian behavioural personas)
 │   ├── uc-env/        locator + engine/utils (Chrome, driver, updaters, prefs)
-│   ├── uc-captcha/    ai_captcha (providers, dispatcher, Claude proxy bridge, local OCR)
+│   ├── uc-captcha/    ai_captcha (providers, dispatcher, puzzle router, Claude proxy bridge, local OCR)
 │   ├── uc-browser/    browser_factory launch kernel (profile, DevTools, pruning)
 │   ├── uc-integrations/ AI chat (OpenRouter + BYOK) and the discovery pipeline
 │   ├── uc-fuzz/       deterministic harnesses shared with the test suite
@@ -117,6 +117,7 @@ html_extraction`.
 | `uc chrome [--json]` | Chrome/ChromeDriver discovery, versions, and profile directory |
 | `uc captcha solve --task-type … [--params p.json]` | Create and poll a provider task; telemetry lands in `uc stats` |
 | `uc captcha health [--url …] [--json]` | Claude proxy health probe, local OCR configuration (panel, vote share, transport), and `--probe` to start the tier |
+| `uc captcha puzzle --kind … --image … [--prompt …] [--site-key …] [--page-url …] [--json]` | Solve any puzzle kind through its verified route plan; only an answer the kind's verifier accepts is returned, otherwise the route declines |
 | `uc driver update [--chrome PATH] [--force]` | Download and pin the chromedriver matching the installed Chrome |
 | `uc driver prewarm [--json]` | Resolve and cache the chromedriver path once behind a 30 s deadline |
 | `uc update check [--apply] [--json]` | GitHub release check, optional download and unpack over the install root |
