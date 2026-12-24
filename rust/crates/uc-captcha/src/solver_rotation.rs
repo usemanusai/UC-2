@@ -21,6 +21,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use uc_env::registry::catalogue;
 use uc_env::solvers::{
     host_matches, solver_by_slug, solvers, CaptchaKind, SolverExtension, SolverSecrets,
 };
@@ -530,7 +531,7 @@ impl SolverRotation {
 
     /// Catalogue order, independent of any page.
     pub fn catalogue(&self) -> Vec<&'static SolverExtension> {
-        let mut ordered: Vec<&'static SolverExtension> = solvers().iter().collect();
+        let mut ordered: Vec<&'static SolverExtension> = catalogue();
         ordered.sort_by(|left, right| {
             left.priority
                 .cmp(&right.priority)

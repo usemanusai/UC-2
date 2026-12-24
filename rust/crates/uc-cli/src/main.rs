@@ -1206,6 +1206,19 @@ enum SolversAction {
         #[arg(long)]
         json: bool,
     },
+    /// Load the external registry and merge it over the built-in catalogue.
+    Registry {
+        /// Index to load: an HTTPS URL or a path. Defaults to `UC_SOLVER_REGISTRY`,
+        /// then the published catalogue.
+        #[arg(long)]
+        source: Option<String>,
+        /// Validate and report without installing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -5511,6 +5524,11 @@ pub fn snapshot_text_probe(text: &str, kind: ErrorKind) -> Option<String> {
 fn solvers_command(action: SolversAction) -> Result<()> {
     match action {
         SolversAction::List { json } => solvers_list(json),
+        SolversAction::Registry {
+            source,
+            dry_run,
+            json,
+        } => solvers_registry(source, dry_run, json),
         SolversAction::Status { root, json } => solvers_status(root, json),
         SolversAction::Plan {
             kind,
@@ -5559,8 +5577,75 @@ fn solvers_command(action: SolversAction) -> Result<()> {
     }
 }
 
+/// Load the external registry and merge it over the built-in catalogue.
+fn solvers_registry(source: Option<String>, dry_run: bool, json: bool) -> Result<()> {
+    let source = match source {
+        Some(value) => value,
+        None => uc_env::registry::configured_source()
+            .context("the solver registry is switched off by UC_SOLVER_REGISTRY_OFFLINE")?,
+    };
+    let index = uc_env::registry::load(&source)
+        .with_context(|| format!("loading the solver registry from {source}"))?;
+    let installed = if dry_run {
+        0
+    } else {
+        uc_env::registry::install(&index)
+            .with_context(|| format!("installing the solver registry from {source}"))?
+    };
+    let merged = solver_catalogue::catalogue();
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "source": source,
+                "schema_version": index.schema_version,
+                "generated_at": index.generated_at,
+                "records": index.count,
+                "installed": installed,
+                "dry_run": dry_run,
+                "catalogue": merged.iter().map(|solver| serde_json::json!({
+                    "slug": solver.slug,
+                    "version": solver.version,
+                    "priority": solver.priority,
+                    "kind": if solver.supports(uc_env::SolverCapability::Capture) { "capture" } else { "solver" },
+                    "source": if solver.is_local() { "local" } else if solver.id.is_empty() { "artifact" } else { "store" },
+                })).collect::<Vec<_>>(),
+            }))?
+        );
+        return Ok(());
+    }
+
+    println!("registry: {source}");
+    println!(
+        "  schema {} built {}, {} record(s)",
+        index.schema_version, index.generated_at, index.count
+    );
+    if dry_run {
+        println!("  validated only; nothing installed");
+    } else {
+        println!("  installed {installed} record(s)");
+    }
+    println!("  catalogue: {} record(s)", merged.len());
+    for solver in merged {
+        let origin = if solver.is_local() {
+            "local"
+        } else if solver.id.is_empty() {
+            "artifact"
+        } else {
+            "store"
+        };
+        println!(
+            "    {:<3} {:<24} {:<10} {:<8} {}",
+            solver.priority, solver.slug, solver.version, origin, solver.name
+        );
+    }
+    Ok(())
+}
+
 fn solvers_list(json: bool) -> Result<()> {
-    let rows: Vec<serde_json::Value> = solver_catalogue::solvers()
+    let catalogue = solver_catalogue::catalogue();
+    let rows: Vec<serde_json::Value> = catalogue
         .iter()
         .map(|solver| {
             serde_json::json!({
@@ -5593,7 +5678,7 @@ fn solvers_list(json: bool) -> Result<()> {
         "{:<3} {:<24} {:<10} {:<32} name",
         "#", "slug", "version", "capabilities"
     );
-    for (index, solver) in solver_catalogue::solvers().iter().enumerate() {
+    for (index, solver) in catalogue.iter().enumerate() {
         let capabilities = solver
             .capabilities
             .iter()
@@ -5984,7 +6069,7 @@ fn solvers_fetch(
                 .with_context(|| format!("unknown solver '{token}'"))?;
             vec![solver]
         }
-        None => solver_catalogue::solvers().iter().collect(),
+        None => solver_catalogue::catalogue(),
     };
     let total = selected.len();
     let mut results: Vec<serde_json::Value> = Vec::new();
@@ -6081,6 +6166,61 @@ mod tests {
         use clap::Parser;
         let cli = Cli::parse_from(["uc", "config"]);
         assert!(matches!(cli.command, Command::Config { .. }));
+    }
+
+    #[test]
+    fn cli_parses_the_registry_subcommand() {
+        use super::{Cli, Command, SolversAction};
+        use clap::Parser;
+
+        let cli = Cli::parse_from(["uc", "solvers", "registry"]);
+        match cli.command {
+            Command::Solvers {
+                action:
+                    SolversAction::Registry {
+                        source,
+                        dry_run,
+                        json,
+                    },
+            } => {
+                assert!(source.is_none());
+                assert!(!dry_run);
+                assert!(!json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli = Cli::parse_from([
+            "uc",
+            "solvers",
+            "registry",
+            "--source",
+            "./index.json",
+            "--dry-run",
+            "--json",
+        ]);
+        match cli.command {
+            Command::Solvers {
+                action:
+                    SolversAction::Registry {
+                        source,
+                        dry_run,
+                        json,
+                    },
+            } => {
+                assert_eq!(source.as_deref(), Some("./index.json"));
+                assert!(dry_run);
+                assert!(json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_registry_command_reports_a_missing_file() {
+        let error = solvers_registry(Some("./definitely-not-here.json".to_string()), true, false)
+            .expect_err("a missing index must fail");
+        assert!(error.to_string().contains("definitely-not-here.json"));
     }
 
     use super::*;
