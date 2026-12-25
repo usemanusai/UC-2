@@ -741,6 +741,7 @@ built-in catalogue is left in place: a network failure must not stop a run.
 | `uc captcha solve --task-type … [--params p.json]` | Create and poll a provider task |
 | `uc captcha health [--url …] [--probe]` | Claude proxy health probe, local OCR configuration, and `--probe` to start the OCR tier and report whether it came up warm |
 | `uc captcha ocr <image> [--json] [--previous …]` | Read an image CAPTCHA with the local CPU OCR tier |
+| `uc captcha puzzle --kind … <image> …` | Route one puzzle through the verified routes for its kind and print the verified answer, or decline |
 
 ### Browser kernel and stealth
 
