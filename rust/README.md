@@ -32,7 +32,7 @@ cargo test
 
 The binary lands at `rust/target/release/uc.exe`.
 
-The workspace pins `stable` (`rust-toolchain.toml`) and caps parallelism at two
+The workspace pins `1.100.1` (`rust-toolchain.toml`) and caps parallelism at two
 jobs (`.cargo/config.toml`). Release `rustc` jobs reserve 1–2 GB of commit
 charge each; on a 16 GB Windows host with a default-sized paging file, the
 stock job count exhausts pageable memory and fails with
