@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>UC Inpainting Slider Solver</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Inpainting Slider Solver</h1>
+      <span id="badge" class="badge idle">idle</span>
+    </header>
+    <section class="status">
+      <div class="row"><span>State</span><strong id="status-state">-</strong></div>
+      <div class="row"><span>Attempt</span><strong id="status-attempt">-</strong></div>
+      <div class="row"><span>Target</span><strong id="status-target">-</strong></div>
+      <div class="row"><span>Decision</span><strong id="status-why">-</strong></div>
+      <div class="row"><span>Verify code</span><strong id="status-code">-</strong></div>
+      <div class="row"><span>Error</span><strong id="status-error">-</strong></div>
+      <div class="row"><span>Updated</span><strong id="status-updated">-</strong></div>
+      <div class="row url"><span>Page</span><strong id="status-url">-</strong></div>
+    </section>
+    <section class="actions">
+      <button id="run" class="primary">Solve now</button>
+      <button id="stop">Stop</button>
+      <button id="refresh">Refresh status</button>
+    </section>
+    <section class="settings">
+      <label class="check"><input type="checkbox" id="ucAutoSolve" /> Solve automatically</label>
+      <label>Drag mode
+        <select id="ucDragMode">
+          <option value="synthetic">in-page synthetic pointer</option>
+          <option value="external">external CDP driver (MCP)</option>
+        </select>
+      </label>
+      <label>Max attempts <input type="number" id="ucMaxAttempts" min="1" max="20" /></label>
+      <label>Pause after F001 (ms) <input type="number" id="ucF001PauseMs" min="0" step="1000" /></label>
+      <label>Pause after wrong position (ms) <input type="number" id="ucWrongPositionPauseMs" min="0" step="500" /></label>
+      <label class="check"><input type="checkbox" id="ucRefreshOnAmbiguous" /> Refresh an ambiguous instance</label>
+      <label>Max refreshes <input type="number" id="ucMaxRefreshes" min="0" max="5" /></label>
+      <label>Target host (empty = any) <input type="text" id="ucTargetHost" placeholder="example.com" /></label>
+      <label>Verify wait (ms) <input type="number" id="ucVerifyTimeoutMs" min="1000" step="500" /></label>
+      <div class="actions">
+        <button id="save" class="primary">Save settings</button>
+        <span id="saved" class="saved"></span>
+      </div>
+    </section>
+    <section class="log">
+      <h2>Recent log</h2>
+      <pre id="log">-</pre>
+    </section>
+    <script src="popup.js"></script>
+  </body>
+</html>

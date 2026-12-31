@@ -157,13 +157,19 @@ scripts.
 
 ## CAPTCHA solver rotation
 
-`uc-env::solvers` is the single catalogue for the six Chrome Web Store solvers and the local REA
-capture suite that replace the retired Moodle/Shaparak packages. Each store entry carries the
+`uc-env::solvers` is the single catalogue for the six Chrome Web Store solvers and the two local
+records (the REA capture suite and the inpainting slider solver) that replace the retired
+Moodle/Shaparak packages. Each store entry carries the
 real store ID, listing URL, capabilities, host scope, credential requirements, and the exact
 `chrome.storage` document taken from the published extension. The REA record carries an
 unpacked directory instead of a store ID (default `%USERPROFILE%\.mcp\rea-chrome-extension`,
 relocatable with `UC_REA_EXTENSION_DIR`), reports page state rather than solving a challenge,
-and `uc solvers fetch` reports it in place. `uc-captcha::solver_rotation` decides which one a
+and `uc solvers fetch` reports it in place. The `inpainting-slider` record
+(`/opt/uc-extensions/inpainting_slider`, relocatable with
+`UC_INPAINTING_SLIDER_EXTENSION_DIR`) solves inpainting slider challenges: it locates the gap,
+publishes the target and handle geometry on `#uc-inpainting-slider-status`, and
+`uc-browser::slider` performs the trusted CDP drag for it. Every local record honours a
+`UC_<SLUG>_EXTENSION_DIR` override. `uc-captcha::solver_rotation` decides which one a
 page gets (host-specific first, then priority; capability, credential, and cooldown gates) and
 persists attempt telemetry to `engine/registry/solver_rotation.json`.
 `uc-browser::solver_switchboard` applies that decision to a live Chrome through the CDP

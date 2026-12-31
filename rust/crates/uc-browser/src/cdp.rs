@@ -29,6 +29,7 @@ pub struct CdpSession {
     next_id: u64,
     events: Vec<Value>,
     command_timeout: Duration,
+    target_id: Option<String>,
 }
 
 impl CdpSession {
@@ -91,6 +92,7 @@ impl CdpSession {
             next_id: 0,
             events: Vec::new(),
             command_timeout: Duration::from_secs(30),
+            target_id: None,
         })
     }
 
@@ -123,7 +125,13 @@ impl CdpSession {
             // its own readiness or timeout.
             tracing::warn!("[CDP] Page load wait timed out for {}: {error}", target.id);
         }
+        session.target_id = Some(target.id.clone());
         Ok(session)
+    }
+
+    /// DevTools target id of the page this session is attached to.
+    pub fn target_id(&self) -> Option<&str> {
+        self.target_id.as_deref()
     }
 
     /// Override the per-command timeout.
@@ -300,6 +308,29 @@ impl CdpSession {
     /// Current document URL.
     pub async fn current_url(&mut self) -> BrowserResult<String> {
         self.evaluate_string("location.href").await
+    }
+
+    /// Bring this page's tab to the front and report whether it is visible.
+    ///
+    /// Chrome throttles requestAnimationFrame and timers in hidden or occluded
+    /// tabs. A human-shaped interaction awaits frame paints, so when the tab
+    /// the MCP session drives sits behind another one (a second login tab, an
+    /// extension onboarding page, a popup the launcher opened) every action
+    /// stalls for a minute or more. Calling this first is what a person does
+    /// before they type: focus the window they are about to work in.
+    pub async fn bring_to_front(&mut self) -> BrowserResult<bool> {
+        let _ = self.call("Page.bringToFront", json!({})).await;
+        let _ = self
+            .call(
+                "Emulation.setFocusEmulationEnabled",
+                json!({"enabled": true}),
+            )
+            .await;
+        let state = self
+            .evaluate_string("document.visibilityState")
+            .await
+            .unwrap_or_default();
+        Ok(state.contains("visible"))
     }
 
     /// Resolve the first element matching `selector` to a DOM node id.
