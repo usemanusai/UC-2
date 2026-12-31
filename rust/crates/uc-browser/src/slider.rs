@@ -481,8 +481,14 @@ mod tests {
 
     #[test]
     fn bracket_steps_clamp_and_reject_unusable_samples() {
-        assert_eq!(bracket_step_dx(200.0, 0.0, 0.0, Some((0.0, 0.0)), None, 0.05), Some(45.0));
-        assert_eq!(bracket_step_dx(-50.0, 100.0, 130.0, None, Some((100.0, 130.0)), 0.05), Some(55.0));
+        assert_eq!(
+            bracket_step_dx(200.0, 0.0, 0.0, Some((0.0, 0.0)), None, 0.05),
+            Some(45.0)
+        );
+        assert_eq!(
+            bracket_step_dx(-50.0, 100.0, 130.0, None, Some((100.0, 130.0)), 0.05),
+            Some(55.0)
+        );
         assert!(bracket_step_dx(120.0, 100.0, 110.0, None, None, 1.0).is_none());
         assert!(bracket_step_dx(
             120.0,

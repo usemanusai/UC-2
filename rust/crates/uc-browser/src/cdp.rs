@@ -321,7 +321,10 @@ impl CdpSession {
     pub async fn bring_to_front(&mut self) -> BrowserResult<bool> {
         let _ = self.call("Page.bringToFront", json!({})).await;
         let _ = self
-            .call("Emulation.setFocusEmulationEnabled", json!({"enabled": true}))
+            .call(
+                "Emulation.setFocusEmulationEnabled",
+                json!({"enabled": true}),
+            )
             .await;
         let state = self
             .evaluate_string("document.visibilityState")

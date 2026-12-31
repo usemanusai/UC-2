@@ -19,10 +19,13 @@ use crate::rea_bridge::{
 
 /// Evaluate one probe and wrap transport failures with the probe name.
 async fn evaluate(cdp: &mut CdpSession, script: &str, label: &str) -> BrowserResult<Value> {
-    let value = cdp.evaluate(script, true).await.map_err(|error| BrowserError::Cdp {
-        method: label.to_string(),
-        message: error.to_string(),
-    })?;
+    let value = cdp
+        .evaluate(script, true)
+        .await
+        .map_err(|error| BrowserError::Cdp {
+            method: label.to_string(),
+            message: error.to_string(),
+        })?;
     if !value.is_object() {
         return Err(BrowserError::Cdp {
             method: label.to_string(),

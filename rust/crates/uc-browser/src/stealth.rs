@@ -118,7 +118,8 @@ impl StealthConfig {
     /// Render the patch payload for these values.
     pub fn script(&self) -> String {
         let languages = serde_json::to_string(&self.languages).unwrap_or_else(|_| "[]".to_string());
-        let exclude_hosts = serde_json::to_string(&self.exclude_hosts).unwrap_or_else(|_| "[]".to_string());
+        let exclude_hosts =
+            serde_json::to_string(&self.exclude_hosts).unwrap_or_else(|_| "[]".to_string());
         format!(
             r#"(function() {{
   'use strict';
