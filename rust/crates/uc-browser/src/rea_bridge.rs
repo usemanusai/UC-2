@@ -104,7 +104,7 @@ impl ReaLoginField {
         }
     }
 
-    fn from_json(value: &Value) -> Option<Self> {
+    pub fn from_json(value: &Value) -> Option<Self> {
         let canonical_css = value.get("canonicalCss")?.as_str()?.to_string();
         Some(ReaLoginField {
             role: ReaFieldRole::parse(value.get("role").and_then(Value::as_str).unwrap_or("")),
@@ -186,7 +186,7 @@ impl ReaLoginFormCapture {
         self.username.is_some() && self.password.is_some()
     }
 
-    fn from_json(value: &Value) -> BrowserResult<Self> {
+    pub fn from_json(value: &Value) -> BrowserResult<Self> {
         let fields = value
             .get("fields")
             .and_then(Value::as_array)
@@ -244,7 +244,7 @@ impl ReaChallengeVerdict {
         !self.challenge_present && !self.has_blocking_challenge
     }
 
-    fn from_json(value: &Value) -> BrowserResult<Self> {
+    pub fn from_json(value: &Value) -> BrowserResult<Self> {
         Ok(ReaChallengeVerdict {
             url: value
                 .get("url")
@@ -514,7 +514,7 @@ impl ReaSelectorRecord {
         }
     }
 
-    fn from_json(value: &Value) -> Option<Self> {
+    pub fn from_json(value: &Value) -> Option<Self> {
         let canonical_css = value.get("canonicalCss")?.as_str()?.to_string();
         Some(ReaSelectorRecord {
             role: ReaFieldRole::parse(value.get("role").and_then(Value::as_str).unwrap_or("")),
@@ -603,7 +603,7 @@ impl ReaLiveSelectorSnapshot {
             .collect()
     }
 
-    fn from_json(value: &Value) -> BrowserResult<Self> {
+    pub fn from_json(value: &Value) -> BrowserResult<Self> {
         let selectors = value
             .get("selectors")
             .and_then(Value::as_array)
@@ -816,7 +816,7 @@ pub struct ReaFormField {
 }
 
 impl ReaFormField {
-    fn from_json(value: &Value) -> Option<Self> {
+    pub fn from_json(value: &Value) -> Option<Self> {
         Some(ReaFormField {
             tag: string_field(value, "tag")?,
             input_type: string_field(value, "type"),
@@ -853,7 +853,7 @@ pub struct ReaFormSummary {
 }
 
 impl ReaFormSummary {
-    fn from_json(value: &Value) -> Option<Self> {
+    pub fn from_json(value: &Value) -> Option<Self> {
         Some(ReaFormSummary {
             selector: string_field(value, "selector")?,
             id: string_field(value, "id"),
@@ -1045,7 +1045,7 @@ impl ReaPageSnapshot {
         })
     }
 
-    fn from_json(value: &Value) -> BrowserResult<Self> {
+    pub fn from_json(value: &Value) -> BrowserResult<Self> {
         let url = value
             .get("url")
             .and_then(Value::as_str)

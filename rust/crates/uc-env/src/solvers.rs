@@ -82,6 +82,15 @@ pub const REA_EXTENSION_PATH: &str = r"%USERPROFILE%\.mcp\rea-chrome-extension";
 /// Environment variable overriding [`REA_EXTENSION_PATH`].
 pub const REA_EXTENSION_DIR_ENV: &str = "UC_REA_EXTENSION_DIR";
 
+/// Default directory of the local inpainting slider solver.
+///
+/// The image ships the unpacked extension here; INPAINTING_SLIDER_EXTENSION_DIR_ENV
+/// overrides it on a checkout or a workstation.
+pub const INPAINTING_SLIDER_EXTENSION_PATH: &str = "/opt/uc-extensions/inpainting_slider";
+
+/// Environment variable overriding INPAINTING_SLIDER_EXTENSION_PATH.
+pub const INPAINTING_SLIDER_EXTENSION_DIR_ENV: &str = "UC_INPAINTING_SLIDER_EXTENSION_DIR";
+
 /// Package format of a hosted extension archive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -630,7 +639,17 @@ impl SolverExtension {
     /// [`REA_EXTENSION_DIR_ENV`].
     pub fn resolved_local_path(&self) -> Option<PathBuf> {
         let configured = self.local_path?;
-        let override_dir = std::env::var(REA_EXTENSION_DIR_ENV).ok();
+        // A slug-specific variable wins; the REA variable stays honoured for
+        // the REA capture suite it was named for.
+        let slug_env = format!(
+            "UC_{}_EXTENSION_DIR",
+            self.slug.to_ascii_uppercase().replace('-', "_")
+        );
+        let override_dir = std::env::var(slug_env).ok().or_else(|| {
+            (self.slug == "rea-extractor")
+                .then(|| std::env::var(REA_EXTENSION_DIR_ENV).ok())
+                .flatten()
+        });
         let chosen = override_dir
             .as_deref()
             .map(str::trim)
@@ -863,6 +882,38 @@ impl SolverExtension {
                 } else {
                     vec![SolverStorage::local(Value::Object(document))]
                 }
+            }
+            "inpainting-slider" => {
+                let mut document = Map::new();
+                document.insert("ucAutoSolve".to_string(), Value::Bool(true));
+                // The MCP session drives the pointer through CDP so Chrome
+                // marks the drag trusted; the extension finds the gap and
+                // verifies the answer.
+                document.insert(
+                    "ucDragMode".to_string(),
+                    Value::String("external".to_string()),
+                );
+                if let Some(host) = context
+                    .host
+                    .as_deref()
+                    .filter(|host| !host.trim().is_empty())
+                {
+                    document.insert(
+                        "ucTargetHost".to_string(),
+                        Value::String(host.to_ascii_lowercase()),
+                    );
+                }
+                if let Some(pathname) = context
+                    .pathname
+                    .as_deref()
+                    .filter(|path| !path.trim().is_empty())
+                {
+                    document.insert(
+                        "ucTargetPath".to_string(),
+                        Value::String(pathname.to_string()),
+                    );
+                }
+                vec![SolverStorage::local(Value::Object(document))]
             }
             "rea-extractor" => {
                 let mut document = Map::new();
@@ -1279,7 +1330,7 @@ const CAPTCHA_HELPER_PATCHES: &[BundlePatch] = &[
 ];
 
 /// Every replacement solver, in rotation priority order.
-pub const SOLVERS: [SolverExtension; 7] = [
+pub const SOLVERS: [SolverExtension; 8] = [
     SolverExtension {
         id: "ijmhjekchmipnifjiahkapifokdffffo",
         slug: "raptor-turnstile",
@@ -1299,6 +1350,26 @@ pub const SOLVERS: [SolverExtension; 7] = [
         local_path: None,
         artifact: None,
         notes: "Dedicated Cloudflare Turnstile solver using a debugger session.",
+    },
+    SolverExtension {
+        id: "",
+        slug: "inpainting-slider",
+        name: "UC Inpainting Slider Solver",
+        store_url: "",
+        version: "1.0.0",
+        fragments: &[
+            "uc inpainting slider",
+            "inpainting slider",
+            "inpainting_slider",
+        ],
+        capabilities: &[SolverCapability::Slider, SolverCapability::Detection],
+        priority: 16,
+        host_patterns: &[],
+        secret_fields: &[],
+        bundle_patches: &[],
+        local_path: Some(INPAINTING_SLIDER_EXTENSION_PATH),
+        artifact: None,
+        notes: "Local unpacked solver for inpainting slider challenges (Aliyun Captcha 2.0 and relatives): locates the inpainted gap from the background and piece images, drives the slider, reads the verify response, and refreshes an ambiguous instance.",
     },
     SolverExtension {
         id: "jdpjgicecfidnfbpfdnihpjhpjcahada",
@@ -1936,8 +2007,8 @@ mod tests {
     }
 
     #[test]
-    fn catalogue_has_seven_unique_store_ids() {
-        assert_eq!(solvers().len(), 7);
+    fn catalogue_has_unique_store_ids() {
+        assert_eq!(solvers().len(), 8);
         let mut ids: Vec<&str> = solvers()
             .iter()
             .filter(|solver| !solver.is_local())

@@ -1183,7 +1183,7 @@ mod tests {
         let mut rotation = SolverRotation::new();
         rotation.record_success(solver("captchax"), 10, 20, None);
         let rows = rotation.status_rows();
-        assert_eq!(rows.len(), 7);
+        assert_eq!(rows.len(), 8);
         assert_eq!(rows[0].solver.slug, "raptor-turnstile");
         let captchax = rows
             .iter()

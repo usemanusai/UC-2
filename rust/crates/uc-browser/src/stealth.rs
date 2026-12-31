@@ -56,6 +56,18 @@ pub struct StealthConfig {
     pub webgl_renderer: String,
     /// Apply the hairline rect fix.
     pub fix_hairline: bool,
+    /// Host suffixes whose pages keep their native fingerprint untouched.
+    ///
+    /// The canvas/WebGL/audio perturbations below are what a fingerprinting
+    /// risk engine (Aliyun Captcha 2.0, for one) detects as automation: a
+    /// patched getImageData returns pixels the real device never produces.
+    /// Excluding a host keeps the navigator patches but leaves the surfaces
+    /// that the risk engine reads alone, so a session can be hardened for the
+    /// sites that need it without poisoning the ones that fingerprint it.
+    pub exclude_hosts: Vec<String>,
+    /// When false the script is a no-op: the session is left with its native
+    /// fingerprint while the caller still gets a probe reading.
+    pub apply_patches: bool,
 }
 
 impl Default for StealthConfig {
@@ -70,6 +82,8 @@ impl Default for StealthConfig {
             webgl_vendor: DEFAULT_WEBGL_VENDOR.to_string(),
             webgl_renderer: DEFAULT_WEBGL_RENDERER.to_string(),
             fix_hairline: true,
+            exclude_hosts: Vec::new(),
+            apply_patches: true,
         }
     }
 }
@@ -83,12 +97,43 @@ impl StealthConfig {
             .unwrap_or(DEFAULT_LANGUAGES[0])
     }
 
+    /// True when the host is excluded from patching.
+    ///
+    /// Matching is suffix based on the hostname only: example.com covers
+    /// example.com and app.example.com, never notexample.com.
+    pub fn host_excluded(&self, host: &str) -> bool {
+        let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        if host.is_empty() {
+            return false;
+        }
+        self.exclude_hosts.iter().any(|raw| {
+            let suffix = raw.trim().trim_start_matches('.').to_ascii_lowercase();
+            if suffix.is_empty() {
+                return false;
+            }
+            host == suffix || host.ends_with(&format!(".{suffix}"))
+        })
+    }
+
     /// Render the patch payload for these values.
     pub fn script(&self) -> String {
         let languages = serde_json::to_string(&self.languages).unwrap_or_else(|_| "[]".to_string());
+        let exclude_hosts = serde_json::to_string(&self.exclude_hosts).unwrap_or_else(|_| "[]".to_string());
         format!(
             r#"(function() {{
   'use strict';
+  const ucHost = String(location.hostname || '').toLowerCase();
+  const ucExcluded = {exclude_hosts};
+  const ucHostExcluded = ucExcluded.some((raw) => {{
+    const suffix = String(raw || '').trim().replace(/^\.+/, '').toLowerCase();
+    if (!suffix) return false;
+    return ucHost === suffix || ucHost.endsWith('.' + suffix);
+  }});
+  const ucApplyPatches = {apply_patches};
+  if (!ucApplyPatches || ucHostExcluded) {{
+    window.__ucStealthSkipped = ucHostExcluded ? 'host' : 'disabled';
+    return;
+  }}
   if (window.__ucStealthApplied) return;
   window.__ucStealthApplied = true;
 
@@ -207,6 +252,8 @@ impl StealthConfig {
             webgl_vendor = serde_json::to_string(&self.webgl_vendor).unwrap_or_default(),
             webgl_renderer = serde_json::to_string(&self.webgl_renderer).unwrap_or_default(),
             fix_hairline = self.fix_hairline,
+            exclude_hosts = exclude_hosts,
+            apply_patches = self.apply_patches,
             webgl_vendor_param = WEBGL_VENDOR_PARAM,
             webgl_renderer_param = WEBGL_RENDERER_PARAM,
         )
