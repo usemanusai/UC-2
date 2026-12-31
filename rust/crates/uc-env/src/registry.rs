@@ -1,8 +1,9 @@
 //! The external solver registry.
 //!
 //! The built-in catalogue in [`crate::solvers`] is compiled in, which is right
-//! for the six store extensions and the operator's local capture suite but wrong
-//! for anything that changes without a release. This module reads the catalogue
+//! for the six store extensions and the two local records (the capture suite
+//! and the inpainting slider) but wrong for anything that changes without a
+//! release. This module reads the catalogue
 //! published by `usemanusai/uc-solver-registry` and merges it over the built-in
 //! records, so an extension can be added, updated, or removed by a pull request
 //! in that repository instead of a rebuild here.

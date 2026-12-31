@@ -742,8 +742,8 @@ Every command speaks `--json` where a machine-readable answer is useful.
 ### The solver registry
 
 The built-in catalogue is compiled in, which is right for the six store
-extensions and the operator's local capture suite but wrong for anything that
-changes without a release. [uc-solver-registry](https://github.com/usemanusai/uc-solver-registry)
+extensions and the two local records (the capture suite and the inpainting
+slider) but wrong for anything that changes without a release. [uc-solver-registry](https://github.com/usemanusai/uc-solver-registry)
 holds the catalogue as one JSON file per extension, with CI that validates the
 schema, enforces the coherence rules, and downloads every package to read its
 manifest back.
