@@ -37,16 +37,19 @@ and in `usemanusai/uc-solver-registry` as a local unpacked extension.
    + 0.5*z(seam step)`, each z-score clamped to 2.5 standard deviations, and the
    ghost fill. A ghost peak at least four standard deviations above its curve's
    spread is averaged with the continuity pick when the two agree within
-   2.5 px; a ghost peak at least five standard deviations above its curve's
-   spread decides on its own, while a weaker uncorroborated ghost peak falls
-   through. Otherwise a strong combined seam+hole peak whose margin
+   2.5 px; an uncorroborated ghost peak needs five standard deviations to
+   decide on its own, while a ghost peak between four and five that disagrees
+   with continuity falls through. Otherwise a strong combined seam+hole peak whose margin
    exceeds 1.5 standard deviations and that sits more than 20 px away from both
    continuity and smoothness overrides them. When continuity and smoothness
    agree within four pixels the two sub-pixel positions are averaged; when they
    disagree, a sparse mask (`piece.fill < 0.55`) trusts a corroborated
    continuity peak, a continuity peak with a larger margin than the smoothness
    peak wins, and a smoothness/anomaly consensus is used when continuity is
-   weaker. A continuity peak whose runner-up lies within a margin of 0.25
+   weaker. A sparse-fill continuity pick is averaged with the boundary, seam,
+   and gradient cues when at least two agree within six pixels; a solo ghost
+   peak is averaged with those cues when at least two agree within two pixels.
+   A continuity peak whose runner-up lies within a margin of 0.25
    standard deviations and that neither smoothness nor anomaly corroborates is
    reported as not confident, so the instance is refreshed instead of spending
    a verify on a guess. Each cue is refined with a parabolic sub-pixel vertex.
@@ -58,9 +61,11 @@ and in `usemanusai/uc-solver-registry` as a local unpacked extension.
    widget maps pointer travel to piece offset through a curve and quantises the
    handle to whole pixels, so the bracket lands on the nearest reachable piece
    position), and a final settle pass. In `external` drag mode the MCP session
-   performs the drag through CDP `Input.dispatchMouseEvent` or the XTest
-   fallback, and its own bracket refinement converges to the published target
-   within 0.3 px before releasing; the extension verifies the result.
+   performs the drag through XTest (`xdotool`) when a live display and `xdotool`
+   are available, falling back to CDP `Input.dispatchMouseEvent`, and its
+   bracket refinement converges to the published target within
+   `options.tolerance_px` (default 0.3 px) before releasing; the extension
+   verifies the result.
 5. **Verify**: a main-world hook forwards the verify response body; the content
    script extracts the `VerifyCode` (`T001` pass, `F015` wrong position, `F001`
    risk block, `F024` automated input detected), watches the popup close, and
@@ -97,7 +102,7 @@ session before the challenge appears.
 | Key | Default | Meaning |
 | :--- | :--- | :--- |
 | `ucAutoSolve` | `true` | Solve when the popup appears. |
-| `ucDragMode` | `external` | `synthetic` drags in the page; `external` publishes the target and waits for the MCP CDP driver, falling back to an in-page drag when no driver acts. |
+| `ucDragMode` | `synthetic` | `synthetic` drags in the page; `external` publishes the target and waits for the MCP driver (XTest or CDP), falling back to an in-page drag when no driver acts. The MCP session writes `external` on activation. |
 | `ucTargetHost` | empty | Host suffix to act on; empty means any host. |
 | `ucTargetPath` | empty | Path the MCP session recorded for context. |
 | `ucMaxAttempts` | `4` | Attempts before the run reports failure. |
@@ -124,8 +129,9 @@ The content script keeps a hidden node in the page:
          data-error="" data-popup="1" data-updated-at="..."></div>
 
 The MCP `mcp_uc_resolve_challenge` tool reads this node over CDP, drives the
-trusted pointer when `data-mode` is `external`, and reports the extension's
-verdict in its `slider` field.
+trusted pointer through XTest (`xdotool`) when available or CDP mouse events
+otherwise when `data-mode` is `external`, and reports the extension's verdict
+in its `slider` field.
 
 ## Installing
 
@@ -143,12 +149,15 @@ and `mcp_uc_resolve_challenge` with `captcha_kind: "slider"` activates it.
     node tests/metrics.test.mjs
     node tests/drag.test.mjs
 
-The metrics suite builds synthetic inpainting scenes (a textured background
-with a smooth hole and a piece carrying the original texture), asserts that the
-cues and the decision land on the hole, and checks the decision ordering, the
-combined agreement paths and the sub-pixel refinement. The drag suite pins the
-coarse step sizing and the bracket refinement to be signed toward the target
-and symmetric about it. The metrics were compared curve-for-curve against the
-host-side Python solver that proved the login flow: on the thirteen labelled
-instances the Python reference and the extension agree on the target to within
-0.02 px and on the decision reason string.
+The metrics suite (34 checks) builds synthetic inpainting scenes (a textured
+background with a smooth hole and a piece carrying the original texture),
+asserts that the cues and the decision land on the hole, and checks the
+decision ordering, the combined agreement paths, border-cue blending, and the
+sub-pixel refinement. The drag suite (17 checks) pins the coarse step sizing
+and the bracket refinement to be signed toward the target and symmetric about
+it. The Rust driver suite `cargo test -p uc-browser --lib slider::` covers the
+human-shaped track, step sizing, tolerance default, and bracket refinement
+(six tests). The metrics were compared curve-for-curve against the host-side
+Python solver that proved the login flow: on the thirteen labelled instances
+the Python reference and the extension agree on the target to within 0.02 px
+and on the decision reason string.

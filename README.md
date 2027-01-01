@@ -179,18 +179,28 @@ ambiguous instance is refreshed before the next attempt. It is registered as
 
 The extension publishes its state on a hidden `#uc-inpainting-slider-status`
 node so a driver outside the page can cooperate with it. `uc-browser::slider`
-is that driver: it presses, moves and releases the handle through CDP
+is that driver: it presses, moves and releases the handle through XTest
+(`xdotool`) when a display and `xdotool` are available, falling back to CDP
 `Input.dispatchMouseEvent` so Chrome marks the pointer trusted, reading the
 piece offset after every move, tracking the slider-to-piece slope from
 consecutive samples (the drag works in either direction from wherever the piece
 starts) and refining with a bracket that interpolates between the last samples
-below and above the target until no untried handle pixel is left. The XTest
-path uses the same measured-slope refinement against the exact target with up
-to 24 iterations and restores the best sample before release, so drags land
-within `options.tolerance_px` instead of stopping at a two-pixel bias. In
-external drag mode the extension finds the gap and verifies the answer while
-the driver
-performs the motion; alone, the extension drags with synthetic pointer events.
+below and above the target until no untried handle pixel is left. Both paths
+refine against the exact target with measured-slope feedback up to 24
+iterations and restore the best sample before release, so drags land within
+`options.tolerance_px` (default 0.3 px) instead of stopping at a two-pixel
+bias. In external drag mode the extension finds the gap and verifies the
+answer while the driver performs the motion; alone, the extension drags with
+synthetic pointer events.
+
+`uc-browser::DeviceFingerprint` is the per-profile identity behind that stealth
+payload: it persists `uc-device-fingerprint.json` in the profile, derives a
+coherent User-Agent, platform, locale, timezone, screen, hardware, WebGL, and
+noise-seed bundle from the seed and Chrome major version, applies native CDP
+overrides before navigation, and registers the stealth payload for new
+documents. `UC_FINGERPRINT_OS`, `UC_FINGERPRINT_PATCHES`,
+`UC_FINGERPRINT_WEBGL`, `UC_FINGERPRINT_CANVAS`, and `UC_FINGERPRINT_AUDIO`
+gate the identity and patches.
 
 Two supporting pieces came out of the same journey: `uc-browser::dom_probe`
 answers the evidence questions (challenge verdict, login form, page snapshot)
