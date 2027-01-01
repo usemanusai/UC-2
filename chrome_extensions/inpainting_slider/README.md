@@ -1,9 +1,9 @@
 # UC Inpainting Slider Solver
 
 A Manifest V3 Chrome extension that solves inpainting slider challenges in the
-page. It was built from the IPFoxy login journey, where Aliyun Captcha 2.0
-shows a background image with the puzzle region inpainted and a piece strip
-carrying the original content of that region.
+page. It was built for an Aliyun Captcha 2.0 login flow, where the widget shows a
+background image with the puzzle region inpainted and a piece strip carrying
+the original content of that region.
 
 The extension is a real solver, not a detector: it locates the gap from the two
 captcha images, drives the slider with human-shaped motion, reads the verify
@@ -36,13 +36,20 @@ and in `usemanusai/uc-solver-registry` as a local unpacked extension.
    decide: the continuity score `3*z(gradient continuity) + 2*z(hole smoothness)
    + 0.5*z(seam step)`, each z-score clamped to 2.5 standard deviations, and the
    ghost fill. A ghost peak at least four standard deviations above its curve's
-   spread decides the offset, averaged with the continuity pick when the two
-   agree within 2.5 px; otherwise the continuity score decides, averaged with
-   the smoothness peak when they agree within four pixels. A continuity peak
-   whose runner-up lies within a margin of 0.25 standard deviations and that
-   the smoothness peak does not corroborate is reported as not confident, so
-   the instance is refreshed instead of spending a verify on a guess. Each cue
-   is refined with a parabolic sub-pixel vertex.
+   spread is averaged with the continuity pick when the two agree within
+   2.5 px; a ghost peak at least five standard deviations above its curve's
+   spread decides on its own, while a weaker uncorroborated ghost peak falls
+   through. Otherwise a strong combined seam+hole peak whose margin
+   exceeds 1.5 standard deviations and that sits more than 20 px away from both
+   continuity and smoothness overrides them. When continuity and smoothness
+   agree within four pixels the two sub-pixel positions are averaged; when they
+   disagree, a sparse mask (`piece.fill < 0.55`) trusts a corroborated
+   continuity peak, a continuity peak with a larger margin than the smoothness
+   peak wins, and a smoothness/anomaly consensus is used when continuity is
+   weaker. A continuity peak whose runner-up lies within a margin of 0.25
+   standard deviations and that neither smoothness nor anomaly corroborates is
+   reported as not confident, so the instance is refreshed instead of spending
+   a verify on a guess. Each cue is refined with a parabolic sub-pixel vertex.
 4. **Drag** the handle with an eased approach, a piece-feedback loop that
    tracks the slider-to-piece slope from consecutive samples (the step size is
    measured in piece pixels and converted with that slope, in whichever
@@ -51,8 +58,9 @@ and in `usemanusai/uc-solver-registry` as a local unpacked extension.
    widget maps pointer travel to piece offset through a curve and quantises the
    handle to whole pixels, so the bracket lands on the nearest reachable piece
    position), and a final settle pass. In `external` drag mode the MCP session
-   performs the drag through CDP `Input.dispatchMouseEvent` so Chrome marks
-   every move trusted, and the extension verifies the result.
+   performs the drag through CDP `Input.dispatchMouseEvent` or the XTest
+   fallback, and its own bracket refinement converges to the published target
+   within 0.3 px before releasing; the extension verifies the result.
 5. **Verify**: a main-world hook forwards the verify response body; the content
    script extracts the `VerifyCode` (`T001` pass, `F015` wrong position, `F001`
    risk block, `F024` automated input detected), watches the popup close, and
@@ -72,7 +80,7 @@ and in `usemanusai/uc-solver-registry` as a local unpacked extension.
 | `content/dom.js` | Widget detection and geometry. |
 | `content/images.js` | Image decode to RGBA pixels. |
 | `content/metrics.js` | The gap cues (boundary, smoothness, anomaly, edge ratio, spread difference, blurred correlation, detail erasure, seam step, hole smoothness, gradient continuity, ghost fill), the continuity and ghost curves, sub-pixel refinement, and the metrics report. |
-| `content/decide.js` | Decision rule over the ghost fill curve and the continuity score. |
+| `content/decide.js` | Decision rule over the ghost fill, combined seam+hole, continuity, smoothness, anomaly, and piece-fill signals. |
 | `content/drag.js` | Human-shaped in-page drag with piece-position feedback, slope tracking, and bracket refinement. |
 | `content/verify.js` | Verify-code extraction, popup watching, refresh click. |
 | `content/status.js` | Published state: hidden `#uc-inpainting-slider-status` node + `chrome.storage.local`. |
@@ -89,12 +97,14 @@ session before the challenge appears.
 | Key | Default | Meaning |
 | :--- | :--- | :--- |
 | `ucAutoSolve` | `true` | Solve when the popup appears. |
-| `ucDragMode` | `synthetic` | `synthetic` drags in the page; `external` publishes the target and waits for the MCP CDP driver, falling back to an in-page drag when no driver acts. |
+| `ucDragMode` | `external` | `synthetic` drags in the page; `external` publishes the target and waits for the MCP CDP driver, falling back to an in-page drag when no driver acts. |
 | `ucTargetHost` | empty | Host suffix to act on; empty means any host. |
 | `ucTargetPath` | empty | Path the MCP session recorded for context. |
 | `ucMaxAttempts` | `4` | Attempts before the run reports failure. |
 | `ucF001PauseMs` | `75000` | Pause after a `F001` risk block. |
-| `ucWrongPositionPauseMs` | `12000` | Pause after any other rejected verify. |
+| `ucWrongPositionPauseMs` | `90000` | Pause after any other rejected verify. |
+| `ucSolvedCooldownMs` | `25000` | Watcher cooldown after a solved verify before refreshing. |
+| `ucTerminalCooldownMs` | `600000` | Watcher cooldown after a terminal failure or abort. |
 | `ucRefreshOnAmbiguous` | `true` | Refresh the captcha instance when the cues disagree and the decision is not confident, instead of spending a verify on it. |
 | `ucMaxRefreshes` | `2` | Refresh budget per attempt when the decision is not confident. |
 | `ucDetectIntervalMs` | `1200` | Watcher cadence. |
@@ -139,6 +149,6 @@ cues and the decision land on the hole, and checks the decision ordering, the
 combined agreement paths and the sub-pixel refinement. The drag suite pins the
 coarse step sizing and the bracket refinement to be signed toward the target
 and symmetric about it. The metrics were compared curve-for-curve against the
-host-side Python solver that proved the IPFoxy login: on the thirteen labelled
+host-side Python solver that proved the login flow: on the thirteen labelled
 instances the Python reference and the extension agree on the target to within
 0.02 px and on the decision reason string.

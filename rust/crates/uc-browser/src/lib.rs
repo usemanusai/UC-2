@@ -19,6 +19,7 @@ pub mod account;
 pub mod cdp;
 pub mod cloudflare;
 pub mod daemon;
+pub mod device_fingerprint;
 pub mod discoverer;
 pub mod dom_probe;
 pub mod error;
@@ -51,6 +52,7 @@ pub use account::{
     NoHooks, ResultSink, SelectorSet, Verdict,
 };
 pub use cdp::CdpSession;
+pub use device_fingerprint::{DeviceFingerprint, FINGERPRINT_FILE};
 pub use cloudflare::{
     challenge_from_signals, detect_challenge, find_challenge_frame, solve_cloudflare_challenge,
     solve_interstitial, solve_turnstile, ChallengeType, SolveOutcome, SolverOptions,

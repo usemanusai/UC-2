@@ -152,6 +152,11 @@ function locate(options) {
     'gradcont=' + report.gradcont.x + ' continuity=' + report.continuity.x + ' margin=' + report.continuity.margin
   );
   check('the piece report carries its rows', report.piece.w === 64 && report.piece.h === 160 && report.piece.rows[0] === 42 && report.piece.rows[1] === 81, JSON.stringify(report.piece));
+  check(
+    'the piece report carries its mask fill and the smoothness margin',
+    typeof report.piece.fill === 'number' && report.piece.fill > 0 && typeof report.smooth.margin === 'number',
+    'fill=' + report.piece.fill + ' margin=' + report.smooth.margin
+  );
 }
 
 // --- a second scene at another offset -------------------------------------
@@ -199,6 +204,73 @@ function locate(options) {
     threw = true;
   }
   check('a metrics report without the continuity cue is rejected', threw);
+}
+
+// --- sparse fill and combined override ------------------------------------
+{
+  const sparse = {
+    piece: { w: 30, h: 50, rows: [2, 48], fill: 0.38 },
+    smooth: { x: 100, xf: 100.1, score: 2.0, second_x: 0, second: 1.0, margin: 9.0 },
+    continuity: { x: 199, xf: 199.2, score: -3.0, second_x: 60, second: -2.0, margin: 2.5 },
+    anomaly: { x: 100, xf: 100.0, score: 2.0 }
+  };
+  const decided = decide(sparse);
+  check(
+    'a sparse piece trusts a corroborated continuity peak over a smoothness anomaly pair',
+    decided.why === 'continuity(fill=0.38,margin=2.50)' && Math.abs(decided.target - 199.2) < 0.01 && decided.confident === true,
+    decided.why + ' ' + decided.target
+  );
+
+  const sparseBorder = Object.assign({}, sparse, {
+    boundary: { x: 203, xf: 203.2, score: 1.0 },
+    seam: { x: 201, score: 0.5 },
+    gradcont: { x: 203, score: 0.5 }
+  });
+  const refined = decide(sparseBorder);
+  check(
+    'a sparse piece averages agreeing border cues into the continuity pick',
+    refined.why === 'continuity(fill=0.38,margin=2.50)+border(202.40)' && Math.abs(refined.target - 200.8) < 0.01,
+    refined.why + ' ' + refined.target
+  );
+
+  const sparseOne = Object.assign({}, sparse, {
+    boundary: { x: 203, xf: 203.2, score: 1.0 },
+    seam: { x: 60, score: 0.5 },
+    gradcont: { x: 60, score: 0.5 }
+  });
+  const one = decide(sparseOne);
+  check(
+    'one agreeing border cue does not move a sparse continuity pick',
+    one.why === 'continuity(fill=0.38,margin=2.50)' && Math.abs(one.target - 199.2) < 0.01,
+    one.why + ' ' + one.target
+  );
+
+  const dense = {
+    piece: { w: 24, h: 14, rows: [2, 12], fill: 0.84 },
+    smooth: { x: 119, xf: 119.0, score: 2.0, second_x: 0, second: 1.0, margin: 12.0 },
+    continuity: { x: 46, xf: 46.0, score: -3.0, second_x: 60, second: -2.0, margin: 2.0 },
+    anomaly: { x: 119, xf: 119.0, score: 2.0 }
+  };
+  const flat = decide(dense);
+  check(
+    'a dense piece prefers an agreeing smoothness anomaly pair when continuity is weaker',
+    flat.why === 'smooth+anomaly(119,119)' && Math.abs(flat.target - 119) < 0.01,
+    flat.why + ' ' + flat.target
+  );
+
+  const combined = {
+    piece: { w: 20, h: 57, rows: [2, 56], fill: 0.72 },
+    smooth: { x: 110, xf: 110.0, score: 2.0, second_x: 0, second: 1.0, margin: 0.5 },
+    continuity: { x: 110, xf: 110.0, score: -3.0, second_x: 60, second: -2.0, margin: 0.3 },
+    anomaly: { x: 109, xf: 109.0, score: 2.0 },
+    combined: { x: 255, xf: 255.3, score: -6.0, second_x: 200, second: -4.0, margin: 1.7 }
+  };
+  const override = decide(combined);
+  check(
+    'a strong combined peak apart from continuity and smoothness overrides both',
+    override.why === 'combined(margin=1.70)' && Math.abs(override.target - 255.3) < 0.01 && override.confident === true,
+    override.why + ' ' + override.target
+  );
 }
 
 // --- ghost cue ------------------------------------------------------------
@@ -265,6 +337,36 @@ function locate(options) {
   });
   const solo = decide(apart);
   check('a strong ghost peak apart from continuity decides alone', solo.why === 'ghost(z=5.50)' && Math.abs(solo.target - 60.4) < 0.01 && solo.confident === true, solo.why + ' ' + solo.target);
+
+  const soloBorder = Object.assign({}, apart, {
+    boundary: { x: 61, xf: 61.2, score: 1.0 },
+    seam: { x: 61, score: 0.5 },
+    gradcont: { x: 60, score: 0.5 }
+  });
+  const ghostRefined = decide(soloBorder);
+  check(
+    'a solo ghost peak averages agreeing border cues',
+    ghostRefined.why === 'ghost(z=5.50,border)' && Math.abs(ghostRefined.target - 60.57) < 0.01,
+    ghostRefined.why + ' ' + ghostRefined.target
+  );
+
+  const soloOne = Object.assign({}, apart, {
+    boundary: { x: 61, xf: 61.2, score: 1.0 },
+    seam: { x: 200, score: 0.5 },
+    gradcont: { x: 200, score: 0.5 }
+  });
+  const ghostOne = decide(soloOne);
+  check(
+    'one agreeing border cue does not move a solo ghost pick',
+    ghostOne.why === 'ghost(z=5.50)' && Math.abs(ghostOne.target - 60.4) < 0.01,
+    ghostOne.why + ' ' + ghostOne.target
+  );
+
+  const medium = Object.assign({}, base, {
+    ghost: { x: 60, xf: 60.4, score: 9.0, z: 4.5, second_x: 200, second: 4.0, margin: 8.0 }
+  });
+  const fallback = decide(medium);
+  check('an uncorroborated medium ghost peak leaves the continuity decision in charge', fallback.why === 'continuity+smooth(122,120)', fallback.why);
 }
 
 if (failures > 0) {

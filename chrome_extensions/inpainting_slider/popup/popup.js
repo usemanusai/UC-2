@@ -10,7 +10,9 @@ const DEFAULTS = {
   ucTargetHost: '',
   ucMaxAttempts: 4,
   ucF001PauseMs: 75000,
-  ucWrongPositionPauseMs: 12000,
+  ucWrongPositionPauseMs: 90000,
+  ucSolvedCooldownMs: 25000,
+  ucTerminalCooldownMs: 600000,
   ucRefreshOnAmbiguous: true,
   ucMaxRefreshes: 2,
   ucVerifyTimeoutMs: 8000

@@ -19,7 +19,9 @@
     ucTargetPath: '',
     ucMaxAttempts: 4,
     ucF001PauseMs: 75000,
-    ucWrongPositionPauseMs: 12000,
+    ucWrongPositionPauseMs: 90000,
+    ucSolvedCooldownMs: 25000,
+    ucTerminalCooldownMs: 600000,
     ucRefreshOnAmbiguous: true,
     ucMaxRefreshes: 2,
     ucDetectIntervalMs: 1200,
@@ -32,6 +34,7 @@
   let stopped = false;
   let watcher = null;
   let pauseWake = null;
+  let solvedUntil = 0;
 
   function loadSettings() {
     return new Promise((resolve) => {
@@ -106,12 +109,45 @@
     return { rotated: result.ok, result: result };
   }
 
+  async function waitForStable(widget, timeoutMs) {
+    const deadline = Date.now() + (timeoutMs || 6000);
+    let lastKey = '';
+    let stableSince = 0;
+    let latest = widget;
+    while (Date.now() < deadline) {
+      const current = UC.dom.detect();
+      if (!current) return null;
+      if (current.family !== 'aliyun') return current;
+      latest = current;
+      const bgSrc = UC.dom.backgroundSrc(current);
+      const pzSrc = UC.dom.pieceSrc(current);
+      const bg = current.background;
+      const pz = current.piece;
+      const loaded = Boolean(bg && pz && bg.complete && pz.complete && bg.naturalWidth > 0 && pz.naturalWidth > 0);
+      const atRest = Math.abs(UC.dom.pieceOffset(current)) <= 0.5;
+      const real = Boolean(bgSrc && pzSrc && !bgSrc.startsWith('data:') && !pzSrc.startsWith('data:'));
+      const key = bgSrc + '|' + pzSrc + '|' + (atRest ? 'rest' : 'moving');
+      if (loaded && atRest && real && key === lastKey) {
+        if (!stableSince) stableSince = Date.now();
+        if (Date.now() - stableSince >= 1000) return current;
+      } else {
+        lastKey = key;
+        stableSince = 0;
+      }
+      await sleep(250);
+    }
+    return latest;
+  }
+
   async function solveAttempt(widget, attempt) {
     // A driver outside the page may switch the mode while a run is already in
     // flight (the MCP session writes chrome.storage before it calls in), so the
     // mode is read again right before the drag is chosen.
     await loadSettings();
     const mode = settings.ucDragMode === 'external' ? 'external' : 'synthetic';
+    const stable = await waitForStable(widget, 6000);
+    if (!stable) return { result: 'failed' };
+    widget = stable;
     UC.verify.reset();
     UC.status.publish(
       { state: 'detecting', attempt: attempt, verifyCode: '', error: '', popup: '1', mode: mode },
@@ -264,6 +300,7 @@
       }
     }
     if (code === 'T001' || (outcome.outcome === 'popup_closed' && !failureCode(code))) {
+      solvedUntil = Date.now() + (Number(settings.ucSolvedCooldownMs) || 25000);
       UC.status.publish({ state: 'solved', popup: '0' }, 'solved');
       return { result: 'solved' };
     }
@@ -299,11 +336,19 @@
           return;
         }
         const outcome = await solveAttempt(current, attempt);
-        if (outcome.result === 'solved' || outcome.result === 'failed') return;
+        if (outcome.result === 'solved') return;
+        if (outcome.result === 'failed') {
+          solvedUntil = Date.now() + (Number(settings.ucTerminalCooldownMs) || 600000);
+          return;
+        }
         const code = outcome.code || '';
-        const pause = code === 'F001'
-          ? Number(settings.ucF001PauseMs) || 75000
-          : Number(settings.ucWrongPositionPauseMs) || 12000;
+        if (code === 'F011' || code === 'F010' || code === 'F001' || code === 'F009') {
+          solvedUntil = Date.now() + (Number(settings.ucTerminalCooldownMs) || 600000);
+          UC.status.publish({ state: 'failed', verifyCode: code, error: 'blocked ' + code }, code + ' stopping retries');
+          return;
+        }
+        if (attempt >= maxAttempts) break;
+        const pause = Number(settings.ucWrongPositionPauseMs) || 90000;
         UC.status.publish({ state: 'pausing', error: '' }, 'pause ' + pause + 'ms after ' + (code || 'no verify code'));
         await sleepInterruptible(pause);
         if (stopped) return;
@@ -317,9 +362,11 @@
         UC.status.publish({ state: 'refreshing' }, rotation.rotated ? 'fresh instance ready' : 'refresh did not change the instance');
       }
       if (!stopped) {
+        solvedUntil = Date.now() + (Number(settings.ucTerminalCooldownMs) || 600000);
         UC.status.publish({ state: 'failed', error: 'attempts exhausted' }, 'attempts exhausted');
       }
     } catch (error) {
+      solvedUntil = Date.now() + (Number(settings.ucTerminalCooldownMs) || 600000);
       UC.status.publish(
         { state: 'error', error: String(error && error.message ? error.message : error) },
         'error ' + String(error && error.message ? error.message : error)
@@ -332,7 +379,7 @@
   function watch() {
     if (watcher) clearInterval(watcher);
     watcher = setInterval(() => {
-      if (running || !active()) return;
+      if (running || !active() || Date.now() < solvedUntil) return;
       const widget = UC.dom.detect();
       if (widget && widget.family === 'aliyun') {
         run('watcher');

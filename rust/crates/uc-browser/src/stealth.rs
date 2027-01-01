@@ -68,6 +68,34 @@ pub struct StealthConfig {
     /// When false the script is a no-op: the session is left with its native
     /// fingerprint while the caller still gets a probe reading.
     pub apply_patches: bool,
+    /// Optional per-session user agent (also set natively through CDP).
+    pub user_agent: Option<String>,
+    /// Optional per-session hardwareConcurrency value.
+    pub hardware_concurrency: Option<u32>,
+    /// Optional per-session deviceMemory value (GiB).
+    pub device_memory: Option<u32>,
+    /// Optional per-session maxTouchPoints value.
+    pub max_touch_points: Option<u32>,
+    /// Optional per-session screen width.
+    pub screen_width: Option<u32>,
+    /// Optional per-session screen height.
+    pub screen_height: Option<u32>,
+    /// Optional per-session screen availWidth.
+    pub avail_width: Option<u32>,
+    /// Optional per-session screen availHeight.
+    pub avail_height: Option<u32>,
+    /// Optional per-session screen colorDepth.
+    pub color_depth: Option<u32>,
+    /// Optional per-session screen pixelDepth.
+    pub pixel_depth: Option<u32>,
+    /// Deterministic canvas/audio noise seed; 0 keeps the per-document random seed.
+    pub noise_seed: u32,
+    /// Apply the WebGL vendor/renderer override.
+    pub patch_webgl: bool,
+    /// Apply the canvas getImageData/toDataURL noise.
+    pub patch_canvas: bool,
+    /// Apply the audio analyser noise.
+    pub patch_audio: bool,
 }
 
 impl Default for StealthConfig {
@@ -84,6 +112,20 @@ impl Default for StealthConfig {
             fix_hairline: true,
             exclude_hosts: Vec::new(),
             apply_patches: true,
+            user_agent: None,
+            hardware_concurrency: None,
+            device_memory: None,
+            max_touch_points: None,
+            screen_width: None,
+            screen_height: None,
+            avail_width: None,
+            avail_height: None,
+            color_depth: None,
+            pixel_depth: None,
+            noise_seed: 0,
+            patch_webgl: true,
+            patch_canvas: true,
+            patch_audio: true,
         }
     }
 }
@@ -120,6 +162,27 @@ impl StealthConfig {
         let languages = serde_json::to_string(&self.languages).unwrap_or_else(|_| "[]".to_string());
         let exclude_hosts =
             serde_json::to_string(&self.exclude_hosts).unwrap_or_else(|_| "[]".to_string());
+        let user_agent =
+            serde_json::to_string(&self.user_agent).unwrap_or_else(|_| "null".to_string());
+        let number = |value: Option<u32>| {
+            value
+                .map(|number| number.to_string())
+                .unwrap_or_else(|| "null".to_string())
+        };
+        let hardware_concurrency = number(self.hardware_concurrency);
+        let device_memory = number(self.device_memory);
+        let max_touch_points = number(self.max_touch_points);
+        let screen_width = number(self.screen_width);
+        let screen_height = number(self.screen_height);
+        let avail_width = number(self.avail_width);
+        let avail_height = number(self.avail_height);
+        let color_depth = number(self.color_depth);
+        let pixel_depth = number(self.pixel_depth);
+        let noise_seed_expr = if self.noise_seed == 0 {
+            "Math.floor(Math.random() * 0xFFFFFF) + 1".to_string()
+        } else {
+            self.noise_seed.to_string()
+        };
         format!(
             r#"(function() {{
   'use strict';
@@ -144,6 +207,16 @@ impl StealthConfig {
   const webglVendor = {webgl_vendor};
   const webglRenderer = {webgl_renderer};
   const fixHairline = {fix_hairline};
+  const userAgent = {user_agent};
+  const hardwareConcurrency = {hardware_concurrency};
+  const deviceMemory = {device_memory};
+  const maxTouchPoints = {max_touch_points};
+  const screenWidth = {screen_width};
+  const screenHeight = {screen_height};
+  const availWidth = {avail_width};
+  const availHeight = {avail_height};
+  const colorDepth = {color_depth};
+  const pixelDepth = {pixel_depth};
 
   function define(target, name, value) {{
     try {{
@@ -156,6 +229,22 @@ impl StealthConfig {
   define(Navigator.prototype, 'language', languages[0]);
   define(Navigator.prototype, 'vendor', vendor);
   define(Navigator.prototype, 'platform', platform);
+  if (userAgent) {{
+    define(Navigator.prototype, 'userAgent', userAgent);
+    define(Navigator.prototype, 'appVersion', String(userAgent).replace(/^Mozilla\//, ''));
+  }}
+  if (hardwareConcurrency) define(Navigator.prototype, 'hardwareConcurrency', hardwareConcurrency);
+  if (deviceMemory) define(Navigator.prototype, 'deviceMemory', deviceMemory);
+  if (maxTouchPoints !== null) define(Navigator.prototype, 'maxTouchPoints', maxTouchPoints);
+
+  try {{
+    if (screenWidth) define(Screen.prototype, 'width', screenWidth);
+    if (screenHeight) define(Screen.prototype, 'height', screenHeight);
+    if (availWidth || screenWidth) define(Screen.prototype, 'availWidth', availWidth || screenWidth);
+    if (availHeight || screenHeight) define(Screen.prototype, 'availHeight', availHeight || screenHeight);
+    if (colorDepth) define(Screen.prototype, 'colorDepth', colorDepth);
+    if (pixelDepth || colorDepth) define(Screen.prototype, 'pixelDepth', pixelDepth || colorDepth);
+  }} catch (e) {{}}
 
   // Plugins must look like the standard PDF/Chrome set, not an empty array.
   try {{
@@ -174,22 +263,24 @@ impl StealthConfig {
   }} catch (e) {{}}
 
   // WebGL vendor/renderer, both masked and unmasked parameter names.
-  try {{
-    const patch = (prototype) => {{
-      if (!prototype) return;
-      const original = prototype.getParameter;
-      prototype.getParameter = function(parameter) {{
-        if (parameter === {webgl_vendor_param} || parameter === 0x1F00) return webglVendor;
-        if (parameter === {webgl_renderer_param} || parameter === 0x1F01) return webglRenderer;
-        return original.apply(this, arguments);
+  if ({patch_webgl}) {{
+    try {{
+      const patch = (prototype) => {{
+        if (!prototype) return;
+        const original = prototype.getParameter;
+        prototype.getParameter = function(parameter) {{
+          if (parameter === {webgl_vendor_param} || parameter === 0x1F00) return webglVendor;
+          if (parameter === {webgl_renderer_param} || parameter === 0x1F01) return webglRenderer;
+          return original.apply(this, arguments);
+        }};
       }};
-    }};
-    patch(window.WebGLRenderingContext && WebGLRenderingContext.prototype);
-    patch(window.WebGL2RenderingContext && WebGL2RenderingContext.prototype);
-  }} catch (e) {{}}
+      patch(window.WebGLRenderingContext && WebGLRenderingContext.prototype);
+      patch(window.WebGL2RenderingContext && WebGL2RenderingContext.prototype);
+    }} catch (e) {{}}
+  }}
 
   // Deterministic canvas noise: stable within a session, different across them.
-  const noiseSeed = Math.floor(Math.random() * 0xFFFFFF) + 1;
+  const noiseSeed = {noise_seed_expr};
   const perturb = (data, limit) => {{
     for (let index = 0; index < limit; index += 4) {{
       const delta = ((noiseSeed >> (index % 24)) & 0x03) - 1;
@@ -197,37 +288,41 @@ impl StealthConfig {
     }}
     return data;
   }};
-  try {{
-    const originalGetImageData = CanvasRenderingContext2D.prototype.getImageData;
-    CanvasRenderingContext2D.prototype.getImageData = function() {{
-      const image = originalGetImageData.apply(this, arguments);
-      perturb(image.data, Math.min(image.data.length, 4096));
-      return image;
-    }};
-    const originalToDataUrl = HTMLCanvasElement.prototype.toDataURL;
-    HTMLCanvasElement.prototype.toDataURL = function() {{
-      try {{
-        const context = this.getContext('2d');
-        if (context) {{
-          const image = originalGetImageData.call(context, 0, 0, this.width, this.height);
-          perturb(image.data, Math.min(image.data.length, 4096));
-          context.putImageData(image, 0, 0);
-        }}
-      }} catch (e) {{}}
-      return originalToDataUrl.apply(this, arguments);
-    }};
-  }} catch (e) {{}}
+  if ({patch_canvas}) {{
+    try {{
+      const originalGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+      CanvasRenderingContext2D.prototype.getImageData = function() {{
+        const image = originalGetImageData.apply(this, arguments);
+        perturb(image.data, Math.min(image.data.length, 4096));
+        return image;
+      }};
+      const originalToDataUrl = HTMLCanvasElement.prototype.toDataURL;
+      HTMLCanvasElement.prototype.toDataURL = function() {{
+        try {{
+          const context = this.getContext('2d');
+          if (context) {{
+            const image = originalGetImageData.call(context, 0, 0, this.width, this.height);
+            perturb(image.data, Math.min(image.data.length, 4096));
+            context.putImageData(image, 0, 0);
+          }}
+        }} catch (e) {{}}
+        return originalToDataUrl.apply(this, arguments);
+      }};
+    }} catch (e) {{}}
+  }}
 
   // Audio-analyser noise, same scheme.
-  try {{
-    const originalGetFloatFrequencyData = AnalyserNode.prototype.getFloatFrequencyData;
-    AnalyserNode.prototype.getFloatFrequencyData = function(array) {{
-      originalGetFloatFrequencyData.apply(this, arguments);
-      for (let index = 0; index < array.length; index += 32) {{
-        array[index] = array[index] + ((noiseSeed % 13) - 6) * 1e-4;
-      }}
-    }};
-  }} catch (e) {{}}
+  if ({patch_audio}) {{
+    try {{
+      const originalGetFloatFrequencyData = AnalyserNode.prototype.getFloatFrequencyData;
+      AnalyserNode.prototype.getFloatFrequencyData = function(array) {{
+        originalGetFloatFrequencyData.apply(this, arguments);
+        for (let index = 0; index < array.length; index += 32) {{
+          array[index] = array[index] + ((noiseSeed % 13) - 6) * 1e-4;
+        }}
+      }};
+    }} catch (e) {{}}
+  }}
 
   // Hairline fix: a sub-pixel rect is a fingerprint, so report at least 1px.
   if (fixHairline) {{
@@ -257,6 +352,20 @@ impl StealthConfig {
             apply_patches = self.apply_patches,
             webgl_vendor_param = WEBGL_VENDOR_PARAM,
             webgl_renderer_param = WEBGL_RENDERER_PARAM,
+            user_agent = user_agent,
+            hardware_concurrency = hardware_concurrency,
+            device_memory = device_memory,
+            max_touch_points = max_touch_points,
+            screen_width = screen_width,
+            screen_height = screen_height,
+            avail_width = avail_width,
+            avail_height = avail_height,
+            color_depth = color_depth,
+            pixel_depth = pixel_depth,
+            noise_seed_expr = noise_seed_expr,
+            patch_webgl = self.patch_webgl,
+            patch_canvas = self.patch_canvas,
+            patch_audio = self.patch_audio,
         )
     }
 }
@@ -276,8 +385,20 @@ pub const STEALTH_PROBE: &str = r#"(function() {
   return {
     webdriver: navigator.webdriver,
     languages: Array.from(navigator.languages || []),
+    language: navigator.language,
     platform: navigator.platform,
     vendor: navigator.vendor,
+    userAgent: navigator.userAgent,
+    hardwareConcurrency: navigator.hardwareConcurrency,
+    deviceMemory: navigator.deviceMemory,
+    maxTouchPoints: navigator.maxTouchPoints,
+    screenWidth: screen.width,
+    screenHeight: screen.height,
+    availWidth: screen.availWidth,
+    availHeight: screen.availHeight,
+    colorDepth: screen.colorDepth,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    locale: Intl.DateTimeFormat().resolvedOptions().locale,
     plugins: navigator.plugins ? navigator.plugins.length : 0,
     webglVendor: webglVendor,
     webglRenderer: webglRenderer,
