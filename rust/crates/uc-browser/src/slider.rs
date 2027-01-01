@@ -457,10 +457,7 @@ async fn viewport_screen_offset(cdp: &mut CdpSession) -> Option<(f64, f64)> {
     let est_x = sx + ((ow - iw) / 2.0).max(0.0);
     let est_y = sy + (oh - ih).max(0.0);
     let geometries = chrome_window_geometries();
-    let cached_ui = CHROME_UI_HEIGHT
-        .lock()
-        .ok()
-        .and_then(|guard| *guard);
+    let cached_ui = CHROME_UI_HEIGHT.lock().ok().and_then(|guard| *guard);
     let ui_height = cached_ui.unwrap_or(143.0);
     let mut geo_candidates: Vec<(f64, f64)> = Vec::new();
     for (gx, gy, gw, _gh) in &geometries {
@@ -520,7 +517,7 @@ async fn viewport_screen_offset(cdp: &mut CdpSession) -> Option<(f64, f64)> {
                     cal.get("y").and_then(Value::as_f64),
                 ) {
                     let mapped = (screen_x - cx, screen_y - cy);
-                    if let Some((gx, gy, _, _)) = geometries.first() {
+                    if let Some((_, gy, _, _)) = geometries.first() {
                         let measured_ui = mapped.1 - gy;
                         if measured_ui > 0.0 && measured_ui < 400.0 {
                             if let Ok(mut guard) = CHROME_UI_HEIGHT.lock() {
@@ -537,10 +534,7 @@ async fn viewport_screen_offset(cdp: &mut CdpSession) -> Option<(f64, f64)> {
             }
         }
     }
-    let fallback = geo_candidates
-        .first()
-        .copied()
-        .unwrap_or((est_x, est_y));
+    let fallback = geo_candidates.first().copied().unwrap_or((est_x, est_y));
     eprintln!(
         "[slider.xtest] calibration failed; falling back to geometry offset=({},{}) ui_height={ui_height}",
         fallback.0, fallback.1
@@ -641,7 +635,13 @@ async fn drag_piece_xtest(
     for ev in &track {
         cum_dx += ev.dx;
         cum_dy += ev.dy;
-        xdo_move(&mut move_args, off_x, off_y, press_x + cum_dx, press_y + cum_dy);
+        xdo_move(
+            &mut move_args,
+            off_x,
+            off_y,
+            press_x + cum_dx,
+            press_y + cum_dy,
+        );
         xdo_sleep(&mut move_args, ev.dt_ms);
         steps += 1;
     }
@@ -680,14 +680,7 @@ async fn drag_piece_xtest(
         if moved_dx.abs() > 0.25 && moved_cur.abs() > 0.01 && moved_cur * moved_dx > 0.0 {
             slope = (moved_cur / moved_dx).clamp(0.05, 3.0);
         }
-        let Some(next) = bracket_step_dx(
-            target_piece,
-            eff_dx as f64,
-            cur,
-            low,
-            high,
-            slope,
-        ) else {
+        let Some(next) = bracket_step_dx(target_piece, eff_dx as f64, cur, low, high, slope) else {
             break;
         };
         let next_eff_dx = next.round();
@@ -811,6 +804,7 @@ async fn sleep_ms(ms: u64) {
 /// slider-to-piece slope converts it to pointer pixels. The sign follows the
 /// side the target lies on, so a gap left of the piece's start is approached
 /// with the same pacing as a gap to the right.
+#[cfg(test)]
 fn coarse_step_dx(remain: f64, slope: f64, jitter: f64) -> f64 {
     let direction = if remain >= 0.0 { 1.0 } else { -1.0 };
     let step_piece = ((remain.abs() * 0.45).min(9.0) + jitter) * direction;
@@ -871,12 +865,6 @@ fn bracket_step_dx(
 fn rnd(min: f64, max: f64) -> f64 {
     use rand::Rng;
     rand::rng().random_range(min..max)
-}
-
-/// True with probability p.
-fn chance(p: f64) -> bool {
-    use rand::Rng;
-    rand::rng().random_bool(p)
 }
 
 /// Sleep for a random duration in a range; the generator is dropped before

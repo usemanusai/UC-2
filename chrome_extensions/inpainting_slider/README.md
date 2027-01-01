@@ -153,7 +153,7 @@ The metrics suite (34 checks) builds synthetic inpainting scenes (a textured
 background with a smooth hole and a piece carrying the original texture),
 asserts that the cues and the decision land on the hole, and checks the
 decision ordering, the combined agreement paths, border-cue blending, and the
-sub-pixel refinement. The drag suite (17 checks) pins the coarse step sizing
+sub-pixel refinement. The drag suite (16 checks) pins the coarse step sizing
 and the bracket refinement to be signed toward the target and symmetric about
 it. The Rust driver suite `cargo test -p uc-browser --lib slider::` covers the
 human-shaped track, step sizing, tolerance default, and bracket refinement

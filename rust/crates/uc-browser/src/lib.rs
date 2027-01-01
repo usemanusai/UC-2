@@ -52,7 +52,6 @@ pub use account::{
     NoHooks, ResultSink, SelectorSet, Verdict,
 };
 pub use cdp::CdpSession;
-pub use device_fingerprint::{DeviceFingerprint, FINGERPRINT_FILE};
 pub use cloudflare::{
     challenge_from_signals, detect_challenge, find_challenge_frame, solve_cloudflare_challenge,
     solve_interstitial, solve_turnstile, ChallengeType, SolveOutcome, SolverOptions,
@@ -63,6 +62,7 @@ pub use daemon::{
     DEFAULT_CLEANUP_INTERVAL_SECS, DEFAULT_MAX_SESSION_AGE_SECS, DEFAULT_MONITOR_INTERVAL_MS,
     DEFAULT_PROXY_INTERVAL_SECS,
 };
+pub use device_fingerprint::{DeviceFingerprint, FINGERPRINT_FILE};
 pub use discoverer::{
     ai_prompt, best_selector, discover as discover_selectors, discover_without_ai, extract_dom,
     heuristic_score, is_dynamic_value, stability_rank, DiscoveredSelectors, DomElement, SelectorAi,

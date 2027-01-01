@@ -215,7 +215,8 @@ impl DeviceFingerprint {
                 }
             }
         }
-        let fingerprint = DeviceFingerprint::generate(seed.unwrap_or_else(rand::random), chrome_major);
+        let fingerprint =
+            DeviceFingerprint::generate(seed.unwrap_or_else(rand::random), chrome_major);
         if let Err(error) = std::fs::create_dir_all(profile_dir) {
             tracing::warn!(
                 "[Fingerprint] Could not create profile dir {}: {error}",
@@ -225,10 +226,7 @@ impl DeviceFingerprint {
         match serde_json::to_vec_pretty(&fingerprint) {
             Ok(rendered) => {
                 if let Err(error) = std::fs::write(&path, rendered) {
-                    tracing::warn!(
-                        "[Fingerprint] Could not write {}: {error}",
-                        path.display()
-                    );
+                    tracing::warn!("[Fingerprint] Could not write {}: {error}", path.display());
                 }
             }
             Err(error) => tracing::warn!("[Fingerprint] Could not serialize identity: {error}"),
@@ -246,7 +244,12 @@ impl DeviceFingerprint {
         let enabled = |name: &str, default: bool| {
             std::env::var(name)
                 .ok()
-                .map(|value| !matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
+                .map(|value| {
+                    !matches!(
+                        value.trim().to_ascii_lowercase().as_str(),
+                        "0" | "false" | "no" | "off"
+                    )
+                })
                 .unwrap_or(default)
         };
         StealthConfig {
@@ -329,7 +332,9 @@ impl DeviceFingerprint {
         });
         match cdp.call("Emulation.setUserAgentOverride", ua_params).await {
             Ok(_) => applied.push("userAgent"),
-            Err(error) => errors.push(json!({"method": "Emulation.setUserAgentOverride", "error": error.to_string()})),
+            Err(error) => errors.push(
+                json!({"method": "Emulation.setUserAgentOverride", "error": error.to_string()}),
+            ),
         }
 
         match cdp
@@ -340,7 +345,9 @@ impl DeviceFingerprint {
             .await
         {
             Ok(_) => applied.push("timezone"),
-            Err(error) => errors.push(json!({"method": "Emulation.setTimezoneOverride", "error": error.to_string()})),
+            Err(error) => errors.push(
+                json!({"method": "Emulation.setTimezoneOverride", "error": error.to_string()}),
+            ),
         }
 
         match cdp
@@ -351,7 +358,8 @@ impl DeviceFingerprint {
             .await
         {
             Ok(_) => applied.push("locale"),
-            Err(error) => errors.push(json!({"method": "Emulation.setLocaleOverride", "error": error.to_string()})),
+            Err(error) => errors
+                .push(json!({"method": "Emulation.setLocaleOverride", "error": error.to_string()})),
         }
 
         let metrics = json!({
@@ -366,9 +374,14 @@ impl DeviceFingerprint {
             "dontSetVisibleSize": false,
             "screenOrientation": {"type": "landscapePrimary", "angle": 90}
         });
-        match cdp.call("Emulation.setDeviceMetricsOverride", metrics).await {
+        match cdp
+            .call("Emulation.setDeviceMetricsOverride", metrics)
+            .await
+        {
             Ok(_) => applied.push("screen"),
-            Err(error) => errors.push(json!({"method": "Emulation.setDeviceMetricsOverride", "error": error.to_string()})),
+            Err(error) => errors.push(
+                json!({"method": "Emulation.setDeviceMetricsOverride", "error": error.to_string()}),
+            ),
         }
 
         match cdp
@@ -452,10 +465,7 @@ mod tests {
     fn stealth_payload_carries_device_specific_values() {
         let fingerprint = DeviceFingerprint::generate(11, "158");
         let script = fingerprint.stealth_config().script();
-        assert!(script.contains(&format!(
-            "const noiseSeed = {};",
-            fingerprint.noise_seed
-        )));
+        assert!(script.contains(&format!("const noiseSeed = {};", fingerprint.noise_seed)));
         assert!(script.contains("hardwareConcurrency"));
         assert!(script.contains("deviceMemory"));
         assert!(script.contains("screenWidth"));
