@@ -680,7 +680,7 @@ async fn drag_piece_xtest(
         if moved_dx.abs() > 0.25 && moved_cur.abs() > 0.01 && moved_cur * moved_dx > 0.0 {
             slope = (moved_cur / moved_dx).clamp(0.05, 3.0);
         }
-        let Some(next) = bracket_step_dx(target_piece, eff_dx as f64, cur, low, high, slope) else {
+        let Some(next) = bracket_step_dx(target_piece, eff_dx, cur, low, high, slope) else {
             break;
         };
         let next_eff_dx = next.round();
@@ -690,7 +690,7 @@ async fn drag_piece_xtest(
         prev_dx = eff_dx;
         prev_cur = cur;
         eff_dx = next_eff_dx;
-        cum_dx = (press_screen_x + eff_dx) as f64 - (off_x + press_x);
+        cum_dx = press_screen_x + eff_dx - (off_x + press_x);
         let mut args: Vec<String> = Vec::new();
         xdo_move(&mut args, off_x, off_y, press_x + cum_dx, press_y + cum_dy);
         xdo_sleep(&mut args, rnd(35.0, 75.0));
@@ -707,7 +707,7 @@ async fn drag_piece_xtest(
     }
     if best_eff_dx != eff_dx {
         eff_dx = best_eff_dx;
-        cum_dx = (press_screen_x + eff_dx) as f64 - (off_x + press_x);
+        cum_dx = press_screen_x + eff_dx - (off_x + press_x);
         let mut args: Vec<String> = Vec::new();
         xdo_move(&mut args, off_x, off_y, press_x + cum_dx, press_y + cum_dy);
         xdo_sleep(&mut args, rnd(35.0, 75.0));
