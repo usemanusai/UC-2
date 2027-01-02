@@ -26,7 +26,7 @@ filed verbatim as issues.
 | 9 | Discovery pipeline & squads | ~1 200 | ✅ Done — discovery bridge, agent-browser capture and CRX extension handling; `src/discovery_squad` has no source in the tree (only `__pycache__`), so its behaviour is covered by the P9-E1 pipeline |
 | 10 | Orchestration, ingestion, delivery CLI | ~14 600 (minus UI) | ✅ Done — ingestion, delivery, rule engine, locators, `check_account`, the run orchestrator, JSON/CSV export, settings documents and the daemon surface |
 | 11 | Packaging, hardening, parity sign-off | — | ✅ Done — parity matrix, fuzz targets, security pass, runbook, benchmarks, fmt/clippy gates, release packaging |
-| 12 | Beyond parity: solver rotation & BYOK | +1 140 | ✅ Done — seven-entry solver rotation (six Web Store solvers plus the local REA capture suite), CDP extension switchboard, 23-provider BYOK registry |
+| 12 | Beyond parity: solver rotation & BYOK | +1 140 | ✅ Done — eight-entry solver rotation (six Web Store solvers plus the local REA capture suite and the inpainting slider solver), CDP extension switchboard, 23-provider BYOK registry |
 
 Definition of Done for **every** task: compiles with zero warnings; unit tests
 cover the documented behaviour; failure paths return typed errors; the Python
