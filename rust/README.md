@@ -157,9 +157,11 @@ scripts.
 
 ## CAPTCHA solver rotation
 
-`uc-env::solvers` is the single catalogue for the six Chrome Web Store solvers and the two local
-records (the REA capture suite and the inpainting slider solver) that replace the retired
-Moodle/Shaparak packages. Each store entry carries the
+`uc-env::solvers` is the single catalogue for the eight Chrome Web Store solvers and the two
+local records (the REA capture suite and the inpainting slider solver) that replace the retired
+Moodle/Shaparak packages. The Raptor reCAPTCHA and NoneCap hCaptcha records carry the
+`recaptcha` and `hcaptcha` capabilities: they click image-grid tiles in the page and can take
+minutes to produce a token. Each store entry carries the
 real store ID, listing URL, capabilities, host scope, credential requirements, and the exact
 `chrome.storage` document taken from the published extension. The REA record carries an
 unpacked directory instead of a store ID (default `%USERPROFILE%\.mcp\rea-chrome-extension`,

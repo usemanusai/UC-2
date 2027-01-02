@@ -926,7 +926,14 @@ mod tests {
             &SolverSecrets::default(),
             1_000,
         );
-        assert_eq!(recaptcha.selected_slug(), None);
+        assert_eq!(recaptcha.selected_slug(), Some("raptor-recaptcha"));
+        let hcaptcha = rotation.plan(
+            CaptchaKind::Hcaptcha,
+            Some("example.com"),
+            &SolverSecrets::default(),
+            1_000,
+        );
+        assert_eq!(hcaptcha.selected_slug(), Some("nonecap-hcaptcha"));
         let image = rotation.plan(
             CaptchaKind::ImageText,
             None,
@@ -1183,8 +1190,8 @@ mod tests {
         let mut rotation = SolverRotation::new();
         rotation.record_success(solver("captchax"), 10, 20, None);
         let rows = rotation.status_rows();
-        assert_eq!(rows.len(), 8);
-        assert_eq!(rows[0].solver.slug, "raptor-turnstile");
+        assert_eq!(rows.len(), 10);
+        assert_eq!(rows[0].solver.slug, "raptor-recaptcha");
         let captchax = rows
             .iter()
             .find(|row| row.solver.slug == "captchax")

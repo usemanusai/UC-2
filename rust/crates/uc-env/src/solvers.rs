@@ -52,6 +52,9 @@ pub const SOLVER_CRX_PREFIX: &str = "uc-solver-";
 /// Minimum bytes a plausible CRX/ZIP payload must have.
 pub const MIN_CRX_BYTES: usize = 1024;
 
+/// `settings` document version the Raptor reCAPTCHA solver migrates to.
+pub const RAPTOR_RECAPTCHA_SETTINGS_VERSION: u32 = 20;
+
 /// `settings` document version the Raptor Turnstile solver migrates to.
 pub const RAPTOR_TURNSTILE_SETTINGS_VERSION: u32 = 19;
 
@@ -744,6 +747,20 @@ impl SolverExtension {
         context: &ActivationContext,
     ) -> Vec<SolverStorage> {
         match self.slug {
+            "raptor-recaptcha" => vec![SolverStorage::local(json!({
+                "settings": {
+                    "version": RAPTOR_RECAPTCHA_SETTINGS_VERSION,
+                    "key": "",
+                    "keys": [],
+                    "enabled": true,
+                    "disabled_hosts": [],
+                    "recaptcha_auto_open": true,
+                    "recaptcha_auto_solve": true,
+                    "recaptcha_delay_between_clicks": 300,
+                    "recaptcha_delay_dynamic_reveal": 850,
+                    "recaptcha_delay_before_verify": 850
+                }
+            }))],
             "raptor-turnstile" => vec![SolverStorage::local(json!({
                 "settings": {
                     "version": RAPTOR_TURNSTILE_SETTINGS_VERSION,
@@ -1330,7 +1347,27 @@ const CAPTCHA_HELPER_PATCHES: &[BundlePatch] = &[
 ];
 
 /// Every replacement solver, in rotation priority order.
-pub const SOLVERS: [SolverExtension; 8] = [
+pub const SOLVERS: [SolverExtension; 10] = [
+    SolverExtension {
+        id: "iomcoelgdkghlligeempdbfcaobodacg",
+        slug: "raptor-recaptcha",
+        name: "Free AI ReCaptcha Solver by Raptor (Captcha Plugin)",
+        store_url: "https://chromewebstore.google.com/detail/free-ai-recaptcha-solver/iomcoelgdkghlligeempdbfcaobodacg",
+        version: "0.2.4900",
+        fragments: &[
+            "free ai recaptcha solver",
+            "recaptcha solver by raptor",
+            "free-ai-recaptcha-solver",
+        ],
+        capabilities: &[SolverCapability::Recaptcha, SolverCapability::Detection],
+        priority: 10,
+        host_patterns: &[],
+        secret_fields: &[],
+        bundle_patches: &[],
+        local_path: None,
+        artifact: None,
+        notes: "Dedicated reCAPTCHA auto-open/auto-solve with a bundled neural network.",
+    },
     SolverExtension {
         id: "ijmhjekchmipnifjiahkapifokdffffo",
         slug: "raptor-turnstile",
@@ -1350,6 +1387,26 @@ pub const SOLVERS: [SolverExtension; 8] = [
         local_path: None,
         artifact: None,
         notes: "Dedicated Cloudflare Turnstile solver using a debugger session.",
+    },
+    SolverExtension {
+        id: "kahepbmokpbbkfognbmimpmnlfibcolf",
+        slug: "nonecap-hcaptcha",
+        name: "hCaptcha Solver by NoneCap",
+        store_url: "https://chromewebstore.google.com/detail/hcaptcha-solver-by-noneca/kahepbmokpbbkfognbmimpmnlfibcolf",
+        version: "0.3.123",
+        fragments: &[
+            "hcaptcha solver by nonecap",
+            "hcaptcha solver",
+            "nonecap",
+        ],
+        capabilities: &[SolverCapability::Hcaptcha, SolverCapability::Detection],
+        priority: 14,
+        host_patterns: &[],
+        secret_fields: &[],
+        bundle_patches: &[],
+        local_path: None,
+        artifact: None,
+        notes: "Automatic hCaptcha solver for image grids, drag puzzles, and point-on-image challenges; 100 free solves a day with no account.",
     },
     SolverExtension {
         id: "",
@@ -1376,7 +1433,7 @@ pub const SOLVERS: [SolverExtension; 8] = [
         slug: "captcha-helper",
         name: "Captcha Helper",
         store_url: "https://chromewebstore.google.com/detail/captcha-helper/jdpjgicecfidnfbpfdnihpjhpjcahada",
-        version: "2.0.0",
+        version: "2.0.1",
         fragments: &["captcha helper", "本地验证码助手"],
         capabilities: &[
             SolverCapability::ImageText,
@@ -1456,7 +1513,7 @@ pub const SOLVERS: [SolverExtension; 8] = [
         slug: "rea-extractor",
         name: "REA Polymorphic Network, CSS, API & Full-Spectrum Extractor",
         store_url: "",
-        version: "4.3.0",
+        version: "4.4.0",
         fragments: &[
             "rea polymorphic network",
             "full-spectrum extractor",
@@ -2008,7 +2065,7 @@ mod tests {
 
     #[test]
     fn catalogue_has_unique_store_ids() {
-        assert_eq!(solvers().len(), 8);
+        assert_eq!(solvers().len(), 10);
         let mut ids: Vec<&str> = solvers()
             .iter()
             .filter(|solver| !solver.is_local())
@@ -2016,7 +2073,7 @@ mod tests {
             .collect();
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), 6);
+        assert_eq!(ids.len(), 8);
         for solver in solvers() {
             assert!(!solver.capabilities.is_empty(), "{}", solver.slug);
             if solver.is_local() {
