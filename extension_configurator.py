@@ -553,6 +553,24 @@ EXT_CONFIGS: dict[str, dict] = {
             "turnstile_solve_delay": True,
         },
     },
+    # Raptor reCAPTCHA solver (iomcoelgdkghlligeempdbfcaobodacg), now listed as
+    # "Free AI ReCaptcha Solver by Raptor (Captcha Plugin)".
+    # Settings version 20; auto-open and auto-solve are the two flags the
+    # content script reads before touching a challenge.
+    "raptor": {
+        "settings": {
+            "version": 20,
+            "key": "",
+            "keys": [],
+            "enabled": True,
+            "disabled_hosts": [],
+            "recaptcha_auto_open": True,
+            "recaptcha_auto_solve": True,
+            "recaptcha_delay_between_clicks": 300,
+            "recaptcha_delay_dynamic_reveal": 850,
+            "recaptcha_delay_before_verify": 850,
+        },
+    },
     # Captcha Helper (jdpjgicecfidnfbpfdnihpjhpjcahada). Version 9 document;
     # `accessMode: all` removes the per-site middle-click gate, `directFill`
     # submits the recognised text without a confirmation prompt.
@@ -596,6 +614,8 @@ EXT_CONFIGS: dict[str, dict] = {
     #   * "universal captcha detector" stores no settings (detection only).
     #   * "rea extractor" is configured by the switchboard with the target host
     #     and path, never a credential-free default.
+    #   * "hcaptcha solver by nonecap" solves out of the box with its own
+    #     defaults and keeps no operator-settable document.
 }
 
 # chrome.storage area per rule; every rule here targets local storage.

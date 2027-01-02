@@ -26,7 +26,7 @@ filed verbatim as issues.
 | 9 | Discovery pipeline & squads | ~1 200 | ✅ Done — discovery bridge, agent-browser capture and CRX extension handling; `src/discovery_squad` has no source in the tree (only `__pycache__`), so its behaviour is covered by the P9-E1 pipeline |
 | 10 | Orchestration, ingestion, delivery CLI | ~14 600 (minus UI) | ✅ Done — ingestion, delivery, rule engine, locators, `check_account`, the run orchestrator, JSON/CSV export, settings documents and the daemon surface |
 | 11 | Packaging, hardening, parity sign-off | — | ✅ Done — parity matrix, fuzz targets, security pass, runbook, benchmarks, fmt/clippy gates, release packaging |
-| 12 | Beyond parity: solver rotation & BYOK | +1 140 | ✅ Done — eight-entry solver rotation (six Web Store solvers plus the local REA capture suite and the inpainting slider solver), CDP extension switchboard, 23-provider BYOK registry |
+| 12 | Beyond parity: solver rotation & BYOK | +1 140 | ✅ Done — ten-entry solver rotation (eight Web Store solvers plus the local REA capture suite and the inpainting slider solver), CDP extension switchboard, 23-provider BYOK registry |
 
 Definition of Done for **every** task: compiles with zero warnings; unit tests
 cover the documented behaviour; failure paths return typed errors; the Python
@@ -729,7 +729,7 @@ work does mirror (`engine/kernel/solver_rotation.py` and the extended
 `extension_configurator.py`/`session_isolation.py`).
 
 - ✅ `P12-T1` One solver at a time. `uc-env::solvers` is the single catalogue for
-  the six Chrome Web Store solvers plus the local REA capture suite (store ID,
+  the eight Chrome Web Store solvers plus the local REA capture suite and the inpainting slider solver (store ID,
   listing URL, capabilities, host scope, credential requirements, and the exact
   `chrome.storage` document taken from each published package; the REA record
   names an unpacked directory instead of a store ID), replacing the retired

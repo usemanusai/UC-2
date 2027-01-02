@@ -40,7 +40,7 @@ for every Python file, ported or not.
 | **Login checks** | Per-account runs with selector fallback, human typing rhythm, rule hooks, result classification into `valid.txt` / `custom.txt` / diagnostics, and resumable `accounts.db` state |
 | **Selector resolution** | 9,936-entry heuristic corpus (3,585 email, 2,638 password, 2,388 submit, 1,325 next) composed from autofill tokens, test-id attributes, framework hooks, and localised copy; explicit-override tier, and AI discovery over the accessibility tree with an HTML fallback |
 | **Stealth** | Parametric Bézier cursor paths, fBm-modulated typing, Gaussian-copula network fingerprint parameters, Win32 `SendInput` injection, Cloudflare Turnstile click-through |
-| **CAPTCHA** | Six Chrome Web Store solvers plus two local ones — the REA capture suite and the inpainting slider solver — under a single-at-a-time rotation with cooldown gates, plus a local RapidOCR CPU tier, the Claude proxy bridge, provider APIs (2Captcha, CapSolver, AntiCaptcha), and a local BYOK vision path |
+| **CAPTCHA** | Eight Chrome Web Store solvers (reCAPTCHA, Turnstile, hCaptcha, text, grid, slider) plus two local ones — the REA capture suite and the inpainting slider solver — under a single-at-a-time rotation with cooldown gates, plus a local RapidOCR CPU tier, the Claude proxy bridge, provider APIs (2Captcha, CapSolver, AntiCaptcha), and a local BYOK vision path |
 | **AI** | 23-provider BYOK registry over five wire protocols, OpenRouter key rotation with backoff, and live model discovery so `auto` resolves to what a provider serves today |
 | **Verification** | Formal checks over action sequences — coordinate bounds, click cooldowns, navigation order, text budgets, field-tag match — with failing step indices |
 | **Computation** | Structural entropy scan, persistence homology and Mapper, fractional-Langevin motion, EDF scheduling, M/G/1 queue modelling, vector clocks, Argon2id/AES-GCM crypto |
@@ -122,12 +122,18 @@ trades that isolation for speed by reusing one profile and port.
 
 There are two independent paths, and they can both be on:
 
-- **Solver extensions**: six Chrome Web Store solvers plus the local REA
-  capture suite and the local inpainting slider solver held in one catalogue
-  (eight records) with their real store IDs, capabilities, host scope,
-  credentials, and storage documents. A local record carries an unpacked
-  directory instead of a store ID; `UC_<SLUG>_EXTENSION_DIR` relocates any
-  local record, and `UC_REA_EXTENSION_DIR` stays honoured for the REA suite. `uc solvers plan` picks one per challenge and host (host-specific
+- **Solver extensions**: eight Chrome Web Store solvers (the Raptor reCAPTCHA
+  and Turnstile solvers, NoneCap hCaptcha, Captcha Helper, CaptchaX,
+  BlazCaptcha, Auto CAPTCHA with LLM and the Universal CAPTCHA Detector) plus
+  the local REA capture suite and the local inpainting slider solver held in
+  one catalogue (ten records) with their real store IDs, capabilities, host
+  scope, credentials, and storage documents. The reCAPTCHA and hCaptcha
+  records carry the `recaptcha` and `hcaptcha` capabilities, so the rotation
+  routes image-grid challenges to them; their solvers click the tiles in the
+  page and can take minutes before the token appears. A local record carries an
+  unpacked directory instead of a store ID; `UC_<SLUG>_EXTENSION_DIR` relocates
+  any local record, and `UC_REA_EXTENSION_DIR` stays honoured for the REA
+  suite. `uc solvers plan` picks one per challenge and host (host-specific
   first, then priority, gated by capability, credentials, and cooldown);
   `uc solvers activate` applies that decision to a live Chrome through the CDP
   `Extensions` domain, unloading the others so exactly one runs. Runtime
@@ -624,7 +630,7 @@ The math engines are not decoration — they decide behaviour:
 | Argon2id + AES-256-GCM | Key derivation and envelopes for settings, sessions, archive records |
 
 Figures that pin behaviour: 9,936 selectors, 364 error patterns, 94 error
-containers, 23 AI providers, 8 solvers, 7-day discovery cache, 6-hour model
+containers, 23 AI providers, 10 solvers, 7-day discovery cache, 6-hour model
 catalogue, 3600-second stale-session age, 256/1024-character text budgets,
 4000-character Telegram clamp.
 
@@ -763,7 +769,7 @@ Every command speaks `--json` where a machine-readable answer is useful.
 
 ### The solver registry
 
-The built-in catalogue is compiled in, which is right for the six store
+The built-in catalogue is compiled in, which is right for the eight store
 extensions and the two local records (the capture suite and the inpainting
 slider) but wrong for anything that changes without a release. [uc-solver-registry](https://github.com/usemanusai/uc-solver-registry)
 holds the catalogue as one JSON file per extension, with CI that validates the

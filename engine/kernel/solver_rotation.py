@@ -152,12 +152,36 @@ class SolverExtension:
 
 SOLVER_CATALOGUE: tuple[SolverExtension, ...] = (
     SolverExtension(
+        slug="raptor-recaptcha",
+        extension_id="iomcoelgdkghlligeempdbfcaobodacg",
+        name="Free AI ReCaptcha Solver by Raptor (Captcha Plugin)",
+        priority=10,
+        fragments=("free ai recaptcha solver", "recaptcha solver by raptor", "free-ai-recaptcha-solver"),
+        capabilities=("recaptcha", "detection"),
+    ),
+    SolverExtension(
         slug="raptor-turnstile",
         extension_id="ijmhjekchmipnifjiahkapifokdffffo",
         name="Captcha Plugin: Turnstile Solver by Raptor",
         priority=12,
         fragments=("turnstile solver by raptor", "captcha plugin turnstile", "turnstile solver"),
         capabilities=("turnstile", "detection"),
+    ),
+    SolverExtension(
+        slug="nonecap-hcaptcha",
+        extension_id="kahepbmokpbbkfognbmimpmnlfibcolf",
+        name="hCaptcha Solver by NoneCap",
+        priority=14,
+        fragments=("hcaptcha solver by nonecap", "hcaptcha solver", "nonecap"),
+        capabilities=("hcaptcha", "detection"),
+    ),
+    SolverExtension(
+        slug="inpainting-slider",
+        extension_id="",
+        name="UC Inpainting Slider Solver",
+        priority=16,
+        fragments=("uc inpainting slider", "inpainting slider", "inpainting_slider"),
+        capabilities=("slider", "detection"),
     ),
     SolverExtension(
         slug="captcha-helper",

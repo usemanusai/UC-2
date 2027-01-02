@@ -55,7 +55,8 @@ def read_state(project) -> dict:
 
 def test_catalogue_slugs_and_ids_are_unique():
     slugs = [solver.slug for solver in SOLVER_CATALOGUE]
-    ids = [solver.extension_id for solver in SOLVER_CATALOGUE]
+    # Local unpacked records carry no store ID; only store IDs must be unique.
+    ids = [solver.extension_id for solver in SOLVER_CATALOGUE if solver.extension_id]
 
     assert len(set(slugs)) == len(slugs)
     assert len(set(ids)) == len(ids)
@@ -64,7 +65,7 @@ def test_catalogue_slugs_and_ids_are_unique():
 
 def test_extension_ids_are_well_formed():
     for solver in SOLVER_CATALOGUE:
-        if solver.slug == "rea-extractor":
+        if solver.slug in ("rea-extractor", "inpainting-slider"):
             # A local unpacked extension has no store ID; Chrome derives one
             # from the directory path at load time.
             assert solver.extension_id == ""
