@@ -40,7 +40,7 @@ for every Python file, ported or not.
 | **Login checks** | Per-account runs with selector fallback, human typing rhythm, rule hooks, result classification into `valid.txt` / `custom.txt` / diagnostics, and resumable `accounts.db` state |
 | **Selector resolution** | 9,936-entry heuristic corpus (3,585 email, 2,638 password, 2,388 submit, 1,325 next) composed from autofill tokens, test-id attributes, framework hooks, and localised copy; explicit-override tier, and AI discovery over the accessibility tree with an HTML fallback |
 | **Stealth** | Parametric Bézier cursor paths, fBm-modulated typing, Gaussian-copula network fingerprint parameters, Win32 `SendInput` injection, Cloudflare Turnstile click-through |
-| **CAPTCHA** | Six Chrome Web Store solvers plus the local REA capture suite under a single-at-a-time rotation with cooldown gates, plus a local RapidOCR CPU tier, the Claude proxy bridge, provider APIs (2Captcha, CapSolver, AntiCaptcha), and a local BYOK vision path |
+| **CAPTCHA** | Six Chrome Web Store solvers plus two local ones — the REA capture suite and the inpainting slider solver — under a single-at-a-time rotation with cooldown gates, plus a local RapidOCR CPU tier, the Claude proxy bridge, provider APIs (2Captcha, CapSolver, AntiCaptcha), and a local BYOK vision path |
 | **AI** | 23-provider BYOK registry over five wire protocols, OpenRouter key rotation with backoff, and live model discovery so `auto` resolves to what a provider serves today |
 | **Verification** | Formal checks over action sequences — coordinate bounds, click cooldowns, navigation order, text budgets, field-tag match — with failing step indices |
 | **Computation** | Structural entropy scan, persistence homology and Mapper, fractional-Langevin motion, EDF scheduling, M/G/1 queue modelling, vector clocks, Argon2id/AES-GCM crypto |
@@ -764,8 +764,8 @@ Every command speaks `--json` where a machine-readable answer is useful.
 ### The solver registry
 
 The built-in catalogue is compiled in, which is right for the six store
-extensions and the operator's local capture suite but wrong for anything that
-changes without a release. [uc-solver-registry](https://github.com/usemanusai/uc-solver-registry)
+extensions and the two local records (the capture suite and the inpainting
+slider) but wrong for anything that changes without a release. [uc-solver-registry](https://github.com/usemanusai/uc-solver-registry)
 holds the catalogue as one JSON file per extension, with CI that validates the
 schema, enforces the coherence rules, and downloads every package to read its
 manifest back.
