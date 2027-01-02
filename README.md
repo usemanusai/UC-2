@@ -301,7 +301,7 @@ judges, chosen so they *cannot* fail together:
 
 Judges vote with their own reported confidence, so a sure judge outvotes a
 hesitant plurality. An answer is accepted only when the leading text holds *more
-than* `UC_OCR_VOTE_SHARE` (default `0.65`) of the panel's confidence and at least
+than* `UC_OCR_VOTE_SHARE` (default `0.85`) of the panel's confidence and at least
 two judges back it; an exact split is a refusal, not a coin flip.
 
 The threshold comes from measurement, not taste. On a 40-challenge corpus of
@@ -624,7 +624,7 @@ The math engines are not decoration — they decide behaviour:
 | Argon2id + AES-256-GCM | Key derivation and envelopes for settings, sessions, archive records |
 
 Figures that pin behaviour: 9,936 selectors, 364 error patterns, 94 error
-containers, 23 AI providers, 7 solvers, 7-day discovery cache, 6-hour model
+containers, 23 AI providers, 8 solvers, 7-day discovery cache, 6-hour model
 catalogue, 3600-second stale-session age, 256/1024-character text budgets,
 4000-character Telegram clamp.
 
