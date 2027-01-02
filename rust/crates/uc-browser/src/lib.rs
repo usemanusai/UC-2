@@ -19,6 +19,7 @@ pub mod account;
 pub mod cdp;
 pub mod cloudflare;
 pub mod daemon;
+pub mod device_fingerprint;
 pub mod discoverer;
 pub mod dom_probe;
 pub mod error;
@@ -61,6 +62,7 @@ pub use daemon::{
     DEFAULT_CLEANUP_INTERVAL_SECS, DEFAULT_MAX_SESSION_AGE_SECS, DEFAULT_MONITOR_INTERVAL_MS,
     DEFAULT_PROXY_INTERVAL_SECS,
 };
+pub use device_fingerprint::{DeviceFingerprint, FINGERPRINT_FILE};
 pub use discoverer::{
     ai_prompt, best_selector, discover as discover_selectors, discover_without_ai, extract_dom,
     heuristic_score, is_dynamic_value, stability_rank, DiscoveredSelectors, DomElement, SelectorAi,

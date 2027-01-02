@@ -168,7 +168,8 @@ and `uc solvers fetch` reports it in place. The `inpainting-slider` record
 (`/opt/uc-extensions/inpainting_slider`, relocatable with
 `UC_INPAINTING_SLIDER_EXTENSION_DIR`) solves inpainting slider challenges: it locates the gap,
 publishes the target and handle geometry on `#uc-inpainting-slider-status`, and
-`uc-browser::slider` performs the trusted CDP drag for it. Every local record honours a
+`uc-browser::slider` performs the trusted XTest drag for it (falling back to
+CDP mouse events when `xdotool` or a display is unavailable). Every local record honours a
 `UC_<SLUG>_EXTENSION_DIR` override. `uc-captcha::solver_rotation` decides which one a
 page gets (host-specific first, then priority; capability, credential, and cooldown gates) and
 persists attempt telemetry to `engine/registry/solver_rotation.json`.
@@ -253,6 +254,11 @@ the extension.
   information the unsat-core path recovered.
 - **Deterministic tests.** RNG-driven engines accept a seed so trajectories,
   bootstrap intervals, and fingerprints are reproducible.
+- **Per-profile device identity.** `uc-browser::DeviceFingerprint` persists
+  `uc-device-fingerprint.json` in each profile, derives a coherent identity from
+  the seed and Chrome major version, applies native CDP overrides before
+  navigation, and registers the stealth payload for new documents;
+  `UC_FINGERPRINT_*` variables and per-call overrides gate the patches.
 - **Statistics stay JSON.** The Python captcha statistics manager persists a
   JSON document with a `.tmp` + atomic replace; the Rust port keeps that format
   instead of introducing a database, so existing `captcha_stats.json` files load

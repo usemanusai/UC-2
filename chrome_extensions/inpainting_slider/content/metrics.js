@@ -975,13 +975,20 @@
     const mask = toMask(pz);
     let top = -1;
     let bottom = -1;
+    let left = pw;
+    let right = -1;
+    let area = 0;
     for (let y = 0; y < ph; y += 1) {
       for (let x = 0; x < pw; x += 1) {
         if (!mask[y * pw + x]) continue;
         if (top < 0) top = y;
         bottom = y;
+        if (x < left) left = x;
+        if (x > right) right = x;
+        area += 1;
       }
     }
+    const fill = area / Math.max(1, (right - left + 1) * (bottom - top + 1));
     const boundary = boundaryDiff(bg, pz);
     const smooth = smoothness(bg, pz);
     const corr = blurCorr(bg, pz, 1.5);
@@ -996,6 +1003,16 @@
     }
     const boundaryX = argExtreme(boundary, valid, 'min');
     const smoothX = argExtreme(smooth, valid, 'max');
+    let smoothSecondX = -1;
+    let smoothSecond = -Infinity;
+    for (let x = 0; x < offsets; x += 1) {
+      if (!valid[x] || Math.abs(x - smoothX) < 10) continue;
+      if (smooth[x] > smoothSecond) {
+        smoothSecond = smooth[x];
+        smoothSecondX = x;
+      }
+    }
+    const smoothMargin = smoothSecondX >= 0 ? smooth[smoothX] - smoothSecond : 0;
     const corrX = argExtreme(corr, valid, 'max');
     const detailX = argExtreme(detail, valid, 'min');
     const anomalyX = argExtreme(anomaly, valid, 'max');
@@ -1077,7 +1094,7 @@
       profile[x] = round(boundary[x], 2);
     }
     return {
-      piece: { w: pw, h: ph, rows: [top, bottom] },
+      piece: { w: pw, h: ph, rows: [top, bottom], area: area, fill: round(fill, 4) },
       boundary: {
         x: boundaryX,
         xf: round(subpix(boundary, boundaryX, 1), 2),
@@ -1087,7 +1104,14 @@
         global_median: round(median(validScores), 2),
         profile_near_best: profile
       },
-      smooth: { x: smoothX, xf: round(subpix(smooth, smoothX, -1), 2), score: round(smooth[smoothX], 2) },
+      smooth: {
+        x: smoothX,
+        xf: round(subpix(smooth, smoothX, -1), 2),
+        score: round(smooth[smoothX], 2),
+        second_x: smoothSecondX,
+        second: smoothSecondX >= 0 ? round(smoothSecond, 2) : 0,
+        margin: round(smoothMargin, 3)
+      },
       corr: { x: corrX, score: round(corr[corrX], 3) },
       detail: { x: detailX, score: round(detail[detailX], 3) },
       anomaly: { x: anomalyX, xf: round(subpix(anomaly, anomalyX, -1), 2), score: round(anomaly[anomalyX], 2) },

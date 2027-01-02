@@ -21,7 +21,7 @@ oracle the Rust tests are written against.
 | **Toolchain** | Rust 1.100.1, pinned in `rust/rust-toolchain.toml` |
 | **Platform** | Windows 10/11 x64 is the primary target; the workspace builds and tests on Linux |
 | **Ported surface** | 18,914 of 37,281 Python lines (50.7%), or 83.3% of the 22,701 lines outside the 14,580-line Tkinter monolith — measured against the reference tree at `d94efa4` |
-| **Rust tests** | 939 across 40 suites (`cargo test --workspace`) |
+| **Rust tests** | 942 across 40 suites (`cargo test --workspace`) |
 | **Reference tests** | 1,755 cases (pytest over `tests/`) |
 | **Chrome** | 120+; the engine attaches over DevTools and does not require chromedriver for launch |
 
@@ -158,12 +158,20 @@ curves decide the offset: the continuity score, 3*z(gradient continuity) +
 2*z(hole smoothness) + 0.5*z(seam step) with each z-score clamped to 2.5
 standard deviations, and the ghost fill (the brightness contrast of the piece's
 blurred copy inside the hole divided by the background's interior detail). A
-ghost peak at least four standard deviations above its curve's spread decides
-on its own, averaged with the continuity pick when they agree within 2.5 px;
-otherwise the continuity score decides, averaged with the smoothness peak when
-they agree within four pixels. A weak continuity peak that the smoothness peak
-does not corroborate is reported as not confident so the instance is refreshed
-instead of spending a verify on it. A main-world fetch/XHR hook forwards the verify
+ghost peak at least 2.5 px from continuity and 4 standard deviations above its
+curve's spread is averaged with the continuity pick; an uncorroborated ghost
+peak needs 5 standard deviations to decide alone. A combined seam and hole
+margin of at least 1.5 that is more than 20 px from both continuity and
+smoothness decides as `combined`. Continuity and smoothness within four pixels
+are averaged. Otherwise a piece mask fill below 0.55 with a continuity margin
+of at least 0.25 chooses continuity, a continuity margin above the smoothness
+margin and at least 0.25 chooses continuity, and a smoothness/anomaly consensus
+within four pixels decides as `smooth+anomaly`; a sparse-fill continuity pick
+is averaged with the boundary, seam, and gradient cues when at least two of
+them agree within six pixels, and a solo ghost peak is averaged with those
+cues when at least two agree within two pixels. A weak continuity peak that
+the smoothness peak does not corroborate is reported as not confident so the
+instance is refreshed instead of spending a verify on it. A main-world fetch/XHR hook forwards the verify
 response so the extension can read the `VerifyCode`, and a rejected or
 ambiguous instance is refreshed before the next attempt. It is registered as
 `inpainting-slider` (priority 16, capability `slider`) and installed at
@@ -171,14 +179,28 @@ ambiguous instance is refreshed before the next attempt. It is registered as
 
 The extension publishes its state on a hidden `#uc-inpainting-slider-status`
 node so a driver outside the page can cooperate with it. `uc-browser::slider`
-is that driver: it presses, moves and releases the handle through CDP
+is that driver: it presses, moves and releases the handle through XTest
+(`xdotool`) when a display and `xdotool` are available, falling back to CDP
 `Input.dispatchMouseEvent` so Chrome marks the pointer trusted, reading the
 piece offset after every move, tracking the slider-to-piece slope from
 consecutive samples (the drag works in either direction from wherever the piece
 starts) and refining with a bracket that interpolates between the last samples
-below and above the target until no untried handle pixel is left. In external
-drag mode the extension finds the gap and verifies the answer while the driver
-performs the motion; alone, the extension drags with synthetic pointer events.
+below and above the target until no untried handle pixel is left. Both paths
+refine against the exact target with measured-slope feedback up to 24
+iterations and restore the best sample before release, so drags land within
+`options.tolerance_px` (default 0.3 px) instead of stopping at a two-pixel
+bias. In external drag mode the extension finds the gap and verifies the
+answer while the driver performs the motion; alone, the extension drags with
+synthetic pointer events.
+
+`uc-browser::DeviceFingerprint` is the per-profile identity behind that stealth
+payload: it persists `uc-device-fingerprint.json` in the profile, derives a
+coherent User-Agent, platform, locale, timezone, screen, hardware, WebGL, and
+noise-seed bundle from the seed and Chrome major version, applies native CDP
+overrides before navigation, and registers the stealth payload for new
+documents. `UC_FINGERPRINT_OS`, `UC_FINGERPRINT_PATCHES`,
+`UC_FINGERPRINT_WEBGL`, `UC_FINGERPRINT_CANVAS`, and `UC_FINGERPRINT_AUDIO`
+gate the identity and patches.
 
 Two supporting pieces came out of the same journey: `uc-browser::dom_probe`
 answers the evidence questions (challenge verdict, login form, page snapshot)
