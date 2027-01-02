@@ -506,7 +506,13 @@ impl ExtensionConfigurator {
             }
         }
         if !slugs.is_empty() {
-            return slugs.len();
+            // Only solvers that carry a storage rule can be configured here;
+            // a solver that needs no document (NoneCap hCaptcha, the detector)
+            // must not make the pass look failed.
+            return slugs
+                .iter()
+                .filter(|slug| rule_index_for_slug(slug).is_some())
+                .count();
         }
         let mut rules: BTreeSet<usize> = BTreeSet::new();
         rules.extend(pre_mapped.values().copied());
@@ -659,6 +665,8 @@ mod tests {
         assert!(!slugs.contains(&"auto-captcha-llm"));
         assert!(!slugs.contains(&"rea-extractor"));
         assert!(!slugs.contains(&"universal-captcha-detector"));
+        assert!(slugs.contains(&"raptor-recaptcha"));
+        assert!(!slugs.contains(&"nonecap-hcaptcha"));
         let mut unique = slugs.clone();
         unique.sort_unstable();
         unique.dedup();
